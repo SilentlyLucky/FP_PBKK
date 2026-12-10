@@ -1,6 +1,19 @@
 import { createHash } from "node:crypto";
 
-import { and, asc, desc, eq, inArray, isNull, max, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  ilike,
+  inArray,
+  isNull,
+  max,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import referencePack from "./data/knowledge-reference-pack.json" with { type: "json" };
@@ -14,6 +27,11 @@ import {
   type KnowledgeVaultLocator,
   type KnowledgeVaultLocatorInput,
 } from "./knowledge-structure.ts";
+import {
+  KNOWLEDGE_CHUNKING_POLICY,
+  splitKnowledgeText,
+  type KnowledgeTextChunk,
+} from "./knowledge-chunking.ts";
 
 export type { KnowledgeMarkdownStructuralLinkRecord } from "./knowledge-structure.ts";
 
@@ -194,13 +212,6 @@ export function validateKnowledgeText(input: {
   return { displayName, content, bytes };
 }
 
-interface TextChunk {
-  ordinal: number;
-  content: string;
-  heading: string | null;
-  pageNumber?: number | null;
-}
-
 interface ReferencePackSource {
   id: string;
   title: string;
@@ -344,6 +355,26 @@ function sourceMetadataWithVaultLocator(
   return validateSourceMetadata(metadata);
 }
 
+function sourceMetadataWithChunkingPolicy(
+  value: Record<string, unknown>,
+  input: Pick<KnowledgeSourceInput, "chunks" | "pages">,
+): Record<string, unknown> {
+  const policy = input.chunks
+    ? {
+        version: "caller-supplied-v1",
+        budgetUnit: "caller-defined",
+        mode: "caller-supplied",
+      }
+    : {
+        ...KNOWLEDGE_CHUNKING_POLICY,
+        mode: input.pages ? "page-aware-structure" : "structure-aware",
+      };
+  return validateSourceMetadata({
+    ...value,
+    promptlabChunking: policy,
+  });
+}
+
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   if (value && typeof value === "object") {
@@ -356,38 +387,10 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-export function splitKnowledgeText(content: string): TextChunk[] {
-  const targetChars = 2_800;
-  const minimumBoundary = 1_400;
-  const result: TextChunk[] = [];
-  let offset = 0;
-  let heading: string | null = null;
-
-  while (offset < content.length) {
-    let end = Math.min(offset + targetChars, content.length);
-    if (end < content.length) {
-      const paragraph = content.lastIndexOf("\n\n", end);
-      const line = content.lastIndexOf("\n", end);
-      const boundary =
-        paragraph >= offset + minimumBoundary ? paragraph + 2 : line + 1;
-      if (boundary > offset + minimumBoundary && boundary < end) end = boundary;
-    }
-    if (end <= offset) end = Math.min(offset + targetChars, content.length);
-    const chunkContent = content.slice(offset, end);
-    const headings = [...chunkContent.matchAll(/^\s{0,3}#{1,6}\s+(.+)\s*$/gmu)];
-    if (headings.length)
-      heading = headings[0]?.[1]?.trim().slice(0, 500) ?? heading;
-    result.push({ ordinal: result.length, content: chunkContent, heading });
-    offset = end;
-  }
-
-  return result;
-}
-
 function knowledgeChunksForInput(
   content: string,
   input: Pick<KnowledgeSourceInput, "chunks" | "pages">,
-): TextChunk[] {
+): KnowledgeTextChunk[] {
   if (input.chunks && input.pages) {
     throw new KnowledgeOperationError(
       "SOURCE_CONTENT_INVALID",
@@ -487,10 +490,7 @@ async function loadSelectedSources(
   sourceSummaries: GraphBuildPreview["sources"];
 }> {
   const uniqueIds = [...new Set(sourceIds)].sort();
-  if (
-    uniqueIds.length === 0 ||
-    uniqueIds.length !== sourceIds.length
-  ) {
+  if (uniqueIds.length === 0 || uniqueIds.length !== sourceIds.length) {
     throw new KnowledgeOperationError(
       "SOURCE_SELECTION_INVALID",
       "Pilih setidaknya satu sumber yang berbeda.",
@@ -501,6 +501,7 @@ async function loadSelectedSources(
       documentId: schema.documents.id,
       displayName: schema.documents.displayName,
       sourceKind: schema.documents.sourceKind,
+      permission: schema.documents.trust,
       deletedAt: schema.documents.deletedAt,
       activeVersionId: schema.documents.activeVersionId,
       versionId: schema.documentVersions.id,
@@ -525,12 +526,13 @@ async function loadSelectedSources(
     );
   if (
     rows.length !== uniqueIds.length ||
-      rows.some(
+    rows.some(
       (row) =>
         row.deletedAt ||
         !row.versionId ||
         !row.activeVersionId ||
-        !row.eligible,
+        !row.eligible ||
+        row.permission !== "campus_indexer_allowed",
     )
   ) {
     throw new KnowledgeOperationError(
@@ -572,7 +574,7 @@ async function loadSelectedSources(
         documentVersionId: row.versionId!,
         displayName: row.displayName,
         sourceKind: row.sourceKind,
-        permission: "campus_indexer_allowed",
+        permission: row.permission as SourcePermission,
         version: row.version!,
         checksum: row.checksum!,
         chunks,
@@ -607,6 +609,7 @@ interface KnowledgeSourceWriteResult {
   version: number;
   checksum: string;
   chunkCount: number;
+  permission: SourcePermission;
   sourceRef: string | null;
   sourceMetadata: Record<string, unknown>;
   rawByteSha256: string | null;
@@ -625,10 +628,13 @@ async function createKnowledgeSourceInTransaction(
 ): Promise<KnowledgeSourceWriteResult> {
   const clean = validateKnowledgeText(input);
   const sourceRef = normalizeKnowledgeSourceRef(input.sourceRef);
-  const sourceMetadata = sourceMetadataWithVaultLocator(
-    input.sourceMetadata,
-    input.vaultLocator,
-    input.contentType,
+  const sourceMetadata = sourceMetadataWithChunkingPolicy(
+    sourceMetadataWithVaultLocator(
+      input.sourceMetadata,
+      input.vaultLocator,
+      input.contentType,
+    ),
+    input,
   );
   const rawBytes = validateRawByteSnapshot(
     input.rawByteSha256,
@@ -660,7 +666,7 @@ async function createKnowledgeSourceInTransaction(
       projectId: input.projectId,
       displayName: clean.displayName,
       sourceKind: storedSourceKind(input.sourceKind),
-      trust: "campus_indexer_allowed",
+      trust: input.permission,
     })
     .returning({ id: schema.documents.id });
   if (!document) throw new Error("Source insert returned no row");
@@ -713,6 +719,7 @@ async function createKnowledgeSourceInTransaction(
     version: version.version,
     checksum,
     chunkCount: chunks.length,
+    permission: input.permission,
     sourceRef,
     sourceMetadata,
     ...rawBytes,
@@ -757,6 +764,51 @@ async function purgeKnowledgeEmbeddingsForVersions(
         inArray(schema.knowledgeChunkEmbeddings.documentVersionId, versionIds),
       ),
     );
+}
+
+async function revokeKnowledgeSourceEgress(
+  tx: QueryDatabase,
+  projectId: string,
+  sourceId: string,
+): Promise<void> {
+  await tx
+    .update(schema.graphEvidence)
+    .set({ eligible: false })
+    .where(
+      and(
+        eq(schema.graphEvidence.projectId, projectId),
+        inArray(
+          schema.graphEvidence.documentVersionId,
+          tx
+            .select({ id: schema.documentVersions.id })
+            .from(schema.documentVersions)
+            .where(
+              and(
+                eq(schema.documentVersions.projectId, projectId),
+                eq(schema.documentVersions.documentId, sourceId),
+              ),
+            ),
+        ),
+      ),
+    );
+  await tx.delete(schema.knowledgeChunkEmbeddings).where(
+    and(
+      eq(schema.knowledgeChunkEmbeddings.projectId, projectId),
+      inArray(
+        schema.knowledgeChunkEmbeddings.documentVersionId,
+        tx
+          .select({ id: schema.documentVersions.id })
+          .from(schema.documentVersions)
+          .where(
+            and(
+              eq(schema.documentVersions.projectId, projectId),
+              eq(schema.documentVersions.documentId, sourceId),
+            ),
+          ),
+      ),
+    ),
+  );
+  await staleActiveGraphSnapshot(tx, projectId);
 }
 
 async function enqueueKnowledgeEmbedding(
@@ -853,16 +905,51 @@ async function replaceKnowledgeSourceInTransaction(
         )
         .limit(1)
     : [];
+  const storedChunks =
+    current?.checksum === checksum
+      ? await tx
+          .select({
+            ordinal: schema.chunks.ordinal,
+            content: schema.chunks.content,
+            heading: schema.chunks.heading,
+            pageNumber: schema.chunks.pageNumber,
+          })
+          .from(schema.chunks)
+          .where(
+            and(
+              eq(schema.chunks.projectId, input.projectId),
+              eq(schema.chunks.documentVersionId, current.id),
+            ),
+          )
+          .orderBy(asc(schema.chunks.ordinal))
+      : [];
+  const chunkLayoutChanged = Boolean(
+    current?.checksum === checksum &&
+    (storedChunks.length !== chunks.length ||
+      storedChunks.some((stored, index) => {
+        const proposed = chunks[index];
+        return (
+          !proposed ||
+          stored.ordinal !== proposed.ordinal ||
+          stored.content !== proposed.content ||
+          (stored.heading ?? null) !== proposed.heading ||
+          (stored.pageNumber ?? null) !== (proposed.pageNumber ?? null)
+        );
+      })),
+  );
   const sourceRef =
     input.sourceRef === undefined
       ? (current?.sourceRef ?? null)
       : normalizeKnowledgeSourceRef(input.sourceRef);
-  const sourceMetadata = sourceMetadataWithVaultLocator(
-    input.sourceMetadata === undefined
-      ? current?.sourceMetadata
-      : input.sourceMetadata,
-    input.vaultLocator,
-    input.contentType,
+  const sourceMetadata = sourceMetadataWithChunkingPolicy(
+    sourceMetadataWithVaultLocator(
+      input.sourceMetadata === undefined
+        ? current?.sourceMetadata
+        : input.sourceMetadata,
+      input.vaultLocator,
+      input.contentType,
+    ),
+    input,
   );
   const rawBytes = validateRawByteSnapshot(
     input.rawByteSha256 === undefined
@@ -874,15 +961,11 @@ async function replaceKnowledgeSourceInTransaction(
     document.trust !== input.permission &&
     input.permission === "local_only"
   ) {
-    if (document.activeVersionId) {
-      await invalidateEvidenceForVersions(tx, input.projectId, [
-        document.activeVersionId,
-      ]);
-    }
-    await staleActiveGraphSnapshot(tx, input.projectId);
+    await revokeKnowledgeSourceEgress(tx, input.projectId, input.sourceId);
   }
   const versionContentChanged =
     current?.checksum !== checksum ||
+    chunkLayoutChanged ||
     current?.sourceRef !== sourceRef ||
     stableJson(current?.sourceMetadata ?? {}) !== stableJson(sourceMetadata) ||
     current?.contentType !== input.contentType ||
@@ -894,7 +977,7 @@ async function replaceKnowledgeSourceInTransaction(
       .set({
         displayName: clean.displayName,
         sourceKind: storedSourceKind(input.sourceKind),
-        trust: "campus_indexer_allowed",
+        trust: input.permission,
         updatedAt: new Date(),
       })
       .where(
@@ -915,6 +998,7 @@ async function replaceKnowledgeSourceInTransaction(
       version: current.version,
       checksum,
       chunkCount: chunks.length,
+      permission: input.permission,
       sourceRef,
       sourceMetadata,
       ...rawBytes,
@@ -978,7 +1062,7 @@ async function replaceKnowledgeSourceInTransaction(
     .set({
       displayName: clean.displayName,
       sourceKind: storedSourceKind(input.sourceKind),
-      trust: "campus_indexer_allowed",
+      trust: input.permission,
       activeVersionId: version.id,
       updatedAt: new Date(),
     })
@@ -1000,6 +1084,7 @@ async function replaceKnowledgeSourceInTransaction(
     version: version.version,
     checksum,
     chunkCount: chunks.length,
+    permission: input.permission,
     sourceRef,
     sourceMetadata,
     ...rawBytes,
@@ -1075,7 +1160,7 @@ export async function setKnowledgeSourcePermission(
   db: Database,
   projectId: string,
   sourceId: string,
-  _permission: SourcePermission,
+  permission: SourcePermission,
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const [document] = await tx
@@ -1098,17 +1183,20 @@ export async function setKnowledgeSourcePermission(
         "SOURCE_NOT_FOUND",
         "Sumber tidak tersedia.",
       );
-    if (document.trust === "campus_indexer_allowed") return;
+    if (document.trust === permission) return;
+    if (permission === "local_only") {
+      await revokeKnowledgeSourceEgress(tx, projectId, sourceId);
+    }
     await tx
       .update(schema.documents)
-      .set({ trust: "campus_indexer_allowed", updatedAt: new Date() })
+      .set({ trust: permission, updatedAt: new Date() })
       .where(
         and(
           eq(schema.documents.projectId, projectId),
           eq(schema.documents.id, sourceId),
         ),
       );
-    if (document.activeVersionId) {
+    if (permission === "campus_indexer_allowed" && document.activeVersionId) {
       await enqueueKnowledgeEmbedding(
         tx,
         projectId,
@@ -1253,7 +1341,211 @@ export async function listKnowledgeSources(
     })
     .from(schema.documents)
     .where(eq(schema.documents.projectId, projectId))
-    .orderBy(desc(schema.documents.updatedAt));
+    .orderBy(desc(schema.documents.updatedAt), desc(schema.documents.id));
+  return hydrateKnowledgeSources(db, projectId, documents);
+}
+
+export async function findLocalWorkspaceKnowledgeSource(
+  db: QueryDatabase,
+  projectId: string,
+  relativePath: string,
+): Promise<string | null> {
+  const [source] = await db
+    .select({ id: schema.documents.id })
+    .from(schema.documents)
+    .innerJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.documents.projectId),
+        eq(schema.documentVersions.documentId, schema.documents.id),
+        eq(schema.documentVersions.id, schema.documents.activeVersionId),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.documents.projectId, projectId),
+        isNull(schema.documents.deletedAt),
+        sql`${schema.documentVersions.sourceMetadata} ->> 'origin' = ${"local_workspace"}`,
+        sql`${schema.documentVersions.sourceMetadata} ->> 'relativePath' = ${relativePath}`,
+      ),
+    )
+    .orderBy(desc(schema.documents.updatedAt), desc(schema.documents.id))
+    .limit(1);
+  return source?.id ?? null;
+}
+
+export const DEFAULT_KNOWLEDGE_SOURCE_PAGE_SIZE = 25;
+export const MAX_KNOWLEDGE_SOURCE_PAGE_SIZE = 50;
+
+export interface KnowledgeSourcePageOptions {
+  page: number;
+  pageSize: number;
+  search?: string;
+  status?: "all" | "indexed" | "pending" | "review" | "local";
+  type?: string;
+  sourceIds?: string[];
+}
+
+export async function listKnowledgeSourcePage(
+  db: QueryDatabase,
+  projectId: string,
+  options: KnowledgeSourcePageOptions,
+) {
+  const pageSize = Math.min(
+    MAX_KNOWLEDGE_SOURCE_PAGE_SIZE,
+    Math.max(1, Math.trunc(options.pageSize)),
+  );
+  const requestedPage = Math.max(1, Math.trunc(options.page));
+  const search = options.search?.trim().slice(0, 200) ?? "";
+  const searchPattern = `%${search.replace(/[\\%_]/gu, "\\$&")}%`;
+  const conditions = [
+    eq(schema.documents.projectId, projectId),
+    isNull(schema.documents.deletedAt),
+  ];
+  if (options.sourceIds) {
+    if (
+      options.sourceIds.length > MAX_KNOWLEDGE_SOURCE_PAGE_SIZE ||
+      new Set(options.sourceIds).size !== options.sourceIds.length
+    ) {
+      throw new KnowledgeOperationError(
+        "SOURCE_SELECTION_INVALID",
+        `Pilih hingga ${MAX_KNOWLEDGE_SOURCE_PAGE_SIZE} sumber dengan ID berbeda.`,
+      );
+    }
+    conditions.push(
+      options.sourceIds.length
+        ? inArray(schema.documents.id, options.sourceIds)
+        : sql`false`,
+    );
+  }
+
+  if (search) {
+    const nameOrKind = or(
+      ilike(schema.documents.displayName, searchPattern),
+      ilike(schema.documents.sourceKind, searchPattern),
+    );
+    const searchableFields = or(
+      nameOrKind,
+      ilike(schema.documentVersions.contentType, searchPattern),
+    );
+    if (searchableFields) conditions.push(searchableFields);
+  }
+
+  if (options.type && options.type !== "all") {
+    conditions.push(
+      sql`coalesce(${schema.documentVersions.contentType}, ${schema.documents.sourceKind}) = ${options.type}`,
+    );
+  }
+
+  const hasIndexedChunks = sql`EXISTS (
+    SELECT 1
+    FROM ${schema.documentVersions} indexed_version
+    WHERE indexed_version.project_id = ${schema.documents.projectId}
+      AND indexed_version.document_id = ${schema.documents.id}
+      AND indexed_version.id = ${schema.documents.activeVersionId}
+      AND indexed_version.eligible = true
+      AND indexed_version.extract_status = 'ready'
+      AND EXISTS (
+        SELECT 1
+        FROM ${schema.chunks} indexed_chunk
+        WHERE indexed_chunk.project_id = indexed_version.project_id
+          AND indexed_chunk.document_version_id = indexed_version.id
+      )
+  )`;
+  const hasEligibleVersion = sql`EXISTS (
+    SELECT 1
+    FROM ${schema.documentVersions} eligible_version
+    WHERE eligible_version.project_id = ${schema.documents.projectId}
+      AND eligible_version.document_id = ${schema.documents.id}
+      AND eligible_version.id = ${schema.documents.activeVersionId}
+      AND eligible_version.eligible = true
+  )`;
+
+  if (options.status === "indexed") conditions.push(hasIndexedChunks);
+  if (options.status === "pending")
+    conditions.push(sql`NOT ${hasIndexedChunks}`);
+  if (options.status === "review")
+    conditions.push(sql`NOT ${hasEligibleVersion}`);
+  if (options.status === "local") {
+    conditions.push(eq(schema.documents.trust, "local_only"));
+  }
+
+  const where = and(...conditions);
+  const [countRow] = await db
+    .select({ total: sql<number>`count(*)::int` })
+    .from(schema.documents)
+    .leftJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.documents.projectId),
+        eq(schema.documentVersions.documentId, schema.documents.id),
+        eq(schema.documentVersions.id, schema.documents.activeVersionId),
+      ),
+    )
+    .where(where);
+  const total = countRow?.total ?? 0;
+  const hasFilters = Boolean(
+    search ||
+    (options.type && options.type !== "all") ||
+    (options.status && options.status !== "all"),
+  );
+  let projectTotal = total;
+  if (hasFilters) {
+    const [projectCountRow] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(schema.documents)
+      .where(
+        and(
+          eq(schema.documents.projectId, projectId),
+          isNull(schema.documents.deletedAt),
+        ),
+      );
+    projectTotal = projectCountRow?.total ?? 0;
+  }
+  const totalPages = Math.ceil(total / pageSize);
+  const page = Math.min(requestedPage, Math.max(1, totalPages));
+
+  const documents = await db
+    .select({
+      id: schema.documents.id,
+      displayName: schema.documents.displayName,
+      sourceKind: schema.documents.sourceKind,
+      permission: schema.documents.trust,
+      activeVersionId: schema.documents.activeVersionId,
+      updatedAt: schema.documents.updatedAt,
+      deletedAt: schema.documents.deletedAt,
+    })
+    .from(schema.documents)
+    .leftJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.documents.projectId),
+        eq(schema.documentVersions.documentId, schema.documents.id),
+        eq(schema.documentVersions.id, schema.documents.activeVersionId),
+      ),
+    )
+    .where(where)
+    .orderBy(desc(schema.documents.updatedAt), desc(schema.documents.id))
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
+  const sources = await hydrateKnowledgeSources(db, projectId, documents);
+
+  return { sources, page, pageSize, total, totalPages, projectTotal };
+}
+
+async function hydrateKnowledgeSources(
+  db: QueryDatabase,
+  projectId: string,
+  documents: Array<{
+    id: string;
+    displayName: string;
+    sourceKind: string;
+    permission: string;
+    activeVersionId: string | null;
+    updatedAt: Date;
+    deletedAt: Date | null;
+  }>,
+) {
   const versionIds = documents.flatMap((item) => item.activeVersionId ?? []);
   const versions = versionIds.length
     ? await db
@@ -1303,7 +1595,7 @@ export async function listKnowledgeSources(
       id: document.id,
       displayName: document.displayName,
       sourceKind: document.sourceKind,
-      permission: "campus_indexer_allowed",
+      permission: document.permission as SourcePermission,
       updatedAt: document.updatedAt,
       deleted: Boolean(document.deletedAt),
       version: version?.version ?? null,
@@ -1366,26 +1658,39 @@ export async function getKnowledgeSource(
       "Sumber tidak tersedia.",
     );
   }
-  const chunks = await db
-    .select({
-      id: schema.chunks.id,
-      ordinal: schema.chunks.ordinal,
-      content: schema.chunks.content,
-      heading: schema.chunks.heading,
-      pageNumber: schema.chunks.pageNumber,
-      contentHash: schema.chunks.contentHash,
-    })
-    .from(schema.chunks)
-    .where(
-      and(
-        eq(schema.chunks.projectId, projectId),
-        eq(schema.chunks.documentVersionId, row.versionId),
+  const [chunkCountRows, chunks] = await Promise.all([
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(schema.chunks)
+      .where(
+        and(
+          eq(schema.chunks.projectId, projectId),
+          eq(schema.chunks.documentVersionId, row.versionId),
+        ),
       ),
-    )
-    .orderBy(asc(schema.chunks.ordinal));
+    db
+      .select({
+        id: schema.chunks.id,
+        ordinal: schema.chunks.ordinal,
+        content: schema.chunks.content,
+        heading: schema.chunks.heading,
+        pageNumber: schema.chunks.pageNumber,
+        contentHash: schema.chunks.contentHash,
+      })
+      .from(schema.chunks)
+      .where(
+        and(
+          eq(schema.chunks.projectId, projectId),
+          eq(schema.chunks.documentVersionId, row.versionId),
+        ),
+      )
+      .orderBy(asc(schema.chunks.ordinal))
+      .limit(5),
+  ]);
   return {
     ...row,
-    permission: "campus_indexer_allowed",
+    permission: row.permission as SourcePermission,
+    chunkCount: Number(chunkCountRows[0]?.count ?? 0),
     chunks,
   };
 }
@@ -2096,11 +2401,58 @@ export async function listGraphBuilds(db: QueryDatabase, projectId: string) {
     .select({
       id: schema.graphBuilds.id,
       state: schema.graphBuilds.state,
-      sourceManifest: schema.graphBuilds.sourceManifest,
-      sourceManifestHash: schema.graphBuilds.sourceManifestHash,
       extractorModel: schema.graphBuilds.extractorModel,
-      budget: schema.graphBuilds.budget,
-      usageRefs: schema.graphBuilds.usageRefs,
+      sourceCount: sql<number>`case
+        when jsonb_typeof(${schema.graphBuilds.sourceManifest}) = 'array'
+          then jsonb_array_length(${schema.graphBuilds.sourceManifest})
+        else 0
+      end`,
+      chunkCount: sql<number>`coalesce((
+        select sum(case
+          when jsonb_typeof(source.value -> 'chunks') = 'array'
+            then jsonb_array_length(source.value -> 'chunks')
+          else 0
+        end)
+        from jsonb_array_elements(case
+          when jsonb_typeof(${schema.graphBuilds.sourceManifest}) = 'array'
+            then ${schema.graphBuilds.sourceManifest}
+          else '[]'::jsonb
+        end) as source(value)
+      ), 0)::int`,
+      callsUsed: sql<number>`case
+        when ${schema.graphBuilds.budget} ->> 'callsUsed' ~ '^[0-9]+$'
+          then (${schema.graphBuilds.budget} ->> 'callsUsed')::int
+        else 0
+      end`,
+      maxModelCalls: sql<number>`case
+        when ${schema.graphBuilds.budget} ->> 'maxModelCalls' ~ '^[0-9]+$'
+          then (${schema.graphBuilds.budget} ->> 'maxModelCalls')::int
+        else 0
+      end`,
+      completedChunkCount: sql<number>`case
+        when jsonb_typeof(${schema.graphBuilds.budget} -> 'completedChunks') = 'array'
+          then jsonb_array_length(${schema.graphBuilds.budget} -> 'completedChunks')
+        else 0
+      end`,
+      failedChunkCount: sql<number>`case
+        when jsonb_typeof(${schema.graphBuilds.budget} -> 'failedChunks') = 'array'
+          then jsonb_array_length(${schema.graphBuilds.budget} -> 'failedChunks')
+        else 0
+      end`,
+      failedChunks: sql<Array<{ chunkId: string; reason: string }>>`coalesce((
+        select jsonb_agg(failure.value order by failure.ordinality)
+        from jsonb_array_elements(case
+          when jsonb_typeof(${schema.graphBuilds.budget} -> 'failedChunks') = 'array'
+            then ${schema.graphBuilds.budget} -> 'failedChunks'
+          else '[]'::jsonb
+        end) with ordinality as failure(value, ordinality)
+        where failure.ordinality <= 20
+      ), '[]'::jsonb)`,
+      usageRefCount: sql<number>`case
+        when jsonb_typeof(${schema.graphBuilds.usageRefs}) = 'array'
+          then jsonb_array_length(${schema.graphBuilds.usageRefs})
+        else 0
+      end`,
       requestedAt: schema.graphBuilds.requestedAt,
       finishedAt: schema.graphBuilds.finishedAt,
     })
@@ -2154,6 +2506,7 @@ export async function graphSnapshotIsCurrent(
       documentId: schema.documents.id,
       activeVersionId: schema.documents.activeVersionId,
       deletedAt: schema.documents.deletedAt,
+      permission: schema.documents.trust,
       checksum: schema.documentVersions.checksum,
       eligible: schema.documentVersions.eligible,
     })
@@ -2183,6 +2536,8 @@ export async function graphSnapshotIsCurrent(
       !row ||
       row.deletedAt ||
       !row.eligible ||
+      row.permission !== "campus_indexer_allowed" ||
+      entry.permission !== "campus_indexer_allowed" ||
       row.activeVersionId !== entry.documentVersionId ||
       row.checksum !== entry.checksum
     )
@@ -2325,14 +2680,51 @@ export async function getProjectReadiness(
       "PROJECT_NOT_FOUND",
       "Proyek tidak tersedia.",
     );
-  const sources = await listKnowledgeSources(db, projectId);
-  const currentSources = sources.filter((item) => item.eligible);
+  const [sourceCounts] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      eligible: sql<number>`count(*) filter (
+        where ${schema.documentVersions.eligible} is true
+          and ${schema.documents.deletedAt} is null
+      )::int`,
+    })
+    .from(schema.documents)
+    .leftJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.documents.projectId),
+        eq(schema.documentVersions.documentId, schema.documents.id),
+        eq(schema.documentVersions.id, schema.documents.activeVersionId),
+      ),
+    )
+    .where(eq(schema.documents.projectId, projectId));
+  const [activeChunkCounts] = await db
+    .select({ chunkCount: sql<number>`count(*)::int` })
+    .from(schema.chunks)
+    .innerJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.chunks.projectId),
+        eq(schema.documentVersions.id, schema.chunks.documentVersionId),
+        eq(schema.documentVersions.eligible, true),
+      ),
+    )
+    .innerJoin(
+      schema.documents,
+      and(
+        eq(schema.documents.projectId, schema.documentVersions.projectId),
+        eq(schema.documents.id, schema.documentVersions.documentId),
+        eq(schema.documents.activeVersionId, schema.documentVersions.id),
+        isNull(schema.documents.deletedAt),
+      ),
+    )
+    .where(eq(schema.documents.projectId, projectId));
   const activeSnapshot = await getActiveGraphSnapshot(db, projectId);
   const snapshotCurrent = activeSnapshot
     ? await graphSnapshotIsCurrent(db, projectId, activeSnapshot.sourceManifest)
     : false;
-  const [latestBuild] = await listGraphBuilds(db, projectId);
   const builds = await listGraphBuilds(db, projectId);
+  const latestBuild = builds[0];
   const inProgress = builds.find((item) =>
     ["queued", "extracting", "validating", "ready_to_activate"].includes(
       item.state,
@@ -2350,114 +2742,139 @@ export async function getProjectReadiness(
         (entry) => entry.documentVersionId,
       )
     : [];
-  const graphEvidenceRows =
-    activeSnapshot && snapshotStatus === "active" && snapshotVersionIds.length
-      ? await db
-          .select({
-            quote: schema.graphEvidence.quote,
-            spanStart: schema.graphEvidence.spanStart,
-            spanEnd: schema.graphEvidence.spanEnd,
-            sourceChecksum: schema.graphEvidence.sourceChecksum,
-            checksum: schema.documentVersions.checksum,
-            content: schema.chunks.content,
-          })
-          .from(schema.graphSnapshotAssertions)
-          .innerJoin(
-            schema.graphAssertionVersions,
-            and(
-              eq(
-                schema.graphAssertionVersions.projectId,
-                schema.graphSnapshotAssertions.projectId,
-              ),
-              eq(
-                schema.graphAssertionVersions.id,
-                schema.graphSnapshotAssertions.assertionVersionId,
-              ),
-              eq(schema.graphAssertionVersions.status, "extracted_supported"),
-            ),
-          )
-          .innerJoin(
-            schema.graphEvidence,
-            and(
-              eq(
-                schema.graphEvidence.projectId,
-                schema.graphSnapshotAssertions.projectId,
-              ),
-              eq(
-                schema.graphEvidence.assertionId,
-                schema.graphSnapshotAssertions.assertionId,
-              ),
-              eq(
-                schema.graphEvidence.assertionVersionId,
-                schema.graphSnapshotAssertions.assertionVersionId,
-              ),
-              eq(schema.graphEvidence.eligible, true),
-            ),
-          )
-          .innerJoin(
-            schema.documentVersions,
-            and(
-              eq(
-                schema.documentVersions.projectId,
-                schema.graphEvidence.projectId,
-              ),
-              eq(
-                schema.documentVersions.id,
-                schema.graphEvidence.documentVersionId,
-              ),
-              eq(schema.documentVersions.eligible, true),
-              eq(
-                schema.documentVersions.checksum,
-                schema.graphEvidence.sourceChecksum,
-              ),
-            ),
-          )
-          .innerJoin(
-            schema.documents,
-            and(
-              eq(schema.documents.projectId, schema.documentVersions.projectId),
-              eq(schema.documents.id, schema.documentVersions.documentId),
-              eq(schema.documents.activeVersionId, schema.documentVersions.id),
-              isNull(schema.documents.deletedAt),
-            ),
-          )
-          .innerJoin(
-            schema.chunks,
-            and(
-              eq(schema.chunks.projectId, schema.graphEvidence.projectId),
-              eq(
-                schema.chunks.documentVersionId,
-                schema.graphEvidence.documentVersionId,
-              ),
-              eq(schema.chunks.id, schema.graphEvidence.chunkId),
-            ),
-          )
-          .where(
-            and(
-              eq(schema.graphSnapshotAssertions.projectId, projectId),
-              eq(
-                schema.graphSnapshotAssertions.snapshotId,
-                activeSnapshot.snapshotId,
-              ),
-              eq(schema.graphSnapshotAssertions.eligible, true),
-              inArray(
-                schema.graphEvidence.documentVersionId,
-                snapshotVersionIds,
-              ),
-            ),
-          )
-          .limit(1_201)
-      : [];
-  const graphAvailable =
+  const graphEvidenceScanLimit = 1_201;
+  const graphEvidenceBatchSize = 50;
+  let graphEvidenceScanned = 0;
+  let graphEvidenceCursor: string | null = null;
+  let hasValidGraphEvidence = false;
+  if (
+    activeSnapshot &&
     snapshotStatus === "active" &&
-    graphEvidenceRows.some(
-      (row) =>
-        row.sourceChecksum === row.checksum &&
-        row.spanStart >= 0 &&
-        row.spanEnd > row.spanStart &&
-        row.spanEnd <= row.content.length &&
-        row.content.slice(row.spanStart, row.spanEnd) === row.quote,
-    );
+    snapshotVersionIds.length
+  ) {
+    const graphEvidenceConditions: SQL<unknown>[] = [
+      eq(schema.graphSnapshotAssertions.projectId, projectId),
+      eq(schema.graphSnapshotAssertions.snapshotId, activeSnapshot.snapshotId),
+      eq(schema.graphSnapshotAssertions.eligible, true),
+      inArray(schema.graphEvidence.documentVersionId, snapshotVersionIds),
+      eq(schema.graphEvidence.sourceChecksum, schema.documentVersions.checksum),
+      eq(schema.documents.trust, "campus_indexer_allowed"),
+    ];
+
+    // Keep chunk text materialization bounded while retaining the 1,201-row scan ceiling.
+    while (graphEvidenceScanned < graphEvidenceScanLimit) {
+      const pageLimit = Math.min(
+        graphEvidenceBatchSize,
+        graphEvidenceScanLimit - graphEvidenceScanned,
+      );
+      const pageConditions: SQL<unknown>[] = graphEvidenceCursor
+        ? [
+            ...graphEvidenceConditions,
+            gt(schema.graphEvidence.id, graphEvidenceCursor),
+          ]
+        : graphEvidenceConditions;
+      const graphEvidenceRows = await db
+        .select({
+          evidenceId: schema.graphEvidence.id,
+          quote: schema.graphEvidence.quote,
+          spanStart: schema.graphEvidence.spanStart,
+          spanEnd: schema.graphEvidence.spanEnd,
+          sourceChecksum: schema.graphEvidence.sourceChecksum,
+          checksum: schema.documentVersions.checksum,
+          content: schema.chunks.content,
+        })
+        .from(schema.graphSnapshotAssertions)
+        .innerJoin(
+          schema.graphAssertionVersions,
+          and(
+            eq(
+              schema.graphAssertionVersions.projectId,
+              schema.graphSnapshotAssertions.projectId,
+            ),
+            eq(
+              schema.graphAssertionVersions.id,
+              schema.graphSnapshotAssertions.assertionVersionId,
+            ),
+            eq(schema.graphAssertionVersions.status, "extracted_supported"),
+          ),
+        )
+        .innerJoin(
+          schema.graphEvidence,
+          and(
+            eq(
+              schema.graphEvidence.projectId,
+              schema.graphSnapshotAssertions.projectId,
+            ),
+            eq(
+              schema.graphEvidence.assertionId,
+              schema.graphSnapshotAssertions.assertionId,
+            ),
+            eq(
+              schema.graphEvidence.assertionVersionId,
+              schema.graphSnapshotAssertions.assertionVersionId,
+            ),
+            eq(schema.graphEvidence.eligible, true),
+          ),
+        )
+        .innerJoin(
+          schema.documentVersions,
+          and(
+            eq(
+              schema.documentVersions.projectId,
+              schema.graphEvidence.projectId,
+            ),
+            eq(
+              schema.documentVersions.id,
+              schema.graphEvidence.documentVersionId,
+            ),
+            eq(schema.documentVersions.eligible, true),
+            eq(
+              schema.documentVersions.checksum,
+              schema.graphEvidence.sourceChecksum,
+            ),
+          ),
+        )
+        .innerJoin(
+          schema.documents,
+          and(
+            eq(schema.documents.projectId, schema.documentVersions.projectId),
+            eq(schema.documents.id, schema.documentVersions.documentId),
+            eq(schema.documents.activeVersionId, schema.documentVersions.id),
+            isNull(schema.documents.deletedAt),
+          ),
+        )
+        .innerJoin(
+          schema.chunks,
+          and(
+            eq(schema.chunks.projectId, schema.graphEvidence.projectId),
+            eq(
+              schema.chunks.documentVersionId,
+              schema.graphEvidence.documentVersionId,
+            ),
+            eq(schema.chunks.id, schema.graphEvidence.chunkId),
+          ),
+        )
+        .where(and(...pageConditions))
+        .orderBy(asc(schema.graphEvidence.id))
+        .limit(pageLimit);
+
+      if (!graphEvidenceRows.length) break;
+      graphEvidenceScanned += graphEvidenceRows.length;
+      graphEvidenceCursor =
+        graphEvidenceRows[graphEvidenceRows.length - 1]!.evidenceId;
+      // JavaScript length and slice preserve the evidence offsets' UTF-16 semantics.
+      hasValidGraphEvidence = graphEvidenceRows.some(
+        (row) =>
+          row.sourceChecksum === row.checksum &&
+          row.spanStart >= 0 &&
+          row.spanEnd > row.spanStart &&
+          row.spanEnd <= row.content.length &&
+          row.content.slice(row.spanStart, row.spanEnd) === row.quote,
+      );
+      if (hasValidGraphEvidence || graphEvidenceRows.length < pageLimit) break;
+    }
+  }
+  const graphAvailable = snapshotStatus === "active" && hasValidGraphEvidence;
   const provider = await db
     .select({
       status: schema.providerConnections.connectionStatus,
@@ -2482,12 +2899,9 @@ export async function getProjectReadiness(
   return {
     projectId,
     documents: {
-      total: sources.length,
-      eligible: currentSources.length,
-      chunkCount: currentSources.reduce(
-        (sum, item) => sum + item.chunkCount,
-        0,
-      ),
+      total: sourceCounts?.total ?? 0,
+      eligible: sourceCounts?.eligible ?? 0,
+      chunkCount: activeChunkCounts?.chunkCount ?? 0,
     },
     snapshot: activeSnapshot
       ? {
@@ -2512,6 +2926,7 @@ export async function getProjectReadiness(
       : latestBuild
         ? { state: latestBuild.state, id: latestBuild.id }
         : { state: "none", id: null },
+    builds,
     retrieval: {
       status: "ready",
       backend: "postgresql",

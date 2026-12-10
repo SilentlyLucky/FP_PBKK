@@ -5,9 +5,9 @@ import { WORKSPACE_CHAT_BUDGET } from "@promptlab/agent";
 import { AgentBudgetLedger } from "@promptlab/tools";
 
 describe("Workspace chat budget contract and ledger", () => {
-  it("accepts and enforces all five decision turns required by the chat flow", () => {
+  it("accepts and enforces all seven bounded decision turns", () => {
     const parsed = AgentBudgetSchema.parse(WORKSPACE_CHAT_BUDGET);
-    expect(parsed.maxDecisionTurns).toBe(5);
+    expect(parsed.maxDecisionTurns).toBe(7);
 
     const now = Date.now();
     const ledger = new AgentBudgetLedger(parsed, now);
@@ -15,8 +15,8 @@ describe("Workspace chat budget contract and ledger", () => {
       ledger.beginDecisionTurn(now + turn);
     }
 
-    expect(ledger.decisionTurnCount).toBe(5);
-    expect(() => ledger.beginDecisionTurn(now + 6)).toThrow(
+    expect(ledger.decisionTurnCount).toBe(7);
+    expect(() => ledger.beginDecisionTurn(now + 8)).toThrow(
       "Decision-turn budget exhausted",
     );
   });

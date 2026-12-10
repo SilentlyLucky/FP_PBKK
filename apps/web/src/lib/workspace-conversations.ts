@@ -5,7 +5,14 @@ export type WorkspacePreference = "quality" | "balanced" | "efficiency";
 export type WorkspaceRetrievalStrategy =
   "auto" | "lexical" | "hybrid" | "graph" | "full_context";
 
-export type WorkspaceProvider = "campus_gateway" | "codex_app_server";
+export type WorkspaceOptimizerProvider =
+  | "campus_gateway"
+  | "openai_api"
+  | "anthropic_api"
+  | "gemini_api"
+  | "deepseek_api"
+  | "claude_cli";
+export type WorkspaceProvider = WorkspaceOptimizerProvider | "codex_app_server";
 
 export interface WorkspaceRunCreateRequest {
   projectId: string;
@@ -22,6 +29,7 @@ export interface WorkspaceRunCreateRequest {
   workspaceChat?: {
     format: "promptlab-workspace-chat-v1";
     target: {
+      provider?: "codex_app_server" | "claude_cli";
       requestedModel: string;
       reasoningEffort: string | null;
       reasoningEffortMode?: "selected" | "auto";
@@ -54,6 +62,7 @@ export interface WorkspaceTurn {
   provider: WorkspaceProvider | null;
   requestedModel: string | null;
   runCreateRequest: WorkspaceRunCreateRequest | null;
+  followUpWithoutResult?: boolean;
   sourceIds: string[];
   createdAt: string;
   updatedAt?: string;
@@ -104,13 +113,12 @@ export function preferenceInstruction(preference: WorkspacePreference): string {
   return preferenceInstructions[preference];
 }
 
-/**
- * Preparation, queued, running, and unknown run states still have no answer to
- * include in a follow-up. Interrupted runs are terminal at the backend but
- * unresolved for the conversation, so require the user to inspect that run.
- * Paused runs also wait for the action exposed by their run details.
- */
-export function isConversationTurnBlocking(status: string): boolean {
+/** Keep follow-ups in order unless a user explicitly continues past an unknown result. */
+export function isConversationTurnBlocking(
+  status: string,
+  followUpWithoutResult = false,
+): boolean {
+  if (status === "interrupted_unknown" && followUpWithoutResult) return false;
   return !(
     status === "succeeded" ||
     status === "failed" ||
@@ -150,6 +158,16 @@ export function buildConversationPrompt(input: {
     const turnLines = [`Pengguna: ${turn.userText.trim()}`];
     if (turn.assistantText?.trim()) {
       turnLines.push(`Asisten: ${turn.assistantText.trim()}`);
+    } else if (turn.status === "interrupted_unknown") {
+      turnLines.push(
+        "Status: run sebelumnya terhenti dan hasil provider belum diketahui. Permintaan belum memiliki jawaban terkonfirmasi; jangan anggap selesai atau ulangi kecuali pesan saat ini memintanya.",
+      );
+    } else if (
+      ["failed", "preparation_failed", "canceled"].includes(turn.status)
+    ) {
+      turnLines.push(
+        "Status: permintaan sebelumnya berakhir tanpa jawaban. Jangan anggap permintaan itu selesai; tanggapi pesan saat ini.",
+      );
     }
     const block = turnLines.join("\n");
     const separatorCharacters = newestHistory.length
@@ -197,10 +215,16 @@ function parseRunCreateRequest(
     (workspaceChat.target === null ||
       (isRecord(workspaceChat.target) &&
         Object.keys(workspaceChat.target).every((key) =>
-          ["requestedModel", "reasoningEffort", "reasoningEffortMode"].includes(
-            key,
-          ),
+          [
+            "provider",
+            "requestedModel",
+            "reasoningEffort",
+            "reasoningEffortMode",
+          ].includes(key),
         ) &&
+        (workspaceChat.target.provider === undefined ||
+          workspaceChat.target.provider === "codex_app_server" ||
+          workspaceChat.target.provider === "claude_cli") &&
         typeof workspaceChat.target.requestedModel === "string" &&
         (typeof workspaceChat.target.reasoningEffort === "string" ||
           workspaceChat.target.reasoningEffort === null) &&
@@ -213,6 +237,11 @@ function parseRunCreateRequest(
     typeof value.projectId !== "string" ||
     typeof value.promptVersionId !== "string" ||
     (value.provider !== "campus_gateway" &&
+      value.provider !== "openai_api" &&
+      value.provider !== "anthropic_api" &&
+      value.provider !== "gemini_api" &&
+      value.provider !== "deepseek_api" &&
+      value.provider !== "claude_cli" &&
       value.provider !== "codex_app_server") ||
     typeof value.requestedModel !== "string" ||
     !RunPurposeSchema.safeParse(value.purpose).success ||
@@ -283,7 +312,13 @@ function parseTurn(value: unknown): WorkspaceTurn | null {
   }
 
   const provider =
-    value.provider === "campus_gateway" || value.provider === "codex_app_server"
+    value.provider === "campus_gateway" ||
+    value.provider === "openai_api" ||
+    value.provider === "anthropic_api" ||
+    value.provider === "gemini_api" ||
+    value.provider === "deepseek_api" ||
+    value.provider === "claude_cli" ||
+    value.provider === "codex_app_server"
       ? value.provider
       : null;
   const updatedAt = stringOrNull(value.updatedAt);
@@ -299,6 +334,9 @@ function parseTurn(value: unknown): WorkspaceTurn | null {
     provider,
     requestedModel: stringOrNull(value.requestedModel),
     runCreateRequest: parseRunCreateRequest(value.runCreateRequest),
+    ...(value.followUpWithoutResult === true
+      ? { followUpWithoutResult: true }
+      : {}),
     sourceIds: value.sourceIds.filter(
       (sourceId): sourceId is string => typeof sourceId === "string",
     ),

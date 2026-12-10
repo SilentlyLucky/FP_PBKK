@@ -133,10 +133,14 @@ export function ProjectScopeProvider({
         throw new Error(
           result.message ?? result.error ?? "Proyek tidak dapat dibuat.",
         );
-      await refresh();
+      setProjects((current) => [
+        ...current.filter((project) => project.id !== result.project!.id),
+        result.project!,
+      ]);
       selectProject(result.project.id);
+      setError(null);
     },
-    [refresh, selectProject],
+    [selectProject],
   );
 
   const value = useMemo<ProjectScopeValue>(

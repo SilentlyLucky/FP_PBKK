@@ -4,11 +4,22 @@ import { Save, Send, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
+import {
+  KnowledgeSourcePageControls,
+  type KnowledgeSourceSummary,
+  useKnowledgeSourcePage,
+} from "@/components/knowledge-source-page";
+import {
+  OptimizerModelQuickPicker,
+  optimizerProviderLabel,
+  useOptimizerSettings,
+} from "@/components/optimizer-model-picker";
 import { useProjectScope } from "@/components/project-scope";
 import { WorkspacePromptOptimization } from "@/components/workspace-prompt-optimization";
 import { WorkspaceRunResult } from "@/components/workspace-run-result";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { createBrowserUuid } from "@/lib/browser-uuid";
 import {
   Card,
   CardContent,
@@ -16,6 +27,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  findMainTarget,
+  mainTargetLabel,
+  mainTargetModels,
+  mainTargetProviderOf,
+  type MainTargetProvider,
+} from "@/lib/main-target";
 import type { ProviderConnectionState } from "@promptlab/contracts";
 
 interface PromptSummary {
@@ -36,6 +54,13 @@ interface PromptVersionSummary {
 
 interface ProviderListResponse {
   providers?: ProviderConnectionState[];
+  mainTargetProvider?: string;
+  claudeModels?: Array<{
+    id: string;
+    displayName: string;
+    supportedReasoningEfforts?: string[];
+    defaultReasoningEffort?: string | null;
+  }>;
   codexModels?: Array<{
     id: string;
     displayName: string;
@@ -44,16 +69,6 @@ interface ProviderListResponse {
   }>;
   outcome?: string;
   message?: string;
-}
-
-interface KnowledgeSourceSummary {
-  id: string;
-  displayName: string;
-  permission: "local_only" | "campus_indexer_allowed";
-  deleted: boolean;
-  eligible: boolean;
-  version: number | null;
-  chunkCount: number;
 }
 
 interface RetrievalPreview {
@@ -91,6 +106,17 @@ function reasoningEffortLabel(effort: string): string {
 
 export function WorkspaceEditor() {
   const { activeProject, activeProjectId } = useProjectScope();
+  const optimizerSettingsState = useOptimizerSettings(activeProjectId);
+  const optimizerSettings = optimizerSettingsState.data;
+  const optimizerSelection = optimizerSettings?.selection ?? null;
+  const optimizerConnection = optimizerSettings?.connection ?? null;
+  const optimizerReady = Boolean(
+    optimizerSelection &&
+      optimizerConnection?.provider === optimizerSelection.provider &&
+      optimizerConnection.requestedModel === optimizerSelection.model &&
+      optimizerConnection.connectionStatus === "verified",
+  );
+  const knowledgeSourcePage = useKnowledgeSourcePage(activeProjectId);
   const [promptList, setPromptList] = useState<{
     projectId: string | null;
     prompts: PromptSummary[];
@@ -109,13 +135,11 @@ export function WorkspaceEditor() {
   const [newPromptNames, setNewPromptNames] = useState<Record<string, string>>(
     {},
   );
-  const [knowledgeSnapshot, setKnowledgeSnapshot] = useState<{
-    projectId: string | null;
-    sources: KnowledgeSourceSummary[];
-    status: "loading" | "ready" | "error" | "empty";
-  }>({ projectId: null, sources: [], status: "empty" });
   const [sourceSelections, setSourceSelections] = useState<
     Record<string, string[]>
+  >({});
+  const [sourceSelectionDetails, setSourceSelectionDetails] = useState<
+    Record<string, Record<string, KnowledgeSourceSummary>>
   >({});
   const [retrievalStrategy, setRetrievalStrategy] = useState<
     "lexical" | "graph" | "full_context"
@@ -133,6 +157,9 @@ export function WorkspaceEditor() {
   >({});
   const [targetProvider, setTargetProvider] =
     useState<ProviderConnectionState | null>(null);
+  const [mainTarget, setMainTarget] =
+    useState<MainTargetProvider>("codex_app_server");
+  const mainName = mainTargetLabel(mainTarget);
   const [selectedCodexModel, setSelectedCodexModel] = useState("");
   const [codexModels, setCodexModels] = useState<
     NonNullable<ProviderListResponse["codexModels"]>
@@ -142,8 +169,6 @@ export function WorkspaceEditor() {
   >({});
   const [reasoningEffortModesByModel, setReasoningEffortModesByModel] =
     useState<Record<string, "selected" | "auto">>({});
-  const [campusOptimizer, setCampusOptimizer] =
-    useState<ProviderConnectionState | null>(null);
   const [optimizationRunning, setOptimizationRunning] = useState(false);
   const [optimizationRecoveryReady, setOptimizationRecoveryReady] =
     useState(false);
@@ -177,35 +202,28 @@ export function WorkspaceEditor() {
       : "";
   const versions =
     versionSnapshot.key === versionKey ? versionSnapshot.versions : [];
-  const knowledgeSources =
-    knowledgeSnapshot.projectId === activeProjectId
-      ? knowledgeSnapshot.sources
-      : [];
-  const knowledgeStatus =
-    knowledgeSnapshot.projectId === activeProjectId
-      ? knowledgeSnapshot.status
-      : activeProjectId
-        ? "loading"
-        : "empty";
-  const currentSources = knowledgeSources.filter(
-    (source) => !source.deleted && source.eligible,
-  );
-  const currentSourceIds = currentSources
-    .slice(0, 20)
-    .map((source) => source.id);
+  const currentSources = knowledgeSourcePage.sources;
   const rememberedSourceIds = sourceSelections[projectKey];
-  const selectedSourceIds = rememberedSourceIds
-    ? rememberedSourceIds
-        .filter((id) => currentSourceIds.includes(id))
-        .slice(0, 20)
-    : [];
+  const selectedSourceIds = rememberedSourceIds ?? [];
+  const selectedSourceDetailsById = sourceSelectionDetails[projectKey] ?? {};
+  const currentSourceIds = new Set(currentSources.map((source) => source.id));
+  const selectedSourceIdsOffPage = selectedSourceIds.filter(
+    (id) => !currentSourceIds.has(id),
+  );
   const localOnlySelectedCount = selectedSourceIds.filter(
-    (id) =>
-      knowledgeSources.find((source) => source.id === id)?.permission ===
-      "local_only",
+    (id) => selectedSourceDetailsById[id]?.permission === "local_only",
   ).length;
-  const campusOnlySelectedCount =
-    selectedSourceIds.length - localOnlySelectedCount;
+  const campusOnlySelectedCount = selectedSourceIds.filter(
+    (id) =>
+      selectedSourceDetailsById[id]?.permission === "campus_indexer_allowed",
+  ).length;
+  const knowledgeStatus = knowledgeSourcePage.error
+    ? "error"
+    : knowledgeSourcePage.loading
+      ? "loading"
+      : knowledgeSourcePage.total === 0
+        ? "empty"
+        : "ready";
   const activeRetrievalPreview =
     retrievalPreview?.projectId === activeProjectId
       ? retrievalPreview.result
@@ -285,11 +303,11 @@ export function WorkspaceEditor() {
   }
 
   const providerBlocker = !targetProvider
-    ? "Status Codex belum termuat. Muat ulang Workspace atau buka Pengaturan."
+    ? `Status ${mainName} belum termuat. Muat ulang Workspace atau buka Pengaturan.`
     : codexModels.length === 0
-      ? "Login Codex di Pengaturan untuk memuat pilihan model."
+      ? `Login ${mainName} di Pengaturan untuk memuat pilihan model.`
       : !targetModel
-        ? "Pilih model Codex untuk run ini."
+        ? `Pilih model ${mainName} untuk run ini.`
         : !selectedModelVerified
           ? `Verifikasi ${targetModel.displayName} sebelum menjalankan.`
           : null;
@@ -297,10 +315,10 @@ export function WorkspaceEditor() {
     ? [...promptBlockers, providerBlocker]
     : promptBlockers;
   const canRun = runBlockers.length === 0;
-  const optimizerBlocker = !campusOptimizer
-    ? "Koneksi Senopati belum terbaca. Muat ulang Workspace atau buka Pengaturan."
-    : campusOptimizer.status !== "verified"
-      ? "Koneksi Senopati belum siap. Periksa koneksinya di Pengaturan sebelum menjalankan perbaikan."
+  const optimizerBlocker = !optimizerSettings
+    ? optimizerSettingsState.error ?? "Pilihan model optimasi belum dimuat."
+    : !optimizerReady
+      ? "Periksa koneksi model optimasi di Pengaturan sebelum menjalankan."
       : null;
   const optimizationBlockers = optimizerBlocker
     ? [...runBlockers, optimizerBlocker]
@@ -309,22 +327,22 @@ export function WorkspaceEditor() {
   const optimizationNextStep = !activeProjectId
     ? "Pilih atau buat proyek dari menu di bagian atas."
     : !draft.trim()
-      ? "Tulis instruksi untuk Codex di atas."
+      ? `Tulis instruksi untuk ${mainName} di atas.`
       : !selectedPrompt?.currentVersionId
         ? "Simpan prompt untuk melanjutkan."
         : !savedPromptMatchesDraft
           ? "Simpan perubahan prompt sebelum menjalankan."
           : providerBlocker
             ? codexModels.length === 0
-              ? "Login Codex di Pengaturan agar model tersedia."
+              ? `Login ${mainName} di Pengaturan agar model tersedia.`
               : targetModel
                 ? `Verifikasi ${targetModel.displayName} untuk run ini.`
-                : "Pilih model Codex untuk run ini."
+                : `Pilih model ${mainName} untuk run ini.`
             : optimizerBlocker
               ? optimizerBlocker
               : !optimizationRecoveryReady
                 ? "Memeriksa run aktif dan pertanyaan yang menunggu jawaban."
-                : "Senopati siap memperbaiki prompt dan Codex siap mengujinya.";
+                : `Model optimasi dan ${mainName} siap.`;
 
   const refreshPrompts = useCallback(async () => {
     if (!activeProjectId) return;
@@ -400,50 +418,18 @@ export function WorkspaceEditor() {
       )
       .then((result) => {
         if (current) {
-          setTargetProvider(
-            result?.providers?.find(
-              (item) => item.provider === "codex_app_server",
-            ) ?? null,
-          );
-          setCodexModels(result?.codexModels ?? []);
+          const main = mainTargetProviderOf(result);
+          setMainTarget(main);
+          setTargetProvider(findMainTarget(result?.providers, main) ?? null);
+          setCodexModels(mainTargetModels(result));
         }
-        if (current)
-          setCampusOptimizer(
-            result?.providers?.find(
-              (item) => item.provider === "campus_gateway",
-            ) ?? null,
-          );
       })
       .catch(() => {
         if (current) {
           setTargetProvider(null);
           setCodexModels([]);
-          setCampusOptimizer(null);
         }
       });
-    if (activeProjectId) {
-      const projectId = activeProjectId;
-      fetch(`/api/projects/${projectId}/knowledge`, { cache: "no-store" })
-        .then(async (response) => {
-          const result = (await response.json()) as {
-            sources?: KnowledgeSourceSummary[];
-            error?: string;
-          };
-          if (!response.ok)
-            throw new Error(
-              result.error ?? "Sumber knowledge tidak dapat dimuat.",
-            );
-          return result.sources ?? [];
-        })
-        .then((sources) => {
-          if (current)
-            setKnowledgeSnapshot({ projectId, sources, status: "ready" });
-        })
-        .catch(() => {
-          if (current)
-            setKnowledgeSnapshot({ projectId, sources: [], status: "error" });
-        });
-    }
     return () => {
       current = false;
     };
@@ -553,10 +539,11 @@ export function WorkspaceEditor() {
       !canOptimize ||
       !targetModel ||
       !selectedModelVerified ||
-      !campusOptimizer?.requestedModel
+      !optimizerSelection ||
+      !optimizerConnection?.id
     ) {
       setError(
-        `Run belum tersedia: ${optimizationBlockers.join(" ") || "periksa proyek, prompt, dan koneksi Senopati."}`,
+        `Run belum tersedia: ${optimizationBlockers.join(" ") || "periksa proyek, prompt, dan model optimasi."}`,
       );
       return;
     }
@@ -571,11 +558,11 @@ export function WorkspaceEditor() {
         body: JSON.stringify({
           projectId: activeProjectId,
           promptVersionId: selectedPrompt.currentVersionId,
-          provider: "campus_gateway",
-          requestedModel: campusOptimizer.requestedModel,
+          provider: optimizerSelection.provider,
+          requestedModel: optimizerSelection.model,
           purpose: "optimizer",
           intent: "workspace_chat",
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: createBrowserUuid(),
           retrieval: {
             strategy: retrievalStrategy,
             sourceIds: selectedSourceIds,
@@ -583,6 +570,7 @@ export function WorkspaceEditor() {
           workspaceChat: {
             format: "promptlab-workspace-chat-v1",
             target: {
+              provider: mainTarget,
               requestedModel: effectiveSelectedCodexModel,
               reasoningEffort:
                 selectedReasoningEffortMode === "auto"
@@ -632,19 +620,22 @@ export function WorkspaceEditor() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          action: "codex-verify",
+          action:
+            mainTarget === "claude_cli" ? "claude-target-verify" : "codex-verify",
           model: effectiveSelectedCodexModel,
         }),
       });
       const result = (await response.json()) as ProviderListResponse;
-      const codexProvider = result.providers?.find(
-        (item) => item.provider === "codex_app_server",
-      );
+      const codexProvider = findMainTarget(result.providers, mainTarget);
       if (codexProvider) setTargetProvider(codexProvider);
-      if (result.codexModels) setCodexModels(result.codexModels);
+      const refreshedModels = mainTargetModels({
+        ...result,
+        mainTargetProvider: mainTarget,
+      });
+      if (refreshedModels.length) setCodexModels(refreshedModels);
       if (!response.ok || result.outcome !== "verified") {
         throw new Error(
-          result.message ?? "Model Codex belum berhasil diverifikasi.",
+          result.message ?? `Model ${mainName} belum berhasil diverifikasi.`,
         );
       }
       setMessage(`${targetModel.displayName} siap dipakai untuk run.`);
@@ -652,19 +643,39 @@ export function WorkspaceEditor() {
       setError(
         cause instanceof Error
           ? cause.message
-          : "Model Codex tidak dapat diverifikasi.",
+          : `Model ${mainName} tidak dapat diverifikasi.`,
       );
     } finally {
       setBusyAction(null);
     }
   }
 
-  function toggleSource(sourceId: string, checked: boolean) {
+  function toggleSource(source: KnowledgeSourceSummary, checked: boolean) {
+    const { id: sourceId } = source;
     setSourceSelections((current) => {
       const previous = current[projectKey] ?? [];
       const next = checked
-        ? [...new Set([...previous, sourceId])].slice(0, 20)
+        ? [...new Set([...previous, sourceId])]
         : previous.filter((id) => id !== sourceId);
+      return { ...current, [projectKey]: next };
+    });
+    setSourceSelectionDetails((current) => {
+      const next = { ...(current[projectKey] ?? {}) };
+      if (checked) next[sourceId] = source;
+      else delete next[sourceId];
+      return { ...current, [projectKey]: next };
+    });
+    setRetrievalPreview(null);
+  }
+
+  function removeSelectedSource(sourceId: string) {
+    setSourceSelections((current) => ({
+      ...current,
+      [projectKey]: (current[projectKey] ?? []).filter((id) => id !== sourceId),
+    }));
+    setSourceSelectionDetails((current) => {
+      const next = { ...(current[projectKey] ?? {}) };
+      delete next[sourceId];
       return { ...current, [projectKey]: next };
     });
     setRetrievalPreview(null);
@@ -779,7 +790,7 @@ export function WorkspaceEditor() {
         <CardHeader>
           <div className="card-heading-row">
             <div>
-              <CardTitle>Instruksi untuk Codex</CardTitle>
+              <CardTitle>Instruksi untuk {mainName}</CardTitle>
               <CardDescription>
                 Tulis instruksi, simpan, lalu jalankan. Prompt tersimpan dapat
                 dipakai lagi.
@@ -831,7 +842,7 @@ export function WorkspaceEditor() {
             </div>
           ) : null}
           <div className="field">
-            <label htmlFor="prompt-text">Tugas yang ingin Codex kerjakan</label>
+            <label htmlFor="prompt-text">Tugas yang ingin {mainName} kerjakan</label>
             <textarea
               id="prompt-text"
               className="textarea"
@@ -877,7 +888,7 @@ export function WorkspaceEditor() {
                 </h2>
                 <p className="helper">
                   Pilih sumber yang ingin disertakan. Teks sumber terpilih akan
-                  ikut dikirim ke Codex saat dijalankan.
+                  ikut dikirim ke {mainName} saat dijalankan.
                 </p>
               </div>
               <div className="workspace-context-grid">
@@ -903,14 +914,69 @@ export function WorkspaceEditor() {
                 </div>
                 <fieldset className="source-selection">
                   <legend>Pilih sumber knowledge</legend>
+                  <KnowledgeSourcePageControls
+                    state={knowledgeSourcePage}
+                    idPrefix="workspace-editor-source"
+                  />
+                  {knowledgeSourcePage.error ? (
+                    <p className="error-message" role="alert">
+                      {knowledgeSourcePage.error}
+                    </p>
+                  ) : null}
+                  {selectedSourceIdsOffPage.length ? (
+                    <div className="source-list">
+                      <p className="helper" role="status">
+                        {selectedSourceIdsOffPage.length} pilihan di luar
+                        halaman ini
+                      </p>
+                      {selectedSourceIdsOffPage.map((id) => {
+                        const source = selectedSourceDetailsById[id];
+                        return source ? (
+                          <label className="source-choice" key={id}>
+                            <input
+                              type="checkbox"
+                              checked
+                              onChange={() => toggleSource(source, false)}
+                            />
+                            <span>
+                              <strong>{source.displayName}</strong>
+                              <small>
+                                {source.permission === "campus_indexer_allowed"
+                                  ? "izin Campus Gateway saja; bukan izin provider lain"
+                                  : "local-only; untuk preview lokal"}
+                              </small>
+                            </span>
+                          </label>
+                        ) : (
+                          <div className="source-choice" key={id}>
+                            <span>
+                              <strong>Sumber tersimpan</strong>
+                              <small>ID {id}</small>
+                            </span>
+                            <button
+                              type="button"
+                              className="button secondary"
+                              onClick={() => removeSelectedSource(id)}
+                            >
+                              Hapus
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                   {currentSources.length ? (
-                    currentSources.slice(0, 20).map((source) => (
+                    currentSources.map((source) => (
                       <label className="source-choice" key={source.id}>
                         <input
                           type="checkbox"
                           checked={selectedSourceIds.includes(source.id)}
+                          disabled={
+                            (!source.eligible || source.deleted) &&
+                            !selectedSourceIds.includes(source.id)
+                          }
                           onChange={(event) =>
-                            toggleSource(source.id, event.target.checked)
+                            toggleSource(source, event.target.checked)
                           }
                         />
                         <span>
@@ -922,19 +988,31 @@ export function WorkspaceEditor() {
                             {source.permission === "campus_indexer_allowed"
                               ? "izin Campus Gateway saja; bukan izin provider lain"
                               : "local-only; untuk preview lokal"}
+                            {!source.eligible || source.deleted
+                              ? ` · belum siap (${source.extractStatus})`
+                              : ""}
                           </span>
                         </span>
                       </label>
                     ))
-                  ) : (
+                  ) : knowledgeSourcePage.loading ? (
+                    <p className="helper" role="status">
+                      Memuat sumber proyek…
+                    </p>
+                  ) : knowledgeSourcePage.total === 0 ? (
                     <p className="helper">
-                      {knowledgeStatus === "loading"
-                        ? "Memuat sumber proyek…"
+                      {knowledgeSourcePage.search.trim()
+                        ? "Tidak ada sumber yang cocok dengan pencarian ini."
                         : knowledgeStatus === "error"
                           ? "Sumber knowledge belum dapat dimuat. Coba muat ulang halaman."
                           : activeProjectId
-                            ? "Belum ada sumber siap pakai. Tambahkan sumber di halaman Knowledge."
+                            ? "Belum ada sumber proyek. Tambahkan sumber di halaman Knowledge."
                             : "Pilih proyek dari menu di bagian atas terlebih dahulu."}
+                    </p>
+                  ) : (
+                    <p className="helper">
+                      Tidak ada sumber siap pakai di halaman ini. Cari sumber
+                      atau buka halaman berikutnya.
                     </p>
                   )}
                 </fieldset>
@@ -950,12 +1028,12 @@ export function WorkspaceEditor() {
                 <p className="helper" role="status">
                   Izin Campus pada {campusOnlySelectedCount} sumber hanya
                   berlaku untuk Campus Gateway; izin ini tidak mengizinkan
-                  pengiriman ke target Codex.
+                  pengiriman ke target {mainName}.
                 </p>
               ) : null}
               {currentSources.length && !selectedSourceIds.length ? (
                 <p className="helper" role="status">
-                  Tidak ada sumber dipilih. Codex akan berjalan tanpa konteks
+                  Tidak ada sumber dipilih. {mainName} akan berjalan tanpa konteks
                   dari knowledge.
                 </p>
               ) : null}
@@ -1080,7 +1158,7 @@ export function WorkspaceEditor() {
           ) : null}
           <div className="workspace-model-options">
             <div className="field">
-              <label htmlFor="codex-model">Model Codex</label>
+              <label htmlFor="codex-model">Model {mainName}</label>
               <select
                 id="codex-model"
                 className="select"
@@ -1102,7 +1180,7 @@ export function WorkspaceEditor() {
                 }}
               >
                 {codexModels.length ? null : (
-                  <option value="">Login Codex untuk memuat model</option>
+                  <option value="">Login {mainName} untuk memuat model</option>
                 )}
                 {codexModels.map((model) => (
                   <option key={model.id} value={model.id}>
@@ -1113,7 +1191,7 @@ export function WorkspaceEditor() {
               {!codexModels.length ? (
                 <p className="helper">
                   <Link className="knowledge-link" href="/settings">
-                    Login Codex di Pengaturan
+                    Login {mainName} di Pengaturan
                   </Link>
                 </p>
               ) : null}
@@ -1172,10 +1250,10 @@ export function WorkspaceEditor() {
                   </select>
                   <p className="helper">
                     {selectedReasoningEffortUnavailable
-                      ? `Pilihan ${reasoningEffortLabel(selectedReasoningEffortUnavailable)} tidak lagi didukung katalog model aktif. Pilihan akan dikirim apa adanya dan worker akan menolak run sebelum Codex dipanggil.`
+                      ? `Pilihan ${reasoningEffortLabel(selectedReasoningEffortUnavailable)} tidak lagi didukung katalog model aktif. Pilihan akan dikirim apa adanya dan worker akan menolak run sebelum ${mainName} dipanggil.`
                       : supportedReasoningEfforts.length === 0 &&
                           selectedReasoningEffortMode === "auto"
-                        ? "Auto dipilih, tetapi katalog model aktif tidak mengumumkan tingkat usaha. Worker akan menolak run sebelum Codex dipanggil."
+                        ? `Auto dipilih, tetapi katalog model aktif tidak mengumumkan tingkat usaha. Worker akan menolak run sebelum ${mainName} dipanggil.`
                         : selectedReasoningEffortMode === "auto"
                           ? "Auto memakai rekomendasi tugas yang divalidasi terhadap kemampuan live. GPT-6 Luna memakai Maksimal."
                           : "Pilihan mengikuti model terpilih."}
@@ -1183,7 +1261,7 @@ export function WorkspaceEditor() {
                 </>
               ) : (
                 <p className="helper">
-                  Pilih model Codex untuk melihat pilihan yang tersedia.
+                  Pilih model {mainName} untuk melihat pilihan yang tersedia.
                 </p>
               )}
             </div>
@@ -1268,7 +1346,7 @@ export function WorkspaceEditor() {
             savedPromptMatchesDraft &&
             targetModel ? (
               <Link className="knowledge-link" href="/settings">
-                Buka Pengaturan Codex
+                Buka Pengaturan {mainName}
               </Link>
             ) : null}
           </p>
@@ -1286,10 +1364,11 @@ export function WorkspaceEditor() {
             promptVersionId={selectedPrompt?.currentVersionId ?? null}
             promptText={draft}
             modelId={effectiveSelectedCodexModel}
+            targetProvider={mainTarget}
             modelName={targetModel?.displayName ?? null}
             reasoningEffort={selectedReasoningEffort || null}
             defaultReasoningEffort={targetModel?.defaultReasoningEffort ?? null}
-            optimizerModel={campusOptimizer?.requestedModel ?? null}
+            optimizerModel={optimizerSelection?.model ?? null}
             knowledgeSourceIds={selectedSourceIds}
             retrievalStrategy={retrievalStrategy}
             canOptimize={canOptimize}
@@ -1410,31 +1489,36 @@ export function WorkspaceEditor() {
                 </span>
               </div>
               <p className="helper" style={{ marginTop: 12 }}>
-                {targetProvider?.reason ?? "Codex target belum diverifikasi."}
+                {targetProvider?.reason ?? `${mainName} target belum diverifikasi.`}
               </p>
             </CardContent>
           </Card>
           <Card>
             <CardHeader>
-              <CardTitle>Optimizer kampus</CardTitle>
-              <CardDescription>
-                Gateway kampus menangani optimasi dan indexing; ia bukan
-                provider target.
-              </CardDescription>
+                <CardTitle>Model untuk optimasi</CardTitle>
+                <CardDescription>
+                  Model ini dipakai untuk permintaan optimasi yang baru.
+                </CardDescription>
             </CardHeader>
             <CardContent>
               <div className="status-line">
-                <Badge variant="muted">
-                  {campusOptimizer?.status ?? "unavailable"}
+                <Badge variant={optimizerReady ? "success" : "warning"}>
+                  {optimizerReady ? "Sudah diperiksa" : "Belum diperiksa"}
                 </Badge>
                 <span>
-                  {campusOptimizer?.requestedModel ??
-                    "Model belum dikonfigurasi"}
+                  {optimizerSelection
+                    ? optimizerProviderLabel(optimizerSelection.provider) +
+                      " · " +
+                      optimizerSelection.model
+                    : "Pilih model di Pengaturan"}
                 </span>
               </div>
+              <div style={{ marginTop: 12 }}>
+                <OptimizerModelQuickPicker />
+              </div>
               <p className="helper" style={{ marginTop: 12 }}>
-                {campusOptimizer?.reason ??
-                  "Gateway kampus belum diverifikasi."}
+                {optimizerBlocker ??
+                  "Perubahan berlaku untuk permintaan optimasi yang baru."}
               </p>
             </CardContent>
           </Card>

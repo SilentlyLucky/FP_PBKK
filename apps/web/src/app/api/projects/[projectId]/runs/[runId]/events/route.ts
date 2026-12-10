@@ -5,6 +5,7 @@ import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { schema } from "@promptlab/db";
 
 import { databaseOrUnavailable, parseRouteId } from "@/lib/api";
+import { projectRunEventPayloadForBrowser } from "@/lib/run-event-projection";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -162,13 +163,16 @@ export async function GET(
     new URL(request.url).searchParams.get("snapshot") === "completed" &&
     latestCompletion
   ) {
-    const payload = projectCompletionEvidence({
-      runId,
-      runStatus: run.status,
-      runConfigSnapshot: run.configSnapshot,
-      attemptId: latestCompletion.attemptId,
-      value: latestCompletion.payload,
-    });
+    const payload = projectRunEventPayloadForBrowser(
+      "run.completed",
+      projectCompletionEvidence({
+        runId,
+        runStatus: run.status,
+        runConfigSnapshot: run.configSnapshot,
+        attemptId: latestCompletion.attemptId,
+        value: latestCompletion.payload,
+      }),
+    );
     const data = JSON.stringify({
       id: latestCompletion.id,
       sequence: latestCompletion.sequence,
@@ -284,7 +288,9 @@ export async function GET(
               sequence: event.sequence,
               timestamp: event.createdAt.toISOString(),
               eventType: event.eventType,
-              payload,
+              // Full audit payload stays in the database; the browser gets
+              // only what the UI renders.
+              payload: projectRunEventPayloadForBrowser(event.eventType, payload),
             });
             if (!closed && !request.signal.aborted)
               controller.enqueue(

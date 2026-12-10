@@ -82,6 +82,11 @@ interface OptimizationVoteEvent {
   };
 }
 
+type CompletionContent = {
+  kind: "answer" | "candidate_prompt" | "controlled_report";
+  text: string | null;
+};
+
 interface HistorySnapshot {
   projectId: string;
   runs: RunRecord[] | null;
@@ -141,7 +146,7 @@ function errorText(cause: unknown, fallback: string): string {
 function providerLabel(provider: string): string {
   if (provider === "codex_app_server") return "Codex app-server";
   if (provider === "campus_gateway") return "Gateway kampus";
-  if (provider === "claude_cli") return "Claude CLI";
+  if (provider === "claude_cli") return "Claude Code";
   return provider;
 }
 
@@ -336,13 +341,13 @@ function RunVoteHistory({
     events: OptimizationVoteEvent[];
     status: "connecting" | "connected" | "reconnecting" | "closed";
     completionSeen: boolean;
-    completedText: string | null;
+    completionContent: CompletionContent | null;
   }>({
     key: "",
     events: [],
     status: "connecting",
     completionSeen: false,
-    completedText: null,
+    completionContent: null,
   });
   const key = `${projectId}:${runId}`;
   const current =
@@ -353,7 +358,7 @@ function RunVoteHistory({
           events: [],
           status: "connecting" as const,
           completionSeen: false,
-          completedText: null,
+          completionContent: null,
         };
 
   useEffect(() => {
@@ -402,9 +407,7 @@ function RunVoteHistory({
             "candidate_better",
             "equal",
             "inconclusive",
-          ].includes(
-            String(payload.decision),
-          )
+          ].includes(String(payload.decision))
         ) {
           return;
         }
@@ -437,7 +440,7 @@ function RunVoteHistory({
             ),
             status: previous.status,
             completionSeen: previous.completionSeen,
-            completedText: previous.completedText,
+            completionContent: previous.completionContent,
           };
         });
       } catch {
@@ -465,12 +468,34 @@ function RunVoteHistory({
           return;
         }
         const payload = envelope.payload as Record<string, unknown>;
+        const mode = payload.mode;
+        const controlledReport = payload.controlledEvaluation;
+        const completionContent: CompletionContent =
+          mode === "controlled_evaluation"
+            ? {
+                kind: "controlled_report",
+                text:
+                  typeof controlledReport === "object" &&
+                  controlledReport !== null &&
+                  !Array.isArray(controlledReport)
+                    ? JSON.stringify(controlledReport, null, 2)
+                    : null,
+              }
+            : mode === "prompt_optimization"
+              ? {
+                  kind: "candidate_prompt",
+                  text: typeof payload.text === "string" ? payload.text : null,
+                }
+              : {
+                  kind: "answer",
+                  text: typeof payload.text === "string" ? payload.text : null,
+                };
         if (!active) return;
         setSnapshot((previous) => ({
           ...previous,
           key,
           completionSeen: true,
-          completedText: typeof payload.text === "string" ? payload.text : null,
+          completionContent,
         }));
       } catch {
         // Keep the rest of the event history if a completion payload is malformed.
@@ -536,13 +561,29 @@ function RunVoteHistory({
       )}
       {current?.completionSeen ? (
         <div className={styles.runOutput}>
-          <h3>Hasil tersimpan</h3>
-          {current.completedText === null ? (
-            <p>Event run selesai, tetapi tidak menyertakan teks jawaban.</p>
-          ) : current.completedText.length ? (
-            <pre>{current.completedText}</pre>
+          <h3>
+            {current.completionContent?.kind === "controlled_report"
+              ? "Laporan evaluasi terkontrol"
+              : current.completionContent?.kind === "candidate_prompt"
+                ? "Prompt kandidat tersimpan"
+                : "Hasil tersimpan"}
+          </h3>
+          {current.completionContent?.text === null ? (
+            <p>
+              {current.completionContent.kind === "controlled_report"
+                ? "Event run selesai, tetapi laporan evaluasi tidak tersedia."
+                : current.completionContent.kind === "candidate_prompt"
+                  ? "Event run selesai, tetapi prompt kandidat tidak tersedia."
+                  : "Event run selesai, tetapi tidak menyertakan teks jawaban."}
+            </p>
+          ) : current.completionContent?.text ? (
+            <pre>{current.completionContent.text}</pre>
           ) : (
-            <p>Run selesai tanpa teks jawaban.</p>
+            <p>
+              {current.completionContent?.kind === "candidate_prompt"
+                ? "Tidak ada prompt kandidat tersimpan."
+                : "Run selesai tanpa teks jawaban."}
+            </p>
           )}
         </div>
       ) : current?.status === "closed" ? (
@@ -617,7 +658,7 @@ function HistoryDetail({
         <div className={styles.detailActions}>
           <Link
             className={styles.primaryLink}
-            href={`/runs?run=${encodeURIComponent(item.run.id)}`}
+            href={`/runs?run=${encodeURIComponent(item.run.id)}&project=${encodeURIComponent(projectId)}`}
           >
             Buka run dan event
           </Link>
@@ -713,7 +754,7 @@ function HistoryDetail({
           </Link>
           <Link
             className={styles.secondaryLink}
-            href={`/runs?run=${encodeURIComponent(experiment.runId)}`}
+            href={`/runs?run=${encodeURIComponent(experiment.runId)}&project=${encodeURIComponent(projectId)}`}
           >
             Lihat event run
           </Link>

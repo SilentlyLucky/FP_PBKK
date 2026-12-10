@@ -1,6 +1,7 @@
 export {
   AgentBudgetLedger,
   ToolExecutionError,
+  MAX_TOOL_OUTPUT_BYTES,
   clampGraphBounds,
   createToolExecutor,
   type AgentScope,

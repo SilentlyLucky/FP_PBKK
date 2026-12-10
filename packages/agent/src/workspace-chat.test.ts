@@ -46,7 +46,7 @@ describe("workspace chat agent", () => {
     });
     expect(target).not.toHaveBeenCalled();
     expect(WORKSPACE_CHAT_BUDGET).toMatchObject({
-      maxDecisionTurns: 5,
+      maxDecisionTurns: 7,
       maxToolCalls: 8,
       maxCandidates: 1,
       maxRevisions: 0,
@@ -206,8 +206,92 @@ describe("workspace chat agent", () => {
     expect(result).toMatchObject({
       status: "budget_exhausted",
       finalText: null,
-      decisionTurnCount: 5,
+      decisionTurnCount: 7,
     });
+  });
+
+  it("retains a compact structured tool observation within the shared byte budget", async () => {
+    let retainedBytes = 0;
+    const result = await runWorkspaceChatAgent({
+      scope,
+      handlers: {
+        call_codex_target: vi.fn(async () => ({
+          available: true,
+          text: "unused",
+        })),
+        search_verified_memory: async () => ({
+          available: true,
+          resultCount: 1,
+          memories: [{ task: "historical task".repeat(2_000) }],
+        }),
+      },
+      mandatoryOptimization: {
+        originalPrompt: "Current user task must remain intact.",
+        requireVerifiedMemorySearch: true,
+      },
+      maxPriorToolResultBytes: 256,
+      compactToolResultForPlanner: (_name, value, remainingBytes) => {
+        const memory = value as { available: boolean; resultCount: number };
+        const compact = {
+          available: memory.available,
+          resultCount: memory.resultCount,
+          truncated: true,
+        };
+        retainedBytes = new TextEncoder().encode(
+          JSON.stringify(compact),
+        ).byteLength;
+        expect(retainedBytes).toBeLessThanOrEqual(remainingBytes);
+        return compact;
+      },
+      planner: async (context) => {
+        expect(context.priorToolResults).toEqual([
+          { available: true, resultCount: 1, truncated: true },
+        ]);
+        return {
+          summary: "Satu klarifikasi diperlukan.",
+          toolCalls: [],
+          candidate: null,
+          finalText: null,
+          finish: false,
+          clarificationRequired: true,
+          clarification: {
+            question: "Format keluaran mana yang diinginkan?",
+            reasonCode: "output_format",
+            choices: [],
+            publicContext: null,
+          },
+        };
+      },
+    });
+
+    expect(result.status).toBe("clarification_required");
+    expect(retainedBytes).toBeLessThanOrEqual(256);
+  });
+
+  it("stops before a planner turn when a mandatory tool result cannot fit", async () => {
+    const planner = vi.fn(async () => completed("should not run"));
+    await expect(
+      runWorkspaceChatAgent({
+        scope,
+        handlers: {
+          call_codex_target: vi.fn(async () => ({
+            available: true,
+            text: "unused",
+          })),
+          search_verified_memory: async () => ({
+            available: true,
+            memories: [],
+          }),
+        },
+        mandatoryOptimization: {
+          originalPrompt: "Current task",
+          requireVerifiedMemorySearch: true,
+        },
+        maxPriorToolResultBytes: 8,
+        planner,
+      }),
+    ).rejects.toThrow("AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED");
+    expect(planner).not.toHaveBeenCalled();
   });
 
   describe("mandatory prompt optimization", () => {
@@ -409,6 +493,96 @@ describe("workspace chat agent", () => {
             event.turn === 1,
         ),
       );
+    });
+
+    it("allows bounded cursor reads across consecutive decision turns", async () => {
+      const chunkId = "101b0d10-a1bb-4dc8-a520-12b6270fb8b3";
+      const searchKnowledge = vi.fn(async () => ({
+        resultCount: 1,
+        chunkIds: [chunkId],
+      }));
+      const getSource = vi
+        .fn()
+        .mockResolvedValueOnce({ available: true, text: "page one" })
+        .mockResolvedValueOnce({ available: true, text: "page two" });
+      const target = vi.fn(async ({ prompt }: { prompt: string }) => ({
+        available: true,
+        text: `Codex: ${prompt}`,
+      }));
+      const responses = [
+        {
+          summary: "Cari bukti terpilih.",
+          toolCalls: [
+            { name: "search_knowledge", arguments: { query: "detail" } },
+          ],
+          candidate: null,
+          noChangeRecommended: false,
+          finalText: null,
+          finish: false,
+          clarificationRequired: false,
+          clarification: null,
+        },
+        {
+          summary: "Baca halaman pertama.",
+          toolCalls: [{ name: "get_source", arguments: { chunkId } }],
+          candidate: null,
+          noChangeRecommended: false,
+          finalText: null,
+          finish: false,
+          clarificationRequired: false,
+          clarification: null,
+        },
+        {
+          summary: "Lanjutkan ke halaman berikutnya.",
+          toolCalls: [
+            {
+              name: "get_source",
+              arguments: {
+                chunkId,
+                cursor: "opaque-cursor-value-123456",
+                maxBytes: 2_048,
+              },
+            },
+          ],
+          candidate: null,
+          noChangeRecommended: false,
+          finalText: null,
+          finish: false,
+          clarificationRequired: false,
+          clarification: null,
+        },
+        {
+          ...completed("Saya menyiapkan prompt."),
+          candidate: {
+            text: "Prompt yang diperjelas.",
+            changeSummary: "Menata instruksi.",
+            riskSummary: "Periksa kelengkapan hasil.",
+            strategy: "Struktur eksplisit.",
+          },
+          finalText: null,
+          finish: false,
+        },
+      ];
+      const result = await runWorkspaceChatAgent({
+        scope: { ...scope, allowedChunkIds: new Set([chunkId]) },
+        handlers: {
+          search_knowledge: searchKnowledge,
+          get_source: getSource,
+          call_codex_target: target,
+        },
+        mandatoryOptimization: { originalPrompt },
+        planner: async () => responses.shift(),
+      });
+
+      expect(searchKnowledge).toHaveBeenCalledOnce();
+      expect(getSource).toHaveBeenCalledTimes(2);
+      expect(getSource).toHaveBeenNthCalledWith(
+        2,
+        { chunkId, cursor: "opaque-cursor-value-123456", maxBytes: 2_048 },
+        expect.anything(),
+      );
+      expect(target).toHaveBeenCalledOnce();
+      expect(result.status).toBe("finished");
     });
 
     it("fails before optimizer egress when required memory is unavailable", async () => {

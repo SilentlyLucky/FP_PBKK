@@ -10,9 +10,10 @@ export function isSelectedCodexModelVerified(
       >
     | undefined,
   selectedModelId: string,
+  expectedProvider: "codex_app_server" | "claude_cli" = "codex_app_server",
 ): boolean {
   return Boolean(
-    provider?.provider === "codex_app_server" &&
+    provider?.provider === expectedProvider &&
     provider.role === "target" &&
     provider.status === "verified" &&
     selectedModelId &&

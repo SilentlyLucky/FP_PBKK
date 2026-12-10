@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { MAX_WORKSPACE_SELECTED_SOURCE_IDS } from "@promptlab/contracts";
 
-import { validateConversationSourceSelection } from "./workspace-conversation-consent.js";
+import {
+  validateConversationSourceSelection,
+  WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
+} from "./workspace-conversation-consent.js";
 
 const sharedSource = {
   id: "source-shared",
@@ -70,9 +74,9 @@ describe("workspace conversation source consent", () => {
 
     expect(result.allowedSourceIds).toEqual([]);
     expect(result.issues).toHaveLength(2);
-    expect(result.issues.every((issue) => issue.reason.includes("versi aktif"))).toBe(
-      true,
-    );
+    expect(
+      result.issues.every((issue) => issue.reason.includes("versi aktif")),
+    ).toBe(true);
   });
 
   it("treats loading and failed permission refreshes as non-shareable", () => {
@@ -96,5 +100,43 @@ describe("workspace conversation source consent", () => {
     );
 
     expect(result.allowedSourceIds).toEqual([sharedSource.id]);
+  });
+
+  it("keeps every valid selected ID and reports an actionable Workspace limit", () => {
+    const withinLimit = Array.from(
+      { length: MAX_WORKSPACE_SELECTED_SOURCE_IDS },
+      (_, index) => `source-${index}`,
+    );
+    const withinLimitSources = withinLimit.map((id) => ({
+      ...sharedSource,
+      id,
+    }));
+    const withinLimitResult = validateConversationSourceSelection(
+      withinLimit,
+      withinLimitSources,
+      "ready",
+    );
+    expect(withinLimitResult.allowedSourceIds).toEqual(withinLimit);
+    expect(withinLimitResult.issues).not.toContainEqual(
+      expect.objectContaining({ id: "workspace-source-selection-limit" }),
+    );
+
+    const selected = Array.from(
+      { length: MAX_WORKSPACE_SELECTED_SOURCE_IDS + 1 },
+      (_, index) => `source-${index}`,
+    );
+    const sources = selected.map((id) => ({ ...sharedSource, id }));
+    const result = validateConversationSourceSelection(
+      selected,
+      sources,
+      "ready",
+    );
+
+    expect(result.allowedSourceIds).toEqual(selected);
+    expect(result.issues).toContainEqual({
+      id: "workspace-source-selection-limit",
+      displayName: "Pilihan sumber",
+      reason: WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
+    });
   });
 });

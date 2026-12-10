@@ -57,6 +57,8 @@ export function ControlledEvaluationResults({
     Boolean(decisionChoice) &&
     !decisionBusy &&
     !isRunning &&
+    (decisionChoice !== experiment.decision ||
+      decisionNote.trim() !== (experiment.decisionNote ?? "")) &&
     (decisionChoice !== "accepted" || eligibleForAcceptance);
   const developmentCount = metadata.cases.filter(
     (item) => item.split === "development",
@@ -634,5 +636,5 @@ function downloadControlledReport(
     experiment.metadata.datasetVersion +
     ".json";
   link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   AgentBudgetLedger,
+  MAX_TOOL_OUTPUT_BYTES,
   ToolExecutionError,
   clampGraphBounds,
   createToolExecutor,
@@ -252,5 +253,183 @@ describe("bounded tool executor", () => {
     );
     expect(ledger.toolCallCount).toBe(1);
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves small Unicode JSON results", async () => {
+    const output = { message: "Crème brûlée 🌋", ids: ["chunk-a", "chunk-b"] };
+    const executor = createToolExecutor(
+      { get_graph_status: vi.fn(async () => output) },
+      new AgentBudgetLedger(),
+    );
+
+    await expect(
+      executor.execute(
+        { name: "get_graph_status", arguments: {} },
+        { scope, signal: new AbortController().signal },
+      ),
+    ).resolves.toEqual(output);
+  });
+
+  it("omits optional undefined object properties like JSON output does", async () => {
+    const executor = createToolExecutor(
+      {
+        get_graph_status: vi.fn(async () => ({
+          available: true,
+          optionalReason: undefined,
+          nested: { optionalCount: undefined, count: 2 },
+        })),
+      },
+      new AgentBudgetLedger(),
+    );
+
+    await expect(
+      executor.execute(
+        { name: "get_graph_status", arguments: {} },
+        { scope, signal: new AbortController().signal },
+      ),
+    ).resolves.toEqual({ available: true, nested: { count: 2 } });
+  });
+
+  it("accepts a long target answer that fits the whole-output byte ceiling", async () => {
+    const output = {
+      available: true,
+      text: "A".repeat(40 * 1024),
+      responseModel: "codex-test-model",
+      usage: { inputTokens: 100, outputTokens: 200 },
+    };
+    const executor = createToolExecutor(
+      { call_codex_target: vi.fn(async () => output) },
+      new AgentBudgetLedger(),
+    );
+
+    const result = await executor.execute(
+      {
+        name: "call_codex_target",
+        arguments: { prompt: "Answer the question." },
+      },
+      { scope, signal: new AbortController().signal },
+    );
+
+    expect(result).toEqual(output);
+    expect(
+      Buffer.byteLength(JSON.stringify(result), "utf8"),
+    ).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+  });
+
+  it("serializes nested valid and invalid Dates like JSON without invoking custom hooks", async () => {
+    const date = new Date("2026-11-16T00:00:00.000Z");
+    const toJSON = vi.fn(() => "custom serialization");
+    date.toJSON = toJSON;
+    const output = {
+      observedAt: date,
+      nested: {
+        history: [new Date("2026-11-15T23:59:59.000Z"), new Date(Number.NaN)],
+      },
+    };
+    const executor = createToolExecutor(
+      { get_graph_status: vi.fn(async () => output) },
+      new AgentBudgetLedger(),
+    );
+
+    await expect(
+      executor.execute(
+        { name: "get_graph_status", arguments: {} },
+        { scope, signal: new AbortController().signal },
+      ),
+    ).resolves.toEqual({
+      observedAt: "2026-11-16T00:00:00.000Z",
+      nested: {
+        history: ["2026-11-15T23:59:59.000Z", null],
+      },
+    });
+    expect(toJSON).not.toHaveBeenCalled();
+  });
+
+  it("rejects accessors without invoking the getter", async () => {
+    const getter = vi.fn(() => "secret");
+    const output: Record<string, unknown> = {};
+    Object.defineProperty(output, "secret", { enumerable: true, get: getter });
+    const executor = createToolExecutor(
+      { get_graph_status: vi.fn(async () => output) },
+      new AgentBudgetLedger(),
+    );
+
+    await expect(
+      executor.execute(
+        { name: "get_graph_status", arguments: {} },
+        { scope, signal: new AbortController().signal },
+      ),
+    ).rejects.toMatchObject({ code: "TOOL_OUTPUT_INVALID" });
+    expect(getter).not.toHaveBeenCalled();
+  });
+
+  it("rejects output above the UTF-8 JSON byte ceiling before returning it", async () => {
+    const repeatedUnicode = "🌋".repeat(MAX_TOOL_OUTPUT_BYTES / 8);
+    const executor = createToolExecutor(
+      {
+        get_graph_status: vi.fn(async () => [repeatedUnicode, repeatedUnicode]),
+      },
+      new AgentBudgetLedger(),
+    );
+
+    await expect(
+      executor.execute(
+        { name: "get_graph_status", arguments: {} },
+        { scope, signal: new AbortController().signal },
+      ),
+    ).rejects.toMatchObject({ code: "TOOL_OUTPUT_TOO_LARGE" });
+  });
+
+  it("accepts a Unicode result below the exact serialized byte ceiling", async () => {
+    const repeatedUnicode = "🌋".repeat(MAX_TOOL_OUTPUT_BYTES / 8 - 1);
+    const executor = createToolExecutor(
+      {
+        get_graph_status: vi.fn(async () => [repeatedUnicode, repeatedUnicode]),
+      },
+      new AgentBudgetLedger(),
+    );
+
+    const result = await executor.execute(
+      { name: "get_graph_status", arguments: {} },
+      { scope, signal: new AbortController().signal },
+    );
+
+    expect(
+      Buffer.byteLength(JSON.stringify(result), "utf8"),
+    ).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_BYTES);
+  });
+
+  it("rejects cyclic handler output with a typed error", async () => {
+    const output: Record<string, unknown> = { available: true };
+    output.self = output;
+    const executor = createToolExecutor(
+      { get_graph_status: vi.fn(async () => output) },
+      new AgentBudgetLedger(),
+    );
+
+    await expect(
+      executor.execute(
+        { name: "get_graph_status", arguments: {} },
+        { scope, signal: new AbortController().signal },
+      ),
+    ).rejects.toMatchObject({ code: "TOOL_OUTPUT_INVALID" });
+  });
+
+  it("rejects containers above the bounded item count", async () => {
+    const executor = createToolExecutor(
+      {
+        get_graph_status: vi.fn(async () =>
+          Array.from({ length: 257 }, (_, i) => i),
+        ),
+      },
+      new AgentBudgetLedger(),
+    );
+
+    await expect(
+      executor.execute(
+        { name: "get_graph_status", arguments: {} },
+        { scope, signal: new AbortController().signal },
+      ),
+    ).rejects.toMatchObject({ code: "TOOL_OUTPUT_TOO_LARGE" });
   });
 });

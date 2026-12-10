@@ -2,7 +2,6 @@ import {
   getKnowledgeEmbeddingIndexReadiness,
   getProjectReadiness,
   listActiveGraphAssertions,
-  listGraphBuilds,
   listKnowledgeSources,
 } from "@promptlab/db";
 
@@ -16,7 +15,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ projectId: string }> },
 ) {
   const { projectId: rawProjectId } = await context.params;
@@ -27,16 +26,22 @@ export async function GET(
   if ("response" in database) return database.response;
 
   try {
-    const [readiness, sources, builds, graph] = await Promise.all([
+    const includeSources =
+      new URL(request.url).searchParams.get("includeSources") !== "false";
+    const [readinessResult, sources, graph] = await Promise.all([
       getProjectReadiness(database.db, projectId, campusIndexerInput()),
-      listKnowledgeSources(database.db, projectId),
-      listGraphBuilds(database.db, projectId),
+      includeSources
+        ? listKnowledgeSources(database.db, projectId)
+        : Promise.resolve([]),
       listActiveGraphAssertions(database.db, projectId, 100),
     ]);
-    const semanticReadiness = await getKnowledgeEmbeddingIndexReadiness(
-      database.db,
-      { projectId, selectedSourceIds: sources.map((source) => source.id) },
-    );
+    const { builds, ...readiness } = readinessResult;
+    const semanticReadiness = includeSources
+      ? await getKnowledgeEmbeddingIndexReadiness(database.db, {
+          projectId,
+          selectedSourceIds: sources.map((source) => source.id),
+        })
+      : [];
     const semanticReadinessBySource = new Map(
       semanticReadiness.map((item) => [item.sourceId, item]),
     );

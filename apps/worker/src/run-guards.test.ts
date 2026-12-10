@@ -34,6 +34,14 @@ describe("worker run guards", () => {
     ).not.toThrow();
   });
 
+  it("does not carry Campus source permission over to an external optimizer", () => {
+    expect(() =>
+      assertRunSourceSelectionAllowed("openai_api", [
+        "11111111-1111-4111-8111-111111111111",
+      ]),
+    ).toThrow(WorkerSourcePolicyError);
+  });
+
   it("skips work when cancellation was persisted before the watcher starts", async () => {
     const invokeProvider = vi.fn(async () => "completion");
     const watcher = startRunStatusWatcher(async () => "canceled", 5);

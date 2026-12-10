@@ -1,0 +1,23 @@
+export const CODEX_CLI_VERSION = "0.160.1";
+export const CODEX_APP_SERVER_ARGS = [
+  "app-server",
+  "--stdio",
+  "--disable",
+  "shell_tool",
+  "--disable",
+  "unified_exec",
+  "--disable",
+  "multi_agent",
+  "--disable",
+  "apps",
+  "-c",
+  'web_search="disabled"',
+  "-c",
+  "mcp_servers={}",
+  "-c",
+  'approval_policy="never"',
+  "-c",
+  'sandbox_mode="read-only"',
+  "-c",
+  "project_doc_max_bytes=0",
+] as const;

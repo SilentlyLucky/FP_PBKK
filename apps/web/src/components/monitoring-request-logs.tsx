@@ -1,7 +1,7 @@
 "use client";
 
 import { Download } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -74,7 +74,7 @@ function providerLabel(provider: string): string {
   const labels: Record<string, string> = {
     campus_gateway: "Gateway kampus",
     codex_app_server: "Codex app-server",
-    claude_cli: "Claude CLI",
+    claude_cli: "Claude Code",
     fixture: "Fixture",
   };
   return labels[provider] ?? provider;
@@ -152,7 +152,7 @@ function exportRequestPage(
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 export function MonitoringRequestLogs({
@@ -170,7 +170,25 @@ export function MonitoringRequestLogs({
   const [status, setStatus] = useState("all");
   const [provider, setProvider] = useState("all");
   const [purpose, setPurpose] = useState("all");
-  const [page, setPage] = useState(1);
+  const pageScope = JSON.stringify([projectId, range]);
+  const [pageSelection, setPageSelection] = useState({
+    scope: pageScope,
+    page: 1,
+  });
+  if (pageSelection.scope !== pageScope)
+    setPageSelection({ scope: pageScope, page: 1 });
+  const page = pageSelection.scope === pageScope ? pageSelection.page : 1;
+  const setPage = useCallback(
+    (nextPage: number | ((currentPage: number) => number)) => {
+      setPageSelection((current) => {
+        const currentPage = current.scope === pageScope ? current.page : 1;
+        const resolvedPage =
+          typeof nextPage === "function" ? nextPage(currentPage) : nextPage;
+        return { scope: pageScope, page: Math.max(1, resolvedPage) };
+      });
+    },
+    [pageScope],
+  );
   const requestKey = monitoringRequestScopeKey({
     projectId,
     range,
@@ -189,7 +207,7 @@ export function MonitoringRequestLogs({
       setPage(1);
     }, 300);
     return () => window.clearTimeout(timeout);
-  }, [search]);
+  }, [search, setPage]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -218,10 +236,16 @@ export function MonitoringRequestLogs({
               ? (result.error ?? "Log permintaan tidak tersedia.")
               : "Log permintaan tidak tersedia.",
           );
+        const data = result as RequestResponse;
+        const lastAvailablePage = Math.max(data.totalPages, 1);
+        if (active && page > lastAvailablePage) {
+          setPage(lastAvailablePage);
+          return;
+        }
         if (active)
           setSnapshot({
             requestKey,
-            data: result as RequestResponse,
+            data,
             error: null,
           });
       })
@@ -251,6 +275,7 @@ export function MonitoringRequestLogs({
     purpose,
     refreshSignal,
     requestKey,
+    setPage,
   ]);
 
   return (
@@ -329,7 +354,7 @@ export function MonitoringRequestLogs({
             <option value="all">Semua provider</option>
             <option value="campus_gateway">Gateway kampus</option>
             <option value="codex_app_server">Codex app-server</option>
-            <option value="claude_cli">Claude CLI</option>
+            <option value="claude_cli">Claude Code</option>
             <option value="fixture">Fixture</option>
           </select>
         </label>

@@ -1,5 +1,11 @@
 "use client";
 
+import {
+  findMainTarget,
+  mainTargetModels,
+  mainTargetProviderOf,
+  type MainTargetProvider,
+} from "@/lib/main-target";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Download, RefreshCw } from "lucide-react";
@@ -9,9 +15,11 @@ import type {
   ProviderConnectionState,
   RunRetrievalSelection,
 } from "@promptlab/contracts";
+import { useKnowledgeSourcePage } from "@/components/knowledge-source-page";
 import { useProjectScope } from "@/components/project-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { createBrowserUuid } from "@/lib/browser-uuid";
 import {
   Card,
   CardContent,
@@ -58,6 +66,13 @@ interface PromptVersionSummary {
 
 interface ProviderPayload {
   providers?: ProviderConnectionState[];
+  mainTargetProvider?: string;
+  claudeModels?: Array<{
+    id: string;
+    displayName: string;
+    supportedReasoningEfforts?: string[];
+    defaultReasoningEffort?: string | null;
+  }>;
   codexModels?: Array<{
     id: string;
     displayName: string;
@@ -70,23 +85,6 @@ interface ProviderPayload {
 
 interface ExperimentListPayload {
   experiments?: ExperimentRecord[];
-  error?: string;
-  message?: string;
-}
-
-interface KnowledgeSourceSummary {
-  id: string;
-  displayName: string;
-  permission: "campus_indexer_allowed" | "local_only";
-  version: number | null;
-  versionId: string | null;
-  checksum: string | null;
-  eligible: boolean;
-  deleted: boolean;
-}
-
-interface KnowledgePayload {
-  sources?: KnowledgeSourceSummary[];
   error?: string;
   message?: string;
 }
@@ -130,6 +128,28 @@ function responseError(
   fallback: string,
 ) {
   return value.message ?? value.error ?? fallback;
+}
+
+function optimisticExperimentRecord(
+  experimentId: string,
+  status: string,
+  metadata: ExperimentPilotMetadata | ControlledEvaluationRequest,
+): ExperimentRecord {
+  const base = {
+    experimentId,
+    runId: experimentId,
+    status,
+    errorSummary: null,
+    evidenceEligible: false,
+    decisionVerified: true,
+    createdAt: new Date().toISOString(),
+    decision: null,
+    decisionNote: null,
+    decidedAt: null,
+  } as const;
+  return "mode" in metadata
+    ? { ...base, mode: "controlled_evaluation", metadata }
+    : { ...base, mode: "pilot", metadata };
 }
 
 function sourceVersionEntries(value: unknown): GraphSourceVersion[] {
@@ -269,7 +289,7 @@ function downloadReport(
   link.href = url;
   link.download = `pilot-${safeName || "promptlab"}-${experiment.metadata.datasetVersion}.json`;
   link.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 async function hashPromptText(value: string): Promise<string> {
@@ -297,12 +317,16 @@ function ExperimentsWorkspaceForProject({
 }: {
   activeProjectId: string | null;
 }) {
+  const knowledgeSourcePage = useKnowledgeSourcePage(activeProjectId);
   const [loading, setLoading] = useState(false);
   const [projectDataLoading, setProjectDataLoading] = useState(
     Boolean(activeProjectId),
   );
   const [projectDataError, setProjectDataError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [mutationRefreshError, setMutationRefreshError] = useState<
+    string | null
+  >(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [controlledError, setControlledError] = useState<string | null>(null);
@@ -312,14 +336,13 @@ function ExperimentsWorkspaceForProject({
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [decisionMessage, setDecisionMessage] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderConnectionState[]>([]);
+  const [mainTarget, setMainTarget] =
+    useState<MainTargetProvider>("codex_app_server");
   const [codexModels, setCodexModels] = useState<
     NonNullable<ProviderPayload["codexModels"]>
   >([]);
   const [prompts, setPrompts] = useState<PromptSummary[]>([]);
   const [experiments, setExperiments] = useState<ExperimentRecord[]>([]);
-  const [knowledgeSources, setKnowledgeSources] = useState<
-    KnowledgeSourceSummary[]
-  >([]);
   const [activeGraphSnapshot, setActiveGraphSnapshot] =
     useState<GraphSnapshotPayload["activeSnapshot"]>(null);
   const [sourceLoadError, setSourceLoadError] = useState<string | null>(null);
@@ -351,10 +374,7 @@ function ExperimentsWorkspaceForProject({
     (version) => version.id === selectedPromptVersionId,
   );
   const pilotModel = codexModels.find((model) => model.id === pilotModelId);
-  const targetProvider = providers.find(
-    (provider) =>
-      provider.provider === "codex_app_server" && provider.role === "target",
-  );
+  const targetProvider = findMainTarget(providers, mainTarget);
   const optimizerProvider = providers.find(
     (provider) =>
       provider.provider === "campus_gateway" && provider.role === "optimizer",
@@ -371,23 +391,7 @@ function ExperimentsWorkspaceForProject({
   const graphSourceVersions = sourceVersionEntries(
     activeGraphSnapshot?.sourceManifest,
   );
-  const eligibleSources = knowledgeSources.filter(
-    (source) =>
-      source.eligible &&
-      !source.deleted &&
-      source.permission === "campus_indexer_allowed" &&
-      source.version !== null &&
-      source.versionId !== null &&
-      source.checksum !== null,
-  );
-  const graphEligibleSources = eligibleSources.filter((source) =>
-    graphSourceVersions.some(
-      (entry) =>
-        entry.documentId === source.id &&
-        entry.documentVersionId === source.versionId &&
-        entry.checksum === source.checksum,
-    ),
-  );
+  const knowledgeSources = knowledgeSourcePage.sources;
   const reportMatches = selectedExperiment
     ? reportSnapshot?.key === selectedExperiment.experimentId
       ? reportSnapshot
@@ -411,6 +415,7 @@ function ExperimentsWorkspaceForProject({
         responseError(result, "Riwayat eksperimen tidak dapat dimuat."),
       );
     setExperiments(result.experiments ?? []);
+    setMutationRefreshError(null);
   }, []);
 
   useEffect(() => {
@@ -418,7 +423,6 @@ function ExperimentsWorkspaceForProject({
       const timer = window.setTimeout(() => {
         setProjectDataLoading(false);
         setProjectDataError(null);
-        setKnowledgeSources([]);
         setActiveGraphSnapshot(null);
         setSourceLoadError(null);
       }, 0);
@@ -426,28 +430,13 @@ function ExperimentsWorkspaceForProject({
     }
     const projectId = activeProjectId;
     const controller = new AbortController();
-    void Promise.all([
-      fetch(`/api/projects/${projectId}/knowledge`, {
-        cache: "no-store",
-        signal: controller.signal,
-      }),
-      fetch(`/api/projects/${projectId}/graph/snapshots`, {
-        cache: "no-store",
-        signal: controller.signal,
-      }),
-    ])
-      .then(async ([knowledgeResponse, graphResponse]) => {
-        const [knowledgePayload, graphPayload] = (await Promise.all([
-          knowledgeResponse.json(),
-          graphResponse.json(),
-        ])) as [KnowledgePayload, GraphSnapshotPayload];
-        if (!knowledgeResponse.ok)
-          throw new Error(
-            responseError(
-              knowledgePayload,
-              "Daftar sumber tidak dapat dimuat.",
-            ),
-          );
+    void fetch(`/api/projects/${projectId}/graph/snapshots`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (graphResponse) => {
+        const graphPayload =
+          (await graphResponse.json()) as GraphSnapshotPayload;
         if (!graphResponse.ok)
           throw new Error(
             responseError(
@@ -455,9 +444,7 @@ function ExperimentsWorkspaceForProject({
               "Status snapshot graph tidak dapat dimuat.",
             ),
           );
-        const nextSources = knowledgePayload.sources ?? [];
         const nextSnapshot = graphPayload.activeSnapshot ?? null;
-        setKnowledgeSources(nextSources);
         setActiveGraphSnapshot(nextSnapshot);
         setSourceLoadError(null);
       })
@@ -466,9 +453,8 @@ function ExperimentsWorkspaceForProject({
         setSourceLoadError(
           cause instanceof Error
             ? cause.message
-            : "Status sumber dan graph tidak dapat dimuat.",
+            : "Status snapshot graph tidak dapat dimuat.",
         );
-        setKnowledgeSources([]);
         setActiveGraphSnapshot(null);
       });
     return () => controller.abort();
@@ -542,18 +528,21 @@ function ExperimentsWorkspaceForProject({
           );
 
         setPageError(null);
+        const main = mainTargetProviderOf(providerPayload);
+        setMainTarget(main);
         setProviders(providerPayload.providers ?? []);
-        setCodexModels(providerPayload.codexModels ?? []);
+        setCodexModels(mainTargetModels(providerPayload));
         const availablePrompts = promptPayload.prompts ?? [];
-        const availableModels = providerPayload.codexModels ?? [];
-        const configuredTargetModelId = providerPayload.providers?.find(
-          (provider) =>
-            provider.provider === "codex_app_server" &&
-            provider.role === "target",
+        const availableModels = mainTargetModels(providerPayload);
+        const configuredTargetModelId = findMainTarget(
+          providerPayload.providers,
+          main,
         )?.requestedModel;
         const defaultModelId =
           availableModels.find((model) => model.id === configuredTargetModelId)
-            ?.id ?? availableModels[0]?.id ?? "";
+            ?.id ??
+          availableModels[0]?.id ??
+          "";
         setPrompts(availablePrompts);
         setExperiments(experimentPayload.experiments ?? []);
         setSelectedPromptId((current) => {
@@ -567,9 +556,7 @@ function ExperimentsWorkspaceForProject({
         });
         setPilotModelId(defaultModelId);
         setControlledModelId((current) =>
-          availableModels.some(
-            (model) => model.id === current,
-          )
+          availableModels.some((model) => model.id === current)
             ? current
             : defaultModelId,
         );
@@ -793,7 +780,8 @@ function ExperimentsWorkspaceForProject({
   const optimizerReady = optimizerProvider?.status === "verified";
   const reportResult = reportMatches?.result ?? null;
   let runBlocker: string | null = null;
-  if (!activeProjectId) runBlocker = "Pilih proyek sebelum membandingkan prompt.";
+  if (!activeProjectId)
+    runBlocker = "Pilih proyek sebelum membandingkan prompt.";
   else if (projectDataLoading) runBlocker = "Memuat data proyek…";
   else if (projectDataError)
     runBlocker = "Data proyek tidak dapat dimuat. Muat ulang halaman.";
@@ -803,9 +791,9 @@ function ExperimentsWorkspaceForProject({
   else if (!selectedPromptVersion)
     runBlocker = "Simpan prompt di Workspace untuk dipakai sebagai baseline.";
   else if (!pilotModel)
-    runBlocker = "Model Codex belum tersedia. Atur koneksi di Pengaturan.";
+    runBlocker = "Model utama belum tersedia. Atur koneksi di Pengaturan.";
   else if (!pilotModelVerified)
-    runBlocker = "Verifikasi model Codex di Pengaturan sebelum membandingkan.";
+    runBlocker = "Verifikasi model utama di Pengaturan sebelum membandingkan.";
   else if (!optimizerReady)
     runBlocker = "Hubungkan Flowku di Pengaturan sebelum membandingkan.";
   else if (!pilotInput.trim()) runBlocker = "Masukkan prompt yang mau diuji.";
@@ -814,19 +802,21 @@ function ExperimentsWorkspaceForProject({
     ? null
     : projectDataLoading || projectDataError
       ? null
-    : promptVersionsLoading || promptVersionsError
-      ? null
-      : !selectedPromptVersion
-        ? "/workspace"
-        : !pilotModel || !pilotModelVerified || !optimizerReady
-          ? "/settings"
-          : null;
+      : promptVersionsLoading || promptVersionsError
+        ? null
+        : !selectedPromptVersion
+          ? "/workspace"
+          : !pilotModel || !pilotModelVerified || !optimizerReady
+            ? "/settings"
+            : null;
   const runBlockerLinkLabel =
     runBlockerHref === "/workspace" ? "Buka Workspace" : "Buka Pengaturan";
   const canStart =
     !starting && !loading && !projectDataLoading && runBlocker === null;
 
-  async function startPromptComparison(event: React.FormEvent<HTMLFormElement>) {
+  async function startPromptComparison(
+    event: React.FormEvent<HTMLFormElement>,
+  ) {
     event.preventDefault();
     if (
       !activeProjectId ||
@@ -845,6 +835,7 @@ function ExperimentsWorkspaceForProject({
     setStarting(true);
     setActionError(null);
     setActionMessage(null);
+    setMutationRefreshError(null);
     try {
       const runResponse = await fetch(`/api/projects/${projectId}/runs`, {
         method: "POST",
@@ -852,11 +843,11 @@ function ExperimentsWorkspaceForProject({
         body: JSON.stringify({
           projectId,
           promptVersionId: selectedPromptVersion.id,
-          provider: "codex_app_server",
+          provider: mainTarget,
           requestedModel: pilotModelId,
           purpose: "target",
           intent: "prompt_optimization",
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: createBrowserUuid(),
           retrieval,
           optimization: {
             maxIterations: 1,
@@ -910,11 +901,28 @@ function ExperimentsWorkspaceForProject({
           `Run ${runPayload.run.id} sudah dibuat, tetapi hasil perbandingan gagal disimpan: ${responseError(markerPayload, "muat ulang riwayat pengujian.")}`,
         );
 
-      await loadExperiments(projectId);
-      setSelectedExperimentId(markerPayload.experiment.experimentId);
+      const created = optimisticExperimentRecord(
+        markerPayload.experiment.experimentId,
+        runPayload.run.status,
+        metadata,
+      );
+      setExperiments((current) => [
+        created,
+        ...current.filter(
+          (experiment) => experiment.experimentId !== created.experimentId,
+        ),
+      ]);
+      setSelectedExperimentId(created.experimentId);
       setActionMessage(
         `Perbandingan dimulai. Status: ${runStatusLabel(runPayload.run.status)}.`,
       );
+      try {
+        await loadExperiments(projectId);
+      } catch {
+        setMutationRefreshError(
+          "Perbandingan sudah tersimpan, tetapi riwayat belum dapat diperbarui. Muat ulang riwayat untuk mengambil data terbaru.",
+        );
+      }
     } catch (cause) {
       setActionError(
         cause instanceof Error
@@ -932,6 +940,7 @@ function ExperimentsWorkspaceForProject({
     setStarting(true);
     setControlledError(null);
     setControlledMessage(null);
+    setMutationRefreshError(null);
     try {
       const metadata: ControlledEvaluationRequest = {
         mode: "controlled_evaluation",
@@ -952,14 +961,14 @@ function ExperimentsWorkspaceForProject({
         body: JSON.stringify({
           projectId,
           promptVersionId: draft.baselinePrompt.id,
-          provider: "codex_app_server",
+          provider: mainTarget,
           requestedModel: draft.requestedModel,
           ...(draft.reasoningEffort
             ? { reasoningEffort: draft.reasoningEffort }
             : {}),
           purpose: "target",
           intent: "controlled_evaluation",
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: createBrowserUuid(),
           retrieval: { strategy: "lexical", sourceIds: [], snapshotId: null },
           controlledEvaluation: metadata,
         }),
@@ -1000,13 +1009,30 @@ function ExperimentsWorkspaceForProject({
         );
       }
 
-      await loadExperiments(projectId);
-      setSelectedExperimentId(markerPayload.experiment.experimentId);
+      const created = optimisticExperimentRecord(
+        markerPayload.experiment.experimentId,
+        runPayload.run.status,
+        metadata,
+      );
+      setExperiments((current) => [
+        created,
+        ...current.filter(
+          (experiment) => experiment.experimentId !== created.experimentId,
+        ),
+      ]);
+      setSelectedExperimentId(created.experimentId);
       setControlledMessage(
         "Evaluasi terkontrol dibuat. Status run: " +
           runStatusLabel(runPayload.run.status) +
           ".",
       );
+      try {
+        await loadExperiments(projectId);
+      } catch {
+        setMutationRefreshError(
+          "Evaluasi sudah tersimpan, tetapi riwayat belum dapat diperbarui. Muat ulang riwayat untuk mengambil data terbaru.",
+        );
+      }
     } catch (cause) {
       setControlledError(
         cause instanceof Error
@@ -1036,6 +1062,10 @@ function ExperimentsWorkspaceForProject({
         },
       );
       const result = (await response.json()) as {
+        experimentId?: string;
+        decision?: ExperimentDecision;
+        note?: string;
+        decidedAt?: string;
         error?: string;
         message?: string;
       };
@@ -1043,10 +1073,30 @@ function ExperimentsWorkspaceForProject({
         throw new Error(
           responseError(result, "Keputusan tidak dapat disimpan."),
         );
-      await loadExperiments(activeProjectId);
+      if (result.experimentId && result.decision && result.decidedAt) {
+        setExperiments((current) =>
+          current.map((experiment) =>
+            experiment.experimentId === result.experimentId
+              ? {
+                  ...experiment,
+                  decision: result.decision!,
+                  decisionNote: result.note ?? "",
+                  decidedAt: result.decidedAt!,
+                }
+              : experiment,
+          ),
+        );
+      }
       setDecisionMessage(
         "Keputusan tersimpan. Prompt aktif tidak berubah otomatis.",
       );
+      try {
+        await loadExperiments(activeProjectId);
+      } catch {
+        setMutationRefreshError(
+          "Keputusan sudah tersimpan, tetapi riwayat belum dapat diperbarui. Muat ulang riwayat untuk mengambil data terbaru.",
+        );
+      }
     } catch (cause) {
       setDecisionError(
         cause instanceof Error
@@ -1068,6 +1118,11 @@ function ExperimentsWorkspaceForProject({
       {pageError ? (
         <p className="error-message" role="alert">
           {pageError}
+        </p>
+      ) : null}
+      {mutationRefreshError ? (
+        <p className="error-message" role="alert">
+          {mutationRefreshError}
         </p>
       ) : null}
       <Card className={styles.setupCard}>
@@ -1122,7 +1177,7 @@ function ExperimentsWorkspaceForProject({
             </div>
 
             {runBlocker ? (
-              <p className="helper" role="status">
+              <p className={`helper ${styles.blocker}`} role="status">
                 {runBlocker}{" "}
                 {runBlockerHref ? (
                   <Link className="knowledge-link" href={runBlockerHref}>
@@ -1162,6 +1217,7 @@ function ExperimentsWorkspaceForProject({
             </p>
             <ControlledEvaluationSetup
               projectId={activeProjectId}
+              targetProvider={mainTarget}
               prompts={prompts}
               models={codexModels}
               selectedModelId={controlledModelId}
@@ -1172,8 +1228,9 @@ function ExperimentsWorkspaceForProject({
               reasoningEffort={reasoningEffort}
               onReasoningEffortChange={setReasoningEffort}
               modelVerified={controlledModelVerified}
-              sources={eligibleSources}
-              graphSources={graphEligibleSources}
+              sources={knowledgeSources}
+              graphSources={graphSourceVersions}
+              sourcePage={knowledgeSourcePage}
               graphSnapshotId={activeSnapshotId}
               sourceLoadError={sourceLoadError}
               starting={starting}
@@ -1262,7 +1319,9 @@ function ExperimentsWorkspaceForProject({
                   report={reportMatches?.controlledReport ?? null}
                   status={reportMatches?.status ?? selectedExperiment.status}
                   connection={reportMatches?.connection ?? "connecting"}
-                  error={reportMatches?.error ?? selectedExperiment.errorSummary}
+                  error={
+                    reportMatches?.error ?? selectedExperiment.errorSummary
+                  }
                   decisionError={decisionError}
                   decisionBusy={decisionBusy}
                   onDecision={(decision, note) =>
@@ -1444,7 +1503,9 @@ function ExperimentsWorkspaceForProject({
                         className="input"
                         maxLength={500}
                         value={decisionNote}
-                        onChange={(event) => setDecisionNote(event.target.value)}
+                        onChange={(event) =>
+                          setDecisionNote(event.target.value)
+                        }
                         placeholder="Catat alasan singkat"
                       />
                     </label>
@@ -1477,7 +1538,8 @@ function ExperimentsWorkspaceForProject({
                             (decision === "accepted" &&
                               !selectedExperiment.evidenceEligible) ||
                             ["queued", "running", "cancel_requested"].includes(
-                              reportMatches?.status ?? selectedExperiment.status,
+                              reportMatches?.status ??
+                                selectedExperiment.status,
                             )
                           }
                           onClick={() => void saveDecision(decision)}

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { ProviderRequestError } from "@promptlab/providers";
+import {
+  ApiModelProviderError,
+  ProviderRequestError,
+} from "@promptlab/providers";
 
 import { safeProviderFailureDiagnostics } from "./provider-failure-diagnostics.ts";
 
@@ -46,6 +49,19 @@ describe("safe provider failure diagnostics", () => {
     expect(
       safeProviderFailureDiagnostics(
         new ProviderRequestError("PROVIDER_HTTP_ERROR", "gateway failure"),
+      ),
+    ).toBeNull();
+  });
+
+  it("persists only the bounded HTTP status from an API model error", () => {
+    expect(
+      safeProviderFailureDiagnostics(
+        new ApiModelProviderError("HTTP_ERROR", 503),
+      ),
+    ).toEqual({ responseStatus: 503 });
+    expect(
+      safeProviderFailureDiagnostics(
+        new ApiModelProviderError("NETWORK_ERROR"),
       ),
     ).toBeNull();
   });

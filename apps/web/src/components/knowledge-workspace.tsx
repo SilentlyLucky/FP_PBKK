@@ -18,6 +18,7 @@ import { KnowledgeGraphExplorer } from "@/components/knowledge-graph-explorer";
 import { LocalSourceBrowser } from "@/components/local-source-browser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { createBrowserUuid } from "@/lib/browser-uuid";
 import {
   Card,
   CardContent,
@@ -71,6 +72,7 @@ interface SourceDetailPreview {
   displayName: string;
   version: number;
   checksum: string;
+  chunkCount?: number;
   contentType: string;
   sourceMetadata: Record<string, unknown>;
   chunks: SourceChunkPreview[];
@@ -79,17 +81,15 @@ interface SourceDetailPreview {
 interface BuildSummary {
   id: string;
   state: string;
-  sourceManifest: Array<{
-    documentId?: string;
-    documentVersionId?: string;
-    displayName?: string;
-    version?: number;
-    chunks?: Array<{ chunkId: string }>;
-  }>;
-  sourceManifestHash: string;
+  sourceCount: number;
+  chunkCount: number;
   extractorModel: string | null;
-  budget: Record<string, unknown>;
-  usageRefs: string[];
+  callsUsed: number;
+  maxModelCalls: number;
+  completedChunkCount: number;
+  failedChunkCount: number;
+  failedChunks: Array<{ chunkId: string; reason: string }>;
+  usageRefCount: number;
   requestedAt: string;
   finishedAt: string | null;
 }
@@ -157,6 +157,16 @@ interface KnowledgePayload {
   builds: BuildSummary[];
   snapshotId: string | null;
   assertions: AssertionSummary[];
+}
+
+interface KnowledgeSourcePagePayload {
+  projectId: string;
+  sources: SourceSummary[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  projectTotal: number;
 }
 
 interface ReferenceSource {
@@ -269,6 +279,12 @@ const activeBuildStates = new Set([
 ]);
 const MAX_SOURCE_BYTES = 98_304;
 const MAX_PDF_FILE_BYTES = 5_242_880;
+/** Converted server-side to text, so the raw file may exceed the text limit. */
+const CONVERTED_DOCUMENT_PATTERN =
+  /\.(xlsx|xlsm|ods|csv|tsv|docx|docm|pptx|odt|odp|epub|rtf|html?|json)$/iu;
+const SOURCE_FILE_ACCEPT =
+  ".pdf,.txt,.md,.markdown,.csv,.tsv,.xlsx,.xlsm,.ods,.docx,.docm,.pptx,.odt,.odp,.epub,.rtf,.html,.htm,.json,.xml,.yaml,.yml,.log,text/*,application/pdf";
+const KNOWLEDGE_SOURCE_PAGE_SIZE = 25;
 const RELATION_MAP_LIMIT = 16;
 
 interface RelationMapNode {
@@ -477,6 +493,10 @@ export function KnowledgeWorkspace() {
     projectId: string;
     data: KnowledgePayload;
   } | null>(null);
+  const [sourceListSnapshot, setSourceListSnapshot] = useState<{
+    key: string;
+    data: KnowledgeSourcePagePayload;
+  } | null>(null);
   const [graphSnapshotList, setGraphSnapshotList] = useState<{
     projectId: string;
     snapshots: GraphSnapshotOption[];
@@ -498,6 +518,7 @@ export function KnowledgeWorkspace() {
   >(null);
   const [referenceImportBusy, setReferenceImportBusy] = useState(false);
   const [sourceError, setSourceError] = useState<string | null>(null);
+  const [sourceListError, setSourceListError] = useState<string | null>(null);
   const [sourceMessage, setSourceMessage] = useState<string | null>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [permissionMessage, setPermissionMessage] = useState<string | null>(
@@ -517,6 +538,13 @@ export function KnowledgeWorkspace() {
   );
   const [relationPage, setRelationPage] = useState(0);
   const [sourceSearch, setSourceSearch] = useState("");
+  const [debouncedSourceSearch, setDebouncedSourceSearch] = useState("");
+  const [sourcePage, setSourcePage] = useState(1);
+  const [sourceListRevision, setSourceListRevision] = useState(0);
+  const [sourcePageLoading, setSourcePageLoading] = useState(false);
+  const sourcePageRequestRef = useRef(0);
+  const knowledgeRefreshRequestRef = useRef(0);
+  const graphSnapshotRequestRef = useRef(0);
   const [sourceStatusFilter, setSourceStatusFilter] = useState("all");
   const [sourceTypeFilter, setSourceTypeFilter] = useState("all");
   const [sourcePreview, setSourcePreview] = useState<{
@@ -531,7 +559,6 @@ export function KnowledgeWorkspace() {
   );
   const [pasteName, setPasteName] = useState("Catatan baru.md");
   const [pasteContent, setPasteContent] = useState("");
-  const [sourcePermission, setSourcePermission] = useState<Permission>("local_only");
   const [vaultPath, setVaultPath] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
@@ -566,6 +593,10 @@ export function KnowledgeWorkspace() {
   const [retrievalError, setRetrievalError] = useState<string | null>(null);
 
   const data = snapshot?.projectId === activeProjectId ? snapshot.data : null;
+  const previewChunkCount =
+    sourcePreview?.source.chunkCount ??
+    sourcePreview?.source.chunks.length ??
+    0;
   const availableGraphSnapshots =
     graphSnapshotList?.projectId === activeProjectId
       ? graphSnapshotList.snapshots
@@ -576,29 +607,20 @@ export function KnowledgeWorkspace() {
     referenceSnapshot?.projectId === activeProjectId
       ? referenceSnapshot.data
       : null;
-  const sources = data?.sources ?? [];
-  const listedSources = sources.filter((source) => !source.deleted);
+  const sourceListKey = JSON.stringify([
+    activeProjectId,
+    sourcePage,
+    debouncedSourceSearch.trim(),
+    sourceStatusFilter,
+    sourceTypeFilter,
+  ]);
+  const sourceListData =
+    sourceListSnapshot?.key === sourceListKey ? sourceListSnapshot.data : null;
+  const sources = sourceListData?.sources ?? [];
+  const listedSources = sources;
   const normalizedSourceSearch = sourceSearch.trim().toLowerCase();
-  const visibleSources = listedSources.filter((source) => {
-    const isLexicallyIndexed = source.extractStatus === "ready" && source.chunkCount > 0;
-    const statusMatches =
-      sourceStatusFilter === "all" ||
-      (sourceStatusFilter === "indexed" && isLexicallyIndexed) ||
-      (sourceStatusFilter === "pending" && !isLexicallyIndexed) ||
-      (sourceStatusFilter === "review" && !source.eligible) ||
-      (sourceStatusFilter === "local" && source.permission === "local_only");
-    const typeMatches =
-      sourceTypeFilter === "all" ||
-      (source.contentType ?? source.sourceKind) === sourceTypeFilter;
-    if (!statusMatches || !typeMatches) return false;
-    if (!normalizedSourceSearch) return true;
-    return [source.displayName, source.sourceKind, source.contentType]
-      .filter(Boolean)
-      .some((value) => value?.toLowerCase().includes(normalizedSourceSearch));
-  });
-  const currentSources = sources.filter(
-    (source) => !source.deleted && source.eligible,
-  );
+  const visibleSources = listedSources;
+  const currentSources = listedSources.filter((source) => source.eligible);
   const sourcesNeedingReview = listedSources.filter(
     (source) => !source.eligible,
   );
@@ -659,15 +681,22 @@ export function KnowledgeWorkspace() {
   }
 
   const buildSourceIds = buildSelections[activeProjectId ?? ""] ?? [];
-  const retrievalSourceIds = (retrievalSelections[activeProjectId ?? ""] ?? [])
-    .filter((id) => currentSources.some((source) => source.id === id));
+  const retrievalSourceIds = retrievalSelections[activeProjectId ?? ""] ?? [];
   const activePreview =
     retrievalPreview?.projectId === activeProjectId
       ? retrievalPreview.result
       : null;
   const latestBuild = data?.builds[0] ?? null;
+  const snapshotActivationPending = Boolean(
+    latestBuild?.state === "active" &&
+    data &&
+    (data.readiness.snapshot.buildId !== latestBuild.id ||
+      (data.readiness.snapshot.status === "active" &&
+        data.snapshotId !== data.readiness.snapshot.id)),
+  );
   const buildInProgress = Boolean(
-    latestBuild && activeBuildStates.has(latestBuild.state),
+    latestBuild &&
+    (activeBuildStates.has(latestBuild.state) || snapshotActivationPending),
   );
   const buildReady = Boolean(
     buildPreview?.projectId === activeProjectId &&
@@ -709,6 +738,7 @@ export function KnowledgeWorkspace() {
   }, []);
 
   const loadGraphSnapshots = useCallback(async (projectId: string) => {
+    const requestId = ++graphSnapshotRequestRef.current;
     setGraphSnapshotLoading(true);
     setGraphSnapshotError(null);
     try {
@@ -725,8 +755,10 @@ export function KnowledgeWorkspace() {
         throw new Error(
           errorMessage(result, "Daftar snapshot graph belum dapat dimuat."),
         );
+      if (requestId !== graphSnapshotRequestRef.current) return;
       setGraphSnapshotList({ projectId, snapshots: result.snapshots });
     } catch (cause) {
+      if (requestId !== graphSnapshotRequestRef.current) return;
       setGraphSnapshotList((current) =>
         current?.projectId === projectId ? null : current,
       );
@@ -736,12 +768,14 @@ export function KnowledgeWorkspace() {
           : "Daftar snapshot graph belum dapat dimuat.",
       );
     } finally {
-      setGraphSnapshotLoading(false);
+      if (requestId === graphSnapshotRequestRef.current)
+        setGraphSnapshotLoading(false);
     }
   }, []);
 
   const refresh = useCallback(
     async (showLoading = false) => {
+      const requestId = ++knowledgeRefreshRequestRef.current;
       if (!activeProjectId) {
         setSnapshot(null);
         setGraphSnapshotList(null);
@@ -752,9 +786,10 @@ export function KnowledgeWorkspace() {
       const projectId = activeProjectId;
       if (showLoading) setLoading(true);
       try {
-        const response = await fetch(`/api/projects/${projectId}/knowledge`, {
-          cache: "no-store",
-        });
+        const response = await fetch(
+          `/api/projects/${projectId}/knowledge?includeSources=false`,
+          { cache: "no-store" },
+        );
         const result = (await response.json()) as KnowledgePayload & {
           error?: string;
           message?: string;
@@ -763,10 +798,12 @@ export function KnowledgeWorkspace() {
           throw new Error(
             errorMessage(result, "Knowledge tidak dapat dimuat."),
           );
+        if (requestId !== knowledgeRefreshRequestRef.current) return;
         setSnapshot({ projectId, data: result });
         setError(null);
         void loadGraphSnapshots(projectId);
       } catch (cause) {
+        if (requestId !== knowledgeRefreshRequestRef.current) return;
         setSnapshot((current) =>
           current?.projectId === projectId ? null : current,
         );
@@ -776,11 +813,22 @@ export function KnowledgeWorkspace() {
             : "Knowledge tidak dapat dimuat.",
         );
       } finally {
-        if (showLoading) setLoading(false);
+        if (requestId === knowledgeRefreshRequestRef.current) setLoading(false);
       }
     },
     [activeProjectId, loadGraphSnapshots],
   );
+
+  function reloadSourceList(resetFilters = false) {
+    if (resetFilters) {
+      setSourcePage(1);
+      setSourceSearch("");
+      setDebouncedSourceSearch("");
+      setSourceStatusFilter("all");
+      setSourceTypeFilter("all");
+    }
+    setSourceListRevision((current) => current + 1);
+  }
 
   useEffect(() => {
     const timer = window.setTimeout(() => void refresh(true), 0);
@@ -788,21 +836,98 @@ export function KnowledgeWorkspace() {
   }, [refresh]);
 
   useEffect(() => {
+    const timer = window.setTimeout(
+      () => setDebouncedSourceSearch(sourceSearch),
+      250,
+    );
+    return () => window.clearTimeout(timer);
+  }, [sourceSearch]);
+
+  useEffect(() => {
+    if (!activeProjectId) return;
+    const projectId = activeProjectId;
+    const key = sourceListKey;
+    const requestId = ++sourcePageRequestRef.current;
+    const controller = new AbortController();
+    const query = new URLSearchParams({
+      page: String(sourcePage),
+      pageSize: String(KNOWLEDGE_SOURCE_PAGE_SIZE),
+      status: sourceStatusFilter,
+    });
+    const search = debouncedSourceSearch.trim();
+    if (search) query.set("search", search);
+    if (sourceTypeFilter !== "all") query.set("type", sourceTypeFilter);
+
+    const timer = window.setTimeout(() => {
+      setSourcePageLoading(true);
+      setSourceListError(null);
+      void fetch(
+        `/api/projects/${projectId}/knowledge/sources?${query.toString()}`,
+        { cache: "no-store", signal: controller.signal },
+      )
+        .then(async (response) => {
+          const result =
+            (await response.json()) as KnowledgeSourcePagePayload & {
+              error?: string;
+              message?: string;
+            };
+          if (!response.ok)
+            throw new Error(
+              errorMessage(result, "Daftar sumber tidak dapat dimuat."),
+            );
+          if (
+            !Array.isArray(result.sources) ||
+            typeof result.page !== "number" ||
+            typeof result.total !== "number" ||
+            typeof result.totalPages !== "number"
+          ) {
+            throw new Error("Daftar sumber mengembalikan format yang salah.");
+          }
+          if (requestId !== sourcePageRequestRef.current) return;
+          setSourceListSnapshot({ key, data: result });
+          if (result.page !== sourcePage) setSourcePage(result.page);
+        })
+        .catch((cause: unknown) => {
+          if (
+            controller.signal.aborted ||
+            requestId !== sourcePageRequestRef.current
+          )
+            return;
+          setSourceListError(
+            cause instanceof Error
+              ? cause.message
+              : "Daftar sumber tidak dapat dimuat.",
+          );
+        })
+        .finally(() => {
+          if (
+            !controller.signal.aborted &&
+            requestId === sourcePageRequestRef.current
+          )
+            setSourcePageLoading(false);
+        });
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    activeProjectId,
+    debouncedSourceSearch,
+    sourceListKey,
+    sourceListRevision,
+    sourcePage,
+    sourceStatusFilter,
+    sourceTypeFilter,
+  ]);
+
+  useEffect(() => {
     if (!activeProjectId) return;
     const projectId = activeProjectId;
     const timer = window.setTimeout(() => void loadReferencePack(projectId), 0);
     return () => window.clearTimeout(timer);
   }, [activeProjectId, loadReferencePack]);
-
-  useEffect(() => {
-    if (!activeProjectId) return;
-    const projectId = activeProjectId;
-    const timer = window.setTimeout(
-      () => void loadGraphSnapshots(projectId),
-      0,
-    );
-    return () => window.clearTimeout(timer);
-  }, [activeProjectId, loadGraphSnapshots]);
 
   useEffect(() => {
     if (!activeProjectId || !buildInProgress) return;
@@ -832,15 +957,12 @@ export function KnowledgeWorkspace() {
     }
   }, [sourceFormOpen, sourceMode]);
 
-  const selectedBuildSources = buildSourceIds
-    .filter((id) => currentSources.some((source) => source.id === id));
+  const selectedBuildSources = buildSourceIds;
 
   function toggleBuildSource(sourceId: string, checked: boolean) {
     if (!activeProjectId) return;
     setBuildSelections((current) => {
-      const previous = (current[activeProjectId] ?? []).filter((id) =>
-        currentSources.some((source) => source.id === id),
-      );
+      const previous = current[activeProjectId] ?? [];
       return {
         ...current,
         [activeProjectId]: checked
@@ -855,9 +977,7 @@ export function KnowledgeWorkspace() {
   function toggleRetrievalSource(sourceId: string, checked: boolean) {
     if (!activeProjectId) return;
     setRetrievalSelections((current) => {
-      const previous = (current[activeProjectId] ?? []).filter((id) =>
-        currentSources.some((source) => source.id === id),
-      );
+      const previous = current[activeProjectId] ?? [];
       return {
         ...current,
         [activeProjectId]: checked
@@ -885,7 +1005,7 @@ export function KnowledgeWorkspace() {
     setSourceMessage(null);
     const form = new FormData();
     form.set("sourceKind", sourceMode === "upload" ? "upload" : "paste");
-    form.set("permission", sourcePermission);
+    form.set("permission", "campus_indexer_allowed");
     if (sourceMode === "upload") {
       if (!selectedFile) {
         setSourceError("Pilih file sumber terlebih dahulu.");
@@ -900,7 +1020,10 @@ export function KnowledgeWorkspace() {
         setSourceBusy(false);
         return;
       }
-      const maxUploadBytes = isPdf ? MAX_PDF_FILE_BYTES : MAX_SOURCE_BYTES;
+      const maxUploadBytes =
+        isPdf || CONVERTED_DOCUMENT_PATTERN.test(selectedFile.name)
+          ? MAX_PDF_FILE_BYTES
+          : MAX_SOURCE_BYTES;
       if (selectedFile.size > maxUploadBytes) {
         setSourceError(
           `Ukuran file melewati batas ${maxUploadBytes.toLocaleString("id-ID")} byte.`,
@@ -948,10 +1071,15 @@ export function KnowledgeWorkspace() {
         selectedFile &&
           (/\.pdf$/iu.test(selectedFile.name) ||
             selectedFile.type.toLowerCase() === "application/pdf")
-          ? "PDF disimpan. Hanya lapisan teks yang diekstrak; OCR tidak dilakukan."
-          : replaceSourceId
-            ? "Versi sumber baru tersimpan."
-            : "Sumber tersimpan.",
+          ? "PDF disimpan. Hanya lapisan teks yang diekstrak, OCR tidak dilakukan."
+          : selectedFile &&
+              /\.(xlsx|xlsm|ods|csv|tsv)$/iu.test(selectedFile.name)
+            ? "Spreadsheet disimpan sebagai ringkasan per sheet dan tabel baris."
+            : selectedFile && CONVERTED_DOCUMENT_PATTERN.test(selectedFile.name)
+              ? "Dokumen disimpan. Teksnya diekstrak, gambar dan grafik tidak ikut."
+              : replaceSourceId
+                ? "Versi sumber baru tersimpan."
+                : "Sumber tersimpan.",
       );
       setPasteContent("");
       setVaultPath("");
@@ -961,6 +1089,7 @@ export function KnowledgeWorkspace() {
       setBuildPreview(null);
       setBuildIdempotencyKey(null);
       setSourceFormOpen(false);
+      reloadSourceList(true);
       await refresh(false);
     } catch (cause) {
       setSourceError(
@@ -981,7 +1110,6 @@ export function KnowledgeWorkspace() {
         ? document.activeElement
         : null);
     setReplaceSourceId(source.id);
-    setSourcePermission(source.permission);
     setSourceMode("upload");
     setSelectedFile(null);
     setFileInputKey((current) => current + 1);
@@ -1068,6 +1196,19 @@ export function KnowledgeWorkspace() {
       setPermissionMessage("Sumber dihapus dan readiness proyek diperbarui.");
       setBuildPreview(null);
       setBuildIdempotencyKey(null);
+      setBuildSelections((current) => ({
+        ...current,
+        [activeProjectId]: (current[activeProjectId] ?? []).filter(
+          (id) => id !== source.id,
+        ),
+      }));
+      setRetrievalSelections((current) => ({
+        ...current,
+        [activeProjectId]: (current[activeProjectId] ?? []).filter(
+          (id) => id !== source.id,
+        ),
+      }));
+      reloadSourceList();
       await refresh(false);
     } catch (cause) {
       setPermissionError(
@@ -1098,6 +1239,7 @@ export function KnowledgeWorkspace() {
       setReferenceImportMessage(
         `${imported} sumber ditambahkan, ${skipped} dilewati. Paket ${result.packId ?? "tidak tersedia"}. Indexing berjalan otomatis saat worker memproses sumber.`,
       );
+      reloadSourceList(true);
       await refresh(false);
     } catch (cause) {
       setReferenceError(
@@ -1136,7 +1278,7 @@ export function KnowledgeWorkspace() {
         throw new Error(errorMessage(result, "Build preview gagal."));
       const next = { ...result.preview, projectId: activeProjectId };
       setBuildPreview(next);
-      setBuildIdempotencyKey(crypto.randomUUID());
+      setBuildIdempotencyKey(createBrowserUuid());
       setMaxModelCalls(next.selectedMaxModelCalls);
     } catch (cause) {
       setBuildPreview(null);
@@ -1156,7 +1298,7 @@ export function KnowledgeWorkspace() {
     }
     setBuildBusy(true);
     setBuildError(null);
-    const idempotencyKey = buildIdempotencyKey ?? crypto.randomUUID();
+    const idempotencyKey = buildIdempotencyKey ?? createBrowserUuid();
     setBuildIdempotencyKey(idempotencyKey);
     try {
       const response = await fetch(
@@ -1345,7 +1487,10 @@ export function KnowledgeWorkspace() {
     coverage.entityCount ?? coverage.nodeCount ?? 0,
   );
   const graphRelationCount = Number(
-    coverage.supportedCount ?? coverage.linkCount ?? coverage.assertionCount ?? 0,
+    coverage.supportedCount ??
+      coverage.linkCount ??
+      coverage.assertionCount ??
+      0,
   );
   const graphHealthLabel =
     knowledgeStatus ??
@@ -1362,10 +1507,14 @@ export function KnowledgeWorkspace() {
   const sourceSummaryNotice = !data
     ? (knowledgeStatus ?? "Status sumber belum tersedia.")
     : sourcesNeedingReview.length
-      ? `${sourcesNeedingReview.length} sumber perlu ditinjau sebelum aktif.`
+      ? `${sourcesNeedingReview.length} sumber pada halaman ini perlu ditinjau sebelum aktif.`
       : currentSources.length
         ? null
-        : "Belum ada sumber. Tambahkan file atau tempel teks.";
+        : sourceListData?.projectTotal === 0
+          ? "Belum ada sumber. Tambahkan file atau tempel teks."
+          : sourceListData?.total === 0
+            ? "Tidak ada sumber yang cocok dengan filter ini."
+            : "Halaman ini tidak memiliki sumber yang siap. Ubah filter atau buka halaman lain.";
 
   return (
     <div className={`knowledge-workspace ${styles.workspace}`}>
@@ -1382,15 +1531,48 @@ export function KnowledgeWorkspace() {
       <section className={styles.sourceOverview} aria-label="Ringkasan sumber">
         <div className={styles.overviewHeading}>
           <span className="helper">Ringkasan basis pengetahuan proyek</span>
-          <Badge variant={graphHealthLabel === "Siap" ? "success" : graphHealthLabel === "Gagal" ? "danger" : graphHealthLabel === "Belum dibangun" ? "muted" : "warning"}>
+          <Badge
+            variant={
+              graphHealthLabel === "Siap"
+                ? "success"
+                : graphHealthLabel === "Gagal"
+                  ? "danger"
+                  : graphHealthLabel === "Belum dibangun"
+                    ? "muted"
+                    : "warning"
+            }
+          >
             {graphHealthLabel}
           </Badge>
         </div>
         <div className={styles.overviewMetrics}>
-          <div><strong>{data ? listedSources.length : "—"}</strong><span>Total sumber</span></div>
-          <div><strong>{data ? indexedSourceCount : "—"}</strong><span>Lexical · {data ? semanticReadyCount : "—"} semantik siap</span></div>
-          <div><strong>{data?.readiness.snapshot.status === "active" ? graphEntityCount : "—"}</strong><span>Entitas graph</span></div>
-          <div><strong>{data?.readiness.snapshot.status === "active" ? graphRelationCount : "—"}</strong><span>Relasi graph</span></div>
+          <div>
+            <strong>{sourceListData?.projectTotal ?? "—"}</strong>
+            <span>Total sumber</span>
+          </div>
+          <div>
+            <strong>{sourceListData ? indexedSourceCount : "—"}</strong>
+            <span>
+              Terindeks di halaman · {sourceListData ? semanticReadyCount : "—"}{" "}
+              semantik siap
+            </span>
+          </div>
+          <div>
+            <strong>
+              {data?.readiness.snapshot.status === "active"
+                ? graphEntityCount
+                : "—"}
+            </strong>
+            <span>Entitas graph</span>
+          </div>
+          <div>
+            <strong>
+              {data?.readiness.snapshot.status === "active"
+                ? graphRelationCount
+                : "—"}
+            </strong>
+            <span>Relasi graph</span>
+          </div>
         </div>
         <Button
           type="button"
@@ -1400,7 +1582,6 @@ export function KnowledgeWorkspace() {
           onClick={(event) => {
             sourceReturnFocusRef.current = event.currentTarget;
             setReplaceSourceId("");
-            setSourcePermission("local_only");
             setSelectedFile(null);
             setFileInputKey((current) => current + 1);
             setSourceMode("upload");
@@ -1489,21 +1670,11 @@ export function KnowledgeWorkspace() {
               className={`knowledge-ingest ${styles.sourceForm}`}
               onSubmit={(event) => void saveSource(event)}
             >
-              <div className="field">
-                <label htmlFor="source-permission">Izin pemrosesan sumber</label>
-                <select
-                  id="source-permission"
-                  className="select"
-                  value={sourcePermission}
-                  onChange={(event) => setSourcePermission(event.target.value as Permission)}
-                >
-                  <option value="local_only">Hanya perangkat</option>
-                  <option value="campus_indexer_allowed">Izinkan indexer kampus</option>
-                </select>
-                <span className="helper">
-                  Sumber baru tetap di perangkat sampai Anda memilih izin indexer kampus. Izin ini menentukan apakah sumber dapat dipakai membangun Knowledge Graph.
-                </span>
-              </div>
+              <p className="helper">
+                Sumber yang disimpan otomatis masuk antrean indexing kampus.
+                Pemrosesan bergantung pada konfigurasi dan ketersediaan
+                penyedia.
+              </p>
               {sourceMode === "paste" ? (
                 <>
                   <div className="field">
@@ -1546,6 +1717,7 @@ export function KnowledgeWorkspace() {
                       id="source-file"
                       className={styles.filePickerInput}
                       type="file"
+                      accept={SOURCE_FILE_ACCEPT}
                       aria-label="File sumber"
                       aria-describedby="source-file-help"
                       onChange={(event) =>
@@ -1554,8 +1726,9 @@ export function KnowledgeWorkspace() {
                     />
                   </label>
                   <span id="source-file-help" className="helper">
-                    Ekstensi bebas. File selain PDF harus berisi teks yang dapat
-                    dibaca.
+                    PDF, Word, PowerPoint, Excel, CSV, OpenDocument, EPUB, RTF,
+                    HTML, JSON, Markdown, atau teks. Dokumen sampai 5 MB, teks
+                    hasil ekstraksi sampai 96 KB. Spreadsheet besar diringkas.
                   </span>
                 </div>
               )}
@@ -1589,14 +1762,9 @@ export function KnowledgeWorkspace() {
                         id="replace-source"
                         className="select"
                         value={replaceSourceId}
-                        onChange={(event) =>
-                          {
-                            const nextId = event.target.value;
-                            setReplaceSourceId(nextId);
-                            const nextSource = sources.find((source) => source.id === nextId);
-                            setSourcePermission(nextSource?.permission ?? "local_only");
-                          }
-                        }
+                        onChange={(event) => {
+                          setReplaceSourceId(event.target.value);
+                        }}
                       >
                         <option value="">Buat sumber baru</option>
                         {sources
@@ -1665,7 +1833,7 @@ export function KnowledgeWorkspace() {
           aria-pressed={workspaceView === "files"}
           onClick={() => setWorkspaceView("files")}
         >
-          File <span>{listedSources.length}</span>
+          File <span>{sourceListData?.total ?? "—"}</span>
         </Button>
         <Button
           type="button"
@@ -1694,16 +1862,24 @@ export function KnowledgeWorkspace() {
                     id="knowledge-source-search"
                     type="search"
                     value={sourceSearch}
-                    onChange={(event) => setSourceSearch(event.target.value)}
+                    onChange={(event) => {
+                      setSourceSearch(event.target.value);
+                      setSourcePage(1);
+                    }}
                     placeholder="Cari file…"
                   />
                 </div>
-                <label className="sr-only" htmlFor="knowledge-source-status">Filter status sumber</label>
+                <label className="sr-only" htmlFor="knowledge-source-status">
+                  Filter status sumber
+                </label>
                 <select
                   id="knowledge-source-status"
                   className="select"
                   value={sourceStatusFilter}
-                  onChange={(event) => setSourceStatusFilter(event.target.value)}
+                  onChange={(event) => {
+                    setSourceStatusFilter(event.target.value);
+                    setSourcePage(1);
+                  }}
                 >
                   <option value="all">Semua status</option>
                   <option value="indexed">Terindeks</option>
@@ -1711,24 +1887,43 @@ export function KnowledgeWorkspace() {
                   <option value="review">Perlu ditinjau</option>
                   <option value="local">Hanya perangkat</option>
                 </select>
-                <label className="sr-only" htmlFor="knowledge-source-type">Filter jenis sumber</label>
+                <label className="sr-only" htmlFor="knowledge-source-type">
+                  Filter jenis sumber
+                </label>
                 <select
                   id="knowledge-source-type"
                   className="select"
                   value={sourceTypeFilter}
-                  onChange={(event) => setSourceTypeFilter(event.target.value)}
+                  onChange={(event) => {
+                    setSourceTypeFilter(event.target.value);
+                    setSourcePage(1);
+                  }}
                 >
                   <option value="all">Semua jenis</option>
-                  {[...new Set(listedSources.map((source) => source.contentType ?? source.sourceKind))].sort().map((kind) => (
-                    <option key={kind} value={kind}>{kind}</option>
-                  ))}
+                  {[
+                    "application/pdf",
+                    "paste",
+                    "reference_pack",
+                    "text/markdown",
+                    "text/plain",
+                    "upload",
+                  ]
+                    .sort()
+                    .map((kind) => (
+                      <option key={kind} value={kind}>
+                        {kind}
+                      </option>
+                    ))}
                 </select>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   aria-label="Muat ulang sumber"
-                  onClick={() => void refresh(true)}
+                  onClick={() => {
+                    reloadSourceList();
+                    void refresh(true);
+                  }}
                   disabled={loading}
                 >
                   <RefreshCw aria-hidden="true" size={15} />
@@ -1747,214 +1942,320 @@ export function KnowledgeWorkspace() {
                 {permissionError}
               </p>
             ) : null}
-            <div className={`${styles.sourceListAndPreview} ${sourcePreview?.projectId === activeProjectId ? styles.withPreview : ""}`}>
-            <div className={styles.sourceListPane}>
-            {visibleSources.length ? (
-              <ul className="knowledge-source-list">
-                {visibleSources.map((source) => (
-                  <li
-                    className={`knowledge-source-card ${styles.compactSourceRow}`}
-                    id={`knowledge-source-${source.id}`}
-                    key={source.id}
-                  >
-                    <div className={styles.sourceRowMain}>
-                      <div className={styles.sourceIdentity}>
-                        <div className="knowledge-source-icon">
-                          <FileText aria-hidden="true" size={17} />
-                        </div>
-                        <div className="knowledge-source-title">
-                          <strong>{source.displayName}</strong>
-                          <span className="helper">
-                            v{source.version} · diperbarui{" "}
-                            {new Date(source.updatedAt).toLocaleDateString(
-                              "id-ID",
-                            )}
-                          </span>
-                        </div>
-                      </div>
-                      <div className={styles.sourceActionGroup}>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={sourcePreviewBusy === source.id}
-                          onClick={() => void previewSource(source)}
-                        >
-                          <FileText aria-hidden="true" size={14} />
-                          {sourcePreviewBusy === source.id
-                            ? "Memuat…"
-                            : "Pratinjau"}
-                        </Button>
-                        <details className={styles.sourceMoreActions}>
-                          <summary
-                            aria-label={
-                              "Aksi lainnya untuk " + source.displayName
-                            }
-                          >
-                            <MoreHorizontal aria-hidden="true" size={17} />
-                            <span className="sr-only">
-                              Aksi lainnya untuk {source.displayName}
-                            </span>
-                          </summary>
-                          <div className={styles.sourceMoreMenu}>
-                            <button
-                              type="button"
-                              onClick={(event) => {
-                                const menu =
-                                  event.currentTarget.closest("details");
-                                const summary = menu?.querySelector("summary");
-                                openVersionEditor(
-                                  source,
-                                  summary instanceof HTMLElement
-                                    ? summary
-                                    : null,
-                                );
-                                menu?.removeAttribute("open");
-                              }}
-                            >
-                              Ganti dengan versi baru
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.sourceDeleteAction}
-                              onClick={(event) => {
-                                event.currentTarget
-                                  .closest("details")
-                                  ?.removeAttribute("open");
-                                void removeSource(source);
-                              }}
-                            >
-                              <Trash2 aria-hidden="true" size={14} /> Hapus
-                            </button>
-                          </div>
-                        </details>
-                      </div>
-                    </div>
-                    <div className={styles.sourceMetaLine}>
-                      <Badge variant="muted">
-                        {source.contentType ?? source.sourceKind}
-                      </Badge>
-                      <Badge variant={source.extractStatus === "ready" && source.chunkCount > 0 ? "success" : "warning"}>
-                        {source.extractStatus === "ready" && source.chunkCount > 0 ? "Terindeks" : source.extractStatus === "failed" ? "Gagal diproses" : "Menunggu indeks"}
-                      </Badge>
-                      <Badge variant={source.semanticReadiness?.status === "ready" ? "success" : "muted"}>
-                        {source.semanticReadiness?.status === "ready" ? "Semantik siap" : "Semantik belum siap"}
-                      </Badge>
-                      <Badge variant={source.permission === "local_only" ? "warning" : "muted"}>
-                        {source.permission === "local_only" ? "Hanya perangkat" : "Izin indeks kampus"}
-                      </Badge>
-                      {!source.eligible ? (
-                        <Badge variant="warning">Perlu ditinjau</Badge>
-                      ) : null}
-                    </div>
-                    {source.semanticReadiness?.profiles?.length ? (
-                      <details className={styles.sourceIndexDetails}>
-                        <summary>Detail indeks</summary>
-                        <div>
-                          <strong>Lengkap pada profil tersimpan</strong>
-                          {source.semanticReadiness.profiles.map((profile, index) => (
-                            <p key={`${profile.requestedModel}-${index}`}>
-                              {profile.requestedModel} → {profile.observedModel} · {profile.embeddedChunkCount}/{profile.chunkCount} chunk · {profile.status === "ready" ? "lengkap" : "sebagian"}
-                            </p>
-                          ))}
-                          <small>Coverage ini menggambarkan indeks tersimpan; kecocokan dengan profil query saat retrieval belum diverifikasi.</small>
-                        </div>
-                      </details>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="empty-state knowledge-empty-state">
-                <div>
-                  <FileText aria-hidden="true" size={22} />
-                  <p>
-                    {listedSources.length && normalizedSourceSearch
-                      ? "Tidak ada sumber yang cocok dengan pencarian."
-                      : !activeProjectId
-                        ? "Pilih proyek untuk melihat sumber."
-                        : loading
-                          ? "Memuat sumber…"
-                          : data
-                            ? "Belum ada sumber pada proyek ini."
-                            : "Sumber belum dapat dimuat."}
-                  </p>
-                  <p className="helper">
-                    {listedSources.length && normalizedSourceSearch
-                      ? "Coba nama atau jenis sumber yang berbeda."
-                      : !activeProjectId
-                        ? "Pilih proyek di bagian atas untuk melihat atau menambahkan sumber."
-                        : "Gunakan Tambah sumber di atas untuk mengunggah file atau menempel teks. File dari folder kerja lokal dapat diimpor dari bagian lanjutan."}
-                  </p>
-                </div>
-              </div>
-            )}
-            {sourcePreviewError ? (
+            {sourceListError ? (
               <p className="error-message" role="alert">
-                {sourcePreviewError}
+                {sourceListError}
               </p>
             ) : null}
-            </div>
-            {sourcePreview?.projectId === activeProjectId ? (
-              <section
-                className={styles.sourcePreview}
-                aria-label="Pratinjau sumber terpilih"
-              >
-                <div className={styles.sourcePreviewHeading}>
-                  <div>
-                    <h3>{sourcePreview.source.displayName}</h3>
-                    <p className="helper">
-                      v{sourcePreview.source.version} ·{" "}
-                      {sourcePreview.source.chunks.length} chunk · SHA-256{" "}
-                      {sourcePreview.source.checksum.slice(0, 12)}…
-                    </p>
-                    {sourcePreview.source.sourceMetadata.origin ===
-                      "local_workspace" &&
-                    typeof sourcePreview.source.sourceMetadata.relativePath ===
-                      "string" ? (
-                      <p className="helper">
-                        Asal lokal:{" "}
-                        {sourcePreview.source.sourceMetadata.relativePath}
+            <div
+              className={`${styles.sourceListAndPreview} ${sourcePreview?.projectId === activeProjectId ? styles.withPreview : ""}`}
+            >
+              <div className={styles.sourceListPane}>
+                {visibleSources.length ? (
+                  <ul className="knowledge-source-list">
+                    {visibleSources.map((source) => (
+                      <li
+                        className={`knowledge-source-card ${styles.compactSourceRow}`}
+                        id={`knowledge-source-${source.id}`}
+                        key={source.id}
+                      >
+                        <div className={styles.sourceRowMain}>
+                          <div className={styles.sourceIdentity}>
+                            <div className="knowledge-source-icon">
+                              <FileText aria-hidden="true" size={17} />
+                            </div>
+                            <div className="knowledge-source-title">
+                              <strong>{source.displayName}</strong>
+                              <span className="helper">
+                                v{source.version} · diperbarui{" "}
+                                {new Date(source.updatedAt).toLocaleDateString(
+                                  "id-ID",
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                          <div className={styles.sourceActionGroup}>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={sourcePreviewBusy === source.id}
+                              onClick={() => void previewSource(source)}
+                            >
+                              <FileText aria-hidden="true" size={14} />
+                              {sourcePreviewBusy === source.id
+                                ? "Memuat…"
+                                : "Pratinjau"}
+                            </Button>
+                            <details className={styles.sourceMoreActions}>
+                              <summary
+                                aria-label={
+                                  "Aksi lainnya untuk " + source.displayName
+                                }
+                              >
+                                <MoreHorizontal aria-hidden="true" size={17} />
+                                <span className="sr-only">
+                                  Aksi lainnya untuk {source.displayName}
+                                </span>
+                              </summary>
+                              <div className={styles.sourceMoreMenu}>
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    const menu =
+                                      event.currentTarget.closest("details");
+                                    const summary =
+                                      menu?.querySelector("summary");
+                                    openVersionEditor(
+                                      source,
+                                      summary instanceof HTMLElement
+                                        ? summary
+                                        : null,
+                                    );
+                                    menu?.removeAttribute("open");
+                                  }}
+                                >
+                                  Ganti dengan versi baru
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.sourceDeleteAction}
+                                  onClick={(event) => {
+                                    event.currentTarget
+                                      .closest("details")
+                                      ?.removeAttribute("open");
+                                    void removeSource(source);
+                                  }}
+                                >
+                                  <Trash2 aria-hidden="true" size={14} /> Hapus
+                                </button>
+                              </div>
+                            </details>
+                          </div>
+                        </div>
+                        <div className={styles.sourceMetaLine}>
+                          <Badge variant="muted">
+                            {source.contentType ?? source.sourceKind}
+                          </Badge>
+                          <Badge
+                            variant={
+                              source.extractStatus === "ready" &&
+                              source.chunkCount > 0
+                                ? "success"
+                                : "warning"
+                            }
+                          >
+                            {source.extractStatus === "ready" &&
+                            source.chunkCount > 0
+                              ? "Terindeks"
+                              : source.extractStatus === "failed"
+                                ? "Gagal diproses"
+                                : "Menunggu indeks"}
+                          </Badge>
+                          <Badge
+                            variant={
+                              source.semanticReadiness?.status === "ready"
+                                ? "success"
+                                : "muted"
+                            }
+                          >
+                            {source.semanticReadiness?.status === "ready"
+                              ? "Semantik siap"
+                              : "Semantik belum siap"}
+                          </Badge>
+                          <Badge
+                            variant={
+                              source.permission === "local_only"
+                                ? "warning"
+                                : "muted"
+                            }
+                          >
+                            {source.permission === "local_only"
+                              ? "Hanya PromptLab"
+                              : "Izin indeks kampus"}
+                          </Badge>
+                          {!source.eligible ? (
+                            <Badge variant="warning">Perlu ditinjau</Badge>
+                          ) : null}
+                        </div>
+                        {source.semanticReadiness?.profiles?.length ? (
+                          <details className={styles.sourceIndexDetails}>
+                            <summary>Detail indeks</summary>
+                            <div>
+                              <strong>Lengkap pada profil tersimpan</strong>
+                              {source.semanticReadiness.profiles.map(
+                                (profile, index) => (
+                                  <p key={`${profile.requestedModel}-${index}`}>
+                                    {profile.requestedModel} →{" "}
+                                    {profile.observedModel} ·{" "}
+                                    {profile.embeddedChunkCount}/
+                                    {profile.chunkCount} chunk ·{" "}
+                                    {profile.status === "ready"
+                                      ? "lengkap"
+                                      : "sebagian"}
+                                  </p>
+                                ),
+                              )}
+                              <small>
+                                Coverage ini menggambarkan indeks tersimpan;
+                                kecocokan dengan profil query saat retrieval
+                                belum diverifikasi.
+                              </small>
+                            </div>
+                          </details>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="empty-state knowledge-empty-state">
+                    <div>
+                      <FileText aria-hidden="true" size={22} />
+                      <p>
+                        {!activeProjectId
+                          ? "Pilih proyek untuk melihat sumber."
+                          : sourcePageLoading || loading
+                            ? "Memuat sumber…"
+                            : sourceListError
+                              ? "Sumber belum dapat dimuat."
+                              : sourceListData?.projectTotal === 0
+                                ? "Belum ada sumber pada proyek ini."
+                                : sourceListData?.total === 0
+                                  ? "Tidak ada sumber yang cocok dengan filter ini."
+                                  : data?.readiness.documents.total
+                                    ? "Tidak ada sumber pada halaman atau filter ini."
+                                    : data
+                                      ? "Belum ada sumber pada proyek ini."
+                                      : "Sumber belum dapat dimuat."}
                       </p>
-                    ) : null}
+                      <p className="helper">
+                        {!activeProjectId
+                          ? "Pilih proyek di bagian atas untuk melihat atau menambahkan sumber."
+                          : sourceListData?.projectTotal === 0
+                            ? "Gunakan Tambah sumber di atas untuk mengunggah file atau menempel teks. File dari folder kerja lokal dapat diimpor dari bagian lanjutan."
+                            : sourceListData?.total === 0 ||
+                                normalizedSourceSearch
+                              ? "Coba nama atau jenis sumber yang berbeda."
+                              : "Gunakan Tambah sumber di atas untuk mengunggah file atau menempel teks. File dari folder kerja lokal dapat diimpor dari bagian lanjutan."}
+                      </p>
+                    </div>
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSourcePreview(null)}
+                )}
+                {sourceListData && sourceListData.total > 0 ? (
+                  <nav
+                    className={styles.relationPagination}
+                    aria-label="Halaman sumber"
                   >
-                    Tutup pratinjau
-                  </Button>
-                </div>
-                {sourcePreview.source.chunks.slice(0, 5).map((chunk) => (
-                  <article className={styles.sourcePreviewChunk} key={chunk.id}>
-                    <strong>
-                      {chunk.heading || "Bagian " + (chunk.ordinal + 1)}
-                      {chunk.pageNumber ? " · halaman " + chunk.pageNumber : ""}
-                    </strong>
-                    <p>{chunk.content}</p>
-                  </article>
-                ))}
-                {sourcePreview.source.chunks.length > 5 ? (
-                  <p className="helper">
-                    Menampilkan 5 dari {sourcePreview.source.chunks.length}{" "}
-                    chunk.
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={sourcePageLoading || sourceListData.page <= 1}
+                      onClick={() =>
+                        setSourcePage((current) => Math.max(1, current - 1))
+                      }
+                    >
+                      Sebelumnya
+                    </Button>
+                    <span aria-live="polite">
+                      {sourceListData.total.toLocaleString("id-ID")} sumber ·
+                      halaman {sourceListData.page} dari{" "}
+                      {sourceListData.totalPages.toLocaleString("id-ID")}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={
+                        sourcePageLoading ||
+                        sourceListData.page >= sourceListData.totalPages
+                      }
+                      onClick={() => setSourcePage((current) => current + 1)}
+                    >
+                      Berikutnya
+                    </Button>
+                  </nav>
+                ) : null}
+                {sourcePreviewError ? (
+                  <p className="error-message" role="alert">
+                    {sourcePreviewError}
                   </p>
                 ) : null}
-              </section>
-            ) : null}
+              </div>
+              {sourcePreview?.projectId === activeProjectId ? (
+                <section
+                  className={styles.sourcePreview}
+                  aria-label="Pratinjau sumber terpilih"
+                >
+                  <div className={styles.sourcePreviewHeading}>
+                    <div>
+                      <h3>{sourcePreview.source.displayName}</h3>
+                      <p className="helper">
+                        v{sourcePreview.source.version} · {previewChunkCount}{" "}
+                        chunk · SHA-256{" "}
+                        {sourcePreview.source.checksum.slice(0, 12)}…
+                      </p>
+                      {sourcePreview.source.sourceMetadata.origin ===
+                        "local_workspace" &&
+                      typeof sourcePreview.source.sourceMetadata
+                        .relativePath === "string" ? (
+                        <p className="helper">
+                          Asal lokal:{" "}
+                          {sourcePreview.source.sourceMetadata.relativePath}
+                        </p>
+                      ) : null}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSourcePreview(null)}
+                    >
+                      Tutup pratinjau
+                    </Button>
+                  </div>
+                  {sourcePreview.source.chunks.slice(0, 5).map((chunk) => (
+                    <article
+                      className={styles.sourcePreviewChunk}
+                      key={chunk.id}
+                    >
+                      <strong>
+                        {chunk.heading || "Bagian " + (chunk.ordinal + 1)}
+                        {chunk.pageNumber
+                          ? " · halaman " + chunk.pageNumber
+                          : ""}
+                      </strong>
+                      <p>{chunk.content}</p>
+                    </article>
+                  ))}
+                  {previewChunkCount > sourcePreview.source.chunks.length ? (
+                    <p className="helper">
+                      Menampilkan {sourcePreview.source.chunks.length} dari{" "}
+                      {previewChunkCount} chunk.
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
             </div>
           </CardContent>
         </Card>
       ) : (
-        <section className={styles.graphExplorerSection} aria-label="Knowledge Graph">
+        <section
+          className={styles.graphExplorerSection}
+          aria-label="Knowledge Graph"
+        >
           <div className={styles.graphExplorerHeading}>
             <div>
               <h2>Knowledge Graph</h2>
               <p>Jelajahi hubungan yang didukung bukti dari sumber proyek.</p>
             </div>
-            <Badge variant={graphIsStale ? "warning" : data?.snapshotId ? "success" : "muted"}>
+            <Badge
+              variant={
+                graphIsStale
+                  ? "warning"
+                  : data?.snapshotId
+                    ? "success"
+                    : "muted"
+              }
+            >
               {graphHealthLabel}
             </Badge>
           </div>
@@ -2269,7 +2570,10 @@ export function KnowledgeWorkspace() {
             {advancedToolsOpen && localImportOpen ? (
               <LocalSourceBrowser
                 key={activeProjectId ?? "no-project"}
-                onImported={() => refresh(false)}
+                onImported={() => {
+                  reloadSourceList(true);
+                  return refresh(false);
+                }}
               />
             ) : null}
           </details>
@@ -2307,7 +2611,10 @@ export function KnowledgeWorkspace() {
                 untuk membangun snapshot berikutnya.
               </p>
               <fieldset className="source-selection build-source-selection">
-                <legend>Pilih sumber untuk build</legend>
+                <legend>
+                  Pilih sumber untuk build · {selectedBuildSources.length}{" "}
+                  dipilih
+                </legend>
                 {currentSources.length ? (
                   currentSources.map((source) => (
                     <label className="source-choice" key={source.id}>
@@ -2448,22 +2755,7 @@ export function KnowledgeWorkspace() {
                 <h3>Build terakhir</h3>
                 {data?.builds.length ? (
                   data.builds.slice(0, 8).map((build) => {
-                    const chunkCount = build.sourceManifest.reduce(
-                      (total, source) => total + (source.chunks?.length ?? 0),
-                      0,
-                    );
-                    const budget = build.budget;
-                    const completed = Array.isArray(budget.completedChunks)
-                      ? budget.completedChunks.length
-                      : 0;
-                    const calls = Number(budget.callsUsed ?? 0);
-                    const cap = Number(budget.maxModelCalls ?? 0);
-                    const failed = Array.isArray(budget.failedChunks)
-                      ? (budget.failedChunks as Array<{
-                          chunkId: string;
-                          reason: string;
-                        }>)
-                      : [];
+                    const failed = build.failedChunks;
                     return (
                       <article className="build-row" key={build.id}>
                         <div className="build-row-heading">
@@ -2475,8 +2767,8 @@ export function KnowledgeWorkspace() {
                               {new Date(build.requestedAt).toLocaleString(
                                 "id-ID",
                               )}{" "}
-                              · {build.sourceManifest.length} sumber ·{" "}
-                              {chunkCount} chunk
+                              · {build.sourceCount} sumber · {build.chunkCount}{" "}
+                              chunk
                             </span>
                           </div>
                           <Badge variant={statusVariant(build.state)}>
@@ -2484,13 +2776,15 @@ export function KnowledgeWorkspace() {
                           </Badge>
                         </div>
                         <p className="helper">
-                          Chunk selesai {completed}/{chunkCount} · calls {calls}
-                          /{cap} · usage refs {build.usageRefs.length}
+                          Chunk selesai {build.completedChunkCount}/
+                          {build.chunkCount} · calls {build.callsUsed}/
+                          {build.maxModelCalls} · usage refs{" "}
+                          {build.usageRefCount}
                         </p>
                         {failed.length ? (
                           <details className="build-failures">
                             <summary>
-                              {failed.length} chunk gagal atau stale
+                              {build.failedChunkCount} chunk gagal atau stale
                             </summary>
                             <ul>
                               {failed.slice(0, 20).map((failure) => (
@@ -2606,7 +2900,7 @@ export function KnowledgeWorkspace() {
                                 traceId={item.traceId ?? item.extractionRunId}
                                 traceHref={
                                   item.extractionRunId
-                                    ? `/runs?run=${encodeURIComponent(item.extractionRunId)}`
+                                    ? `/runs?run=${encodeURIComponent(item.extractionRunId)}${activeProjectId ? `&project=${encodeURIComponent(activeProjectId)}` : ""}`
                                     : null
                                 }
                                 localSourceId={
@@ -2789,7 +3083,9 @@ export function KnowledgeWorkspace() {
               </div>
               {currentSources.length ? (
                 <fieldset className="source-selection retrieval-source-selection">
-                  <legend>Sumber untuk query</legend>
+                  <legend>
+                    Sumber untuk query · {retrievalSourceIds.length} dipilih
+                  </legend>
                   {currentSources.map((source) => (
                     <label className="source-choice" key={source.id}>
                       <input

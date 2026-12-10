@@ -13,11 +13,7 @@ import {
 } from "./knowledge-embedding-runtime.ts";
 
 type WorkspaceRetrievalStrategy =
-  | "auto"
-  | "lexical"
-  | "graph"
-  | "full_context"
-  | "hybrid";
+  "auto" | "lexical" | "graph" | "full_context" | "hybrid";
 
 export interface WorkspaceTargetRetrievalAttempt {
   retrieval: RetrievalResult;
@@ -83,6 +79,8 @@ export async function retrieveWorkspaceTargetSourceContext(input: {
   sourceManifest: WorkspaceSourceManifest;
   requestedStrategy: WorkspaceRetrievalStrategy;
   originalTask: string;
+  /** Bounds returned search evidence when called from the staged chat tool. */
+  limit?: number;
   graphSnapshotId?: string | null;
   runId?: string | null;
   maxEstimatedContextTokens: number;
@@ -148,16 +146,27 @@ export async function retrieveWorkspaceTargetSourceContext(input: {
       bounds: {
         maxEstimatedContextTokens: input.maxEstimatedContextTokens,
       },
+      ...(input.limit === undefined ? {} : { maxEvidenceItems: input.limit }),
       ...(input.runId ? { runId: input.runId } : {}),
       ...(lexicalQueryMode ? { lexicalQueryMode } : {}),
       ...(queryEmbedding?.embedding
-        ? { embedding: queryEmbedding.embedding }
+        ? {
+            embedding: {
+              profile: queryEmbedding.embedding.profile,
+              ...(queryEmbedding.embedding.compatibleProfiles
+                ? {
+                    compatibleProfiles:
+                      queryEmbedding.embedding.compatibleProfiles,
+                  }
+                : {}),
+              queryVector: queryEmbedding.embedding.queryVector,
+            },
+          }
         : {}),
     };
     const result = await retrieve(input.db, request);
     await assertSourceManifestCurrent();
-    const fallbackReason =
-      queryEmbedding?.reason ?? result.fallbackReason;
+    const fallbackReason = queryEmbedding?.reason ?? result.fallbackReason;
     const retrieval =
       fallbackReason === result.fallbackReason
         ? result

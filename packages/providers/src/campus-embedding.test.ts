@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   CAMPUS_EMBEDDING_DIMENSIONS,
+  DEFAULT_CAMPUS_EMBEDDING_MAX_ERROR_RESPONSE_BYTES,
+  DEFAULT_CAMPUS_EMBEDDING_MAX_RESPONSE_BYTES,
   CampusEmbeddingProvider,
   campusEmbeddingConfigurationFromEnvironment,
   campusEmbeddingProviderFromEnvironment,
@@ -138,6 +140,111 @@ describe("Campus embedding provider", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it("bounds a streamed JSON response without Content-Length before parsing", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            JSON.stringify({ data: [{ index: 0, embedding: vector }] }),
+          ),
+        );
+        controller.close();
+      },
+    });
+    const provider = new CampusEmbeddingProvider({
+      apiKey: "test-only-secret",
+      endpoint: "https://campus.example/v1/embeddings",
+      requestedModel: "embeddinggemma:latest",
+      maxResponseBytes: 64,
+      fetchImpl: vi.fn<typeof fetch>(async () => new Response(body)),
+    });
+
+    await expect(provider.embed("input")).rejects.toMatchObject({
+      code: "PROVIDER_RESPONSE_TOO_LARGE",
+    });
+  });
+
+  it("checks declared error body lengths before consuming the body", async () => {
+    let canceled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(128));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const provider = new CampusEmbeddingProvider({
+      apiKey: "test-only-secret",
+      endpoint: "https://campus.example/v1/embeddings",
+      requestedModel: "embeddinggemma:latest",
+      maxResponseBytes: 128,
+      maxErrorResponseBytes: 32,
+      fetchImpl: vi.fn<typeof fetch>(
+        async () =>
+          new Response(body, {
+            status: 401,
+            headers: { "content-length": "128" },
+          }),
+      ),
+    });
+
+    await expect(provider.embed("input")).rejects.toMatchObject({
+      code: "PROVIDER_RESPONSE_TOO_LARGE",
+    });
+    expect(canceled).toBe(true);
+  });
+
+  it("caps streamed HTTP error bodies when Content-Length is missing", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(24));
+        controller.enqueue(new Uint8Array(24));
+        controller.close();
+      },
+    });
+    const provider = new CampusEmbeddingProvider({
+      apiKey: "test-only-secret",
+      endpoint: "https://campus.example/v1/embeddings",
+      requestedModel: "embeddinggemma:latest",
+      maxResponseBytes: 128,
+      maxErrorResponseBytes: 32,
+      fetchImpl: vi.fn<typeof fetch>(
+        async () => new Response(body, { status: 503 }),
+      ),
+    });
+
+    await expect(provider.embed("input")).rejects.toMatchObject({
+      code: "PROVIDER_RESPONSE_TOO_LARGE",
+    });
+  });
+
+  it("bounds cleanup after a body read is aborted even when cancel never settles", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise<void>(() => undefined);
+      },
+      cancel() {
+        return new Promise<void>(() => undefined);
+      },
+    });
+    const provider = new CampusEmbeddingProvider({
+      apiKey: "test-only-secret",
+      endpoint: "https://campus.example/v1/embeddings",
+      requestedModel: "embeddinggemma:latest",
+      timeoutMs: 10,
+      fetchImpl: vi.fn<typeof fetch>(async () => new Response(body)),
+    });
+    const startedAt = performance.now();
+
+    await expect(provider.embed("input")).rejects.toMatchObject({
+      code: "PROVIDER_TIMEOUT",
+      retryable: true,
+    });
+
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
+
   it.each([
     [400, false],
     [429, true],
@@ -174,6 +281,24 @@ describe("Campus embedding provider", () => {
         PROMPTLAB_CAMPUS_EMBEDDING_TIMEOUT_MS: "150001",
       } as NodeJS.ProcessEnv),
     ).toThrow("CAMPUS_EMBEDDING_TIMEOUT_INVALID");
+  });
+
+  it("publishes bounded embedding response defaults and accepts safe overrides", () => {
+    expect(DEFAULT_CAMPUS_EMBEDDING_MAX_RESPONSE_BYTES).toBe(256 * 1024);
+    expect(DEFAULT_CAMPUS_EMBEDDING_MAX_ERROR_RESPONSE_BYTES).toBe(64 * 1024);
+    expect(
+      campusEmbeddingConfigurationFromEnvironment({
+        PROMPTLAB_CAMPUS_API_KEY: "test-only-secret",
+        PROMPTLAB_CAMPUS_EMBEDDING_ENDPOINT:
+          "https://campus.example/v1/embeddings",
+        PROMPTLAB_CAMPUS_EMBEDDING_MODEL: "embeddinggemma:latest",
+        PROMPTLAB_CAMPUS_EMBEDDING_MAX_RESPONSE_BYTES: "128000",
+        PROMPTLAB_CAMPUS_EMBEDDING_MAX_ERROR_RESPONSE_BYTES: "16000",
+      } as NodeJS.ProcessEnv),
+    ).toMatchObject({
+      maxResponseBytes: 128_000,
+      maxErrorResponseBytes: 16_000,
+    });
   });
 
   it("marks timeouts as retryable without retrying inside the provider", async () => {

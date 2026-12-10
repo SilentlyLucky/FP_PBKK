@@ -44,6 +44,10 @@ const updatedAt = () =>
 
 export const providerId = pgEnum("provider_id", [
   "campus_gateway",
+  "openai_api",
+  "anthropic_api",
+  "gemini_api",
+  "deepseek_api",
   "codex_app_server",
   "claude_cli",
   "fixture",
@@ -84,6 +88,14 @@ export const projects = pgTable(
     ownerId: text("owner_id").notNull().default("local"),
     name: varchar("name", { length: 120 }).notNull(),
     objective: text("objective"),
+    optimizerProvider: providerId("optimizer_provider")
+      .notNull()
+      .default("campus_gateway"),
+    optimizerModel: varchar("optimizer_model", { length: 200 }),
+    /** The main model that runs prompts: Codex or Claude Code. */
+    targetProvider: providerId("target_provider")
+      .notNull()
+      .default("codex_app_server"),
     retentionPolicy: jsonb("retention_policy")
       .$type<Record<string, unknown>>()
       .notNull()

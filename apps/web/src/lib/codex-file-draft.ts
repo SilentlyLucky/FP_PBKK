@@ -308,6 +308,7 @@ export function validateCodexFileDraftRetry(input: {
     reasoningEffort?: string;
   };
   target: {
+    provider?: "codex_app_server" | "claude_cli";
     state: "loading" | "available" | "unavailable";
     modelId: string | null;
     reasoningEffort?: string;
@@ -329,7 +330,7 @@ export function validateCodexFileDraftRetry(input: {
     return "project_changed";
   }
   if (
-    input.request.provider !== "codex_app_server" ||
+    input.request.provider !== (input.target.provider ?? "codex_app_server") ||
     input.request.purpose !== "target"
   ) {
     return "target_changed";
@@ -434,7 +435,8 @@ function parseStoredRequest(
     value.projectId !== projectId ||
     typeof value.promptVersionId !== "string" ||
     !value.promptVersionId ||
-    value.provider !== "codex_app_server" ||
+    (value.provider !== "codex_app_server" &&
+      value.provider !== "claude_cli") ||
     value.purpose !== "target" ||
     value.intent !== "workspace_file_draft" ||
     !hasWorkspaceFileDraft ||
@@ -466,7 +468,7 @@ function parseStoredRequest(
   return {
     projectId,
     promptVersionId: value.promptVersionId,
-    provider: "codex_app_server",
+    provider: value.provider,
     requestedModel: value.requestedModel,
     purpose: "target",
     intent: "workspace_file_draft",

@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { IdSchema } from "@promptlab/contracts";
+import Link from "next/link";
 
 import { useProjectScope } from "@/components/project-scope";
 import { RunActivityList } from "@/components/run-activity";
@@ -62,7 +64,7 @@ function runPurposeLabel(purpose: string): string {
 function runProviderLabel(provider: string): string {
   if (provider === "codex_app_server") return "Codex app-server";
   if (provider === "campus_gateway") return "Gateway kampus";
-  if (provider === "claude_cli") return "Claude CLI";
+  if (provider === "claude_cli") return "Claude Code";
   return provider;
 }
 
@@ -131,12 +133,70 @@ const eventNames = [
 type RunsPanelMode = "runs" | "monitoring";
 
 export function RunsPanel({ mode = "runs" }: { mode?: RunsPanelMode }) {
-  const { activeProjectId } = useProjectScope();
+  const {
+    activeProjectId,
+    projects,
+    loading: projectsLoading,
+    error: projectsError,
+    selectProject,
+  } = useProjectScope();
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const syncSearch = () => setSearch(window.location.search);
+    syncSearch();
+    window.addEventListener("popstate", syncSearch);
+    return () => window.removeEventListener("popstate", syncSearch);
+  }, []);
+  const searchParams = new URLSearchParams(search);
+  const requestedRunParam = searchParams.get("run");
+  const requestedRunId = IdSchema.safeParse(requestedRunParam).success
+    ? requestedRunParam
+    : null;
+  const requestedProjectParam = searchParams.get("project");
+  const [firstProjectId, setFirstProjectId] = useState<string | null>(null);
+  const firstProjectCaptured = useRef(false);
+  const resolvedProjectRequest = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!activeProjectId || firstProjectCaptured.current) return;
+    firstProjectCaptured.current = true;
+    const projectId = activeProjectId;
+    window.setTimeout(() => setFirstProjectId(projectId), 0);
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    if (
+      !requestedRunId ||
+      !requestedProjectParam ||
+      projectsLoading ||
+      projectsError
+    )
+      return;
+    const requestKey = `${requestedProjectParam}:${requestedRunId}`;
+    if (resolvedProjectRequest.current === requestKey) return;
+    if (!projects.some((project) => project.id === requestedProjectParam))
+      return;
+    resolvedProjectRequest.current = requestKey;
+    if (activeProjectId !== requestedProjectParam)
+      selectProject(requestedProjectParam);
+  }, [
+    activeProjectId,
+    projects,
+    projectsError,
+    projectsLoading,
+    requestedProjectParam,
+    requestedRunId,
+    selectProject,
+  ]);
+
+  const requestedRunProjectId = requestedProjectParam ?? firstProjectId;
   return (
     <RunsPanelContent
       key={`${activeProjectId ?? "unselected"}:${mode}`}
       activeProjectId={activeProjectId}
       mode={mode}
+      requestedRunId={requestedRunId}
+      requestedRunProjectId={requestedRunProjectId}
     />
   );
 }
@@ -144,9 +204,13 @@ export function RunsPanel({ mode = "runs" }: { mode?: RunsPanelMode }) {
 function RunsPanelContent({
   activeProjectId,
   mode,
+  requestedRunId,
+  requestedRunProjectId,
 }: {
   activeProjectId: string | null;
   mode: RunsPanelMode;
+  requestedRunId: string | null;
+  requestedRunProjectId: string | null;
 }) {
   const [runSnapshot, setRunSnapshot] = useState<{
     projectId: string;
@@ -158,23 +222,13 @@ function RunsPanelContent({
     runId: string | null;
     revision: number;
   } | null>(null);
-  const requestedRunId =
-    typeof window === "undefined"
-      ? null
-      : new URLSearchParams(window.location.search).get("run");
   const runs =
     runSnapshot.projectId === activeProjectId ? runSnapshot.runs : [];
   const manualSelection =
     selection?.projectId === activeProjectId ? selection : null;
-  const requestedRunIsAvailable = Boolean(
-    activeProjectId &&
-    runSnapshot.projectId === activeProjectId &&
-    requestedRunId &&
-    runs.some((run) => run.id === requestedRunId),
-  );
   const selected = manualSelection
     ? manualSelection.runId
-    : requestedRunIsAvailable
+    : requestedRunProjectId === activeProjectId
       ? requestedRunId
       : null;
   const eventKey =
@@ -391,6 +445,15 @@ function RunsPanelContent({
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {requestedRunId &&
+          requestedRunProjectId &&
+          activeProjectId &&
+          requestedRunProjectId !== activeProjectId ? (
+            <p className="helper" role="status">
+              Run yang ditautkan milik proyek lain. Pilih proyek asal untuk
+              membuka event-nya.
+            </p>
+          ) : null}
           {error ? (
             <p className="error-message" role="alert">
               {error}
@@ -619,9 +682,21 @@ function RunsPanelContent({
                 Run dibatalkan. Periksa linimasa untuk kepastian hasil provider.
               </p>
             ) : interruptedUnknown ? (
-              <p className="error-message" role="status">
-                Run terhenti sebelum hasil provider dapat dipastikan.
-              </p>
+              <div>
+                <p className="error-message" role="status">
+                  Run terhenti sebelum hasil provider dapat dipastikan. Log ini
+                  hanya menampilkan aktivitas dan tidak mengulang permintaan.
+                </p>
+                <p className="helper">
+                  Untuk melanjutkan percakapan, kembali ke Workspace dan pilih
+                  lanjut tanpa jawaban run ini.
+                </p>
+                <Button asChild variant="secondary" size="sm">
+                  <Link href="/workspace">
+                    Kembali ke Workspace untuk melanjutkan
+                  </Link>
+                </Button>
+              </div>
             ) : runFailed ? (
               <p className="error-message" role="status">
                 Run gagal. Periksa linimasa untuk detail.

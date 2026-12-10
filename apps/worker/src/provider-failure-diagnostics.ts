@@ -1,4 +1,7 @@
-import { ProviderRequestError } from "@promptlab/providers";
+import {
+  ApiModelProviderError,
+  ProviderRequestError,
+} from "@promptlab/providers";
 
 const MAX_DIAGNOSTIC_DURATION_MS = 600_000;
 const requestPhases = [
@@ -41,6 +44,9 @@ const safeTransportCodes = new Set<
 export function safeProviderFailureDiagnostics(
   error: unknown,
 ): SafeProviderFailureDiagnostics | null {
+  if (error instanceof ApiModelProviderError && error.responseStatus !== null) {
+    return { responseStatus: error.responseStatus };
+  }
   if (!(error instanceof ProviderRequestError) || !error.diagnostics) {
     return null;
   }

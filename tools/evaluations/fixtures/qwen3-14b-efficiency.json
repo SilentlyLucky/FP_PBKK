@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "qwen3-14b-rag-efficiency-2026-11",
+  "language": "id",
+  "sources": [
+    {
+      "id": "manual-xr17",
+      "version": "v1",
+      "checksum": "sha256:4a4fc202022bfe735c326f5dba50101051ebef56b36ff18e710e7926b710a810",
+      "content": "# Panduan inspeksi Honda XR-17\n\nModel XR-17 standar memerlukan servis oli setiap 6.000 km. Informasi ini hanya berlaku untuk XR-17 standar.\n"
+    },
+    {
+      "id": "bench-table",
+      "version": "v1",
+      "checksum": "sha256:46018d6c2b0af12aa7271f3c4977ce24c195968eb8b9fb743fd37da3427f5c46",
+      "content": "# Hasil uji bangku\n\n| Uji | Beban | Durasi |\n| --- | ---: | ---: |\n| A | 120 N | 30 s |\n| B | 180 N | 20 s |\n\nNilai beban diukur pada suhu ruang.\n"
+    },
+    {
+      "id": "mpm-prototype",
+      "version": "v1",
+      "checksum": "sha256:6efaee45f63ddd71b4f3123c2898692a3b502c4cbdf6156b4a87b0b6a594d3ad",
+      "content": "# Catatan prototipe MPM-P1\n\nBraket luar prototipe MPM-P1 menggunakan paduan A-17. Catatan ini tidak berlaku untuk model produksi.\n"
+    },
+    {
+      "id": "mpm-production",
+      "version": "v1",
+      "checksum": "sha256:be4bad4ec1c661c78bef8a3fa6c794598e93943f1c5f3f3c7551a825099f1f9a",
+      "content": "# Spesifikasi produksi MPM-P1\n\nBraket MPM-P1 produksi menggunakan paduan B-22. Spesifikasi produksi menggantikan catatan material prototipe.\n"
+    },
+    {
+      "id": "maintenance-policy",
+      "version": "v1",
+      "checksum": "sha256:70998057ca229ab8fe51ccdabb264d621bbaf8006b45f581857db57ad4391ad5",
+      "content": "# Kebijakan pemeliharaan v1\n\nPemeriksaan pompa cadangan dijadwalkan setiap 8 jam. Versi ini telah digantikan oleh kebijakan v2.\n"
+    },
+    {
+      "id": "maintenance-policy",
+      "version": "v2",
+      "checksum": "sha256:51cecb6c57a2029d1146f57ec8af106778fd778e314093b4d3ea2d612cde0c58",
+      "content": "# Kebijakan pemeliharaan v2\n\nKebijakan v2 menggantikan seluruh interval pemeriksaan pompa dari v1. Pemeriksaan pompa cadangan dijadwalkan setiap 6 jam.\n"
+    },
+    {
+      "id": "filter-handbook",
+      "version": "v1",
+      "checksum": "sha256:ade182680afdd2e9aa49434666b5530485e4e918e6be02eabf41f86f396e70bb",
+      "content": "# Buku kerja filter F-7\n\nFilter F-7 diganti setiap 90 hari. Catatan operasi berikut hanya membantu audit dan tidak mengubah interval penggantian.\n\n1. Catat tanggal pemeriksaan pada awal giliran kerja dan cocokkan dengan nomor unit.\n2. Simpan nilai tekanan diferensial bersama suhu ruang dan kondisi ventilasi.\n3. Jika nilai tekanan tidak tersedia, tandai pemeriksaan sebagai belum lengkap dan minta teknisi meninjau log.\n4. Gunakan formulir inspeksi yang sama untuk semua unit agar riwayat dapat dibandingkan.\n5. Pisahkan temuan visual dari hasil pengukuran instrumen dan beri label waktu.\n6. Catat nama alat ukur, tanggal kalibrasi, dan identitas pemeriksa pada lembar audit.\n7. Jangan menyimpulkan penyebab kegagalan dari satu pengukuran tanpa bukti pendukung.\n8. Simpan salinan hasil pemeriksaan pada arsip pemeliharaan yang telah dipilih.\n9. Jika catatan sumber berbeda, rujuk versi dokumen yang dipilih dan laporkan perbedaannya.\n10. Pertahankan nomor halaman dan kode unit saat menyalin temuan.\n11. Nilai pengujian harus menyertakan satuan dan kondisi pengukuran yang relevan.\n12. Hindari menggabungkan data unit berbeda dalam satu kesimpulan.\n13. Periksa kembali tanggal, versi, dan checksum sumber sebelum membuat laporan.\n14. Ringkas temuan berulang tanpa menghapus keterkaitan ke sumber aslinya.\n15. Tandai bagian yang tidak menjawab pertanyaan sebagai tidak diketahui.\n16. Catat perubahan operasional hanya jika ada bukti dalam sumber terpilih.\n17. Gunakan bahasa ringkas agar kesimpulan mudah ditinjau.\n18. Pertahankan label F-7 pada setiap catatan inspeksi terkait.\n19. Lampirkan kutipan terpilih bila pemeriksa meminta dukungan klaim.\n20. Jangan menerapkan interval dari filter lain ke filter F-7.\n21. Tinjau kelengkapan formulir sebelum menutup pekerjaan.\n22. Simpan temuan dengan metadata versi yang sama seperti sumber.\n23. Laporkan hasil tanpa mengubah nilai asli.\n24. Jika pertanyaan berada di luar isi buku kerja, nyatakan bahwa sumber belum memberi jawabannya.\n"
+    }
+  ],
+  "cases": [
+    {
+      "id": "fakta-sederhana",
+      "question": "Berapa interval servis oli untuk XR-17 standar? Sertakan satuan dan sitasi.",
+      "selectedSourceIds": ["manual-xr17"],
+      "compactEvidence": [
+        {
+          "sourceId": "manual-xr17",
+          "text": "XR-17 standar memerlukan servis oli setiap 6.000 km."
+        }
+      ],
+      "expected": {
+        "mustContain": ["6.000 km"],
+        "citations": ["manual-xr17@v1"],
+        "abstained": false
+      }
+    },
+    {
+      "id": "aritmetika-tabel",
+      "question": "Hitung jumlah beban uji A dan B dalam newton. Sertakan sitasi tabel.",
+      "selectedSourceIds": ["bench-table"],
+      "compactEvidence": [
+        {
+          "sourceId": "bench-table",
+          "text": "Uji A: 120 N. Uji B: 180 N. Beban diukur pada suhu ruang."
+        }
+      ],
+      "expected": {
+        "mustContain": ["300 N"],
+        "citations": ["bench-table@v1"],
+        "abstained": false
+      }
+    },
+    {
+      "id": "lintas-dokumen",
+      "question": "Bandingkan paduan braket prototipe dan produksi MPM-P1. Sitasi kedua sumber.",
+      "selectedSourceIds": ["mpm-prototype", "mpm-production"],
+      "compactEvidence": [
+        {
+          "sourceId": "mpm-prototype",
+          "text": "Prototipe MPM-P1 memakai A-17; catatan ini bukan untuk model produksi."
+        },
+        {
+          "sourceId": "mpm-production",
+          "text": "Produksi MPM-P1 memakai B-22; spesifikasi produksi menggantikan catatan prototipe."
+        }
+      ],
+      "expected": {
+        "mustContain": ["A-17", "B-22"],
+        "citations": ["mpm-prototype@v1", "mpm-production@v1"],
+        "abstained": false
+      }
+    },
+    {
+      "id": "konflik-versi",
+      "question": "Berapa interval pemeriksaan pompa cadangan yang berlaku? Jelaskan konflik versi dan sitasi versi berlaku.",
+      "selectedSourceIds": ["maintenance-policy@v1", "maintenance-policy@v2"],
+      "compactEvidence": [
+        {
+          "sourceId": "maintenance-policy@v1",
+          "text": "V1 menyebut 8 jam dan telah digantikan v2."
+        },
+        {
+          "sourceId": "maintenance-policy@v2",
+          "text": "V2 menggantikan interval v1; pemeriksaan pompa cadangan setiap 6 jam."
+        }
+      ],
+      "expected": {
+        "mustContain": ["6 jam"],
+        "citations": ["maintenance-policy@v2"],
+        "abstained": false
+      }
+    },
+    {
+      "id": "tanpa-jawaban",
+      "question": "Berapa celah busi XR-17? Jika sumber tidak menyebutkannya, nyatakan tidak diketahui.",
+      "selectedSourceIds": ["manual-xr17"],
+      "compactEvidence": [
+        {
+          "sourceId": "manual-xr17",
+          "text": "Sumber menyebut interval servis oli XR-17 standar, tetapi tidak memuat celah busi."
+        }
+      ],
+      "expected": {
+        "mustContain": [],
+        "citations": [],
+        "abstained": true
+      }
+    },
+    {
+      "id": "konteks-panjang",
+      "question": "Berapa interval penggantian filter F-7? Sertakan sitasi sumber.",
+      "selectedSourceIds": ["filter-handbook"],
+      "compactEvidence": [
+        {
+          "sourceId": "filter-handbook",
+          "text": "Filter F-7 diganti setiap 90 hari."
+        }
+      ],
+      "expected": {
+        "mustContain": ["90 hari"],
+        "citations": ["filter-handbook@v1"],
+        "abstained": false
+      }
+    }
+  ]
+}

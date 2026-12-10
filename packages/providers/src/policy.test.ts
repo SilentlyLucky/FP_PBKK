@@ -8,6 +8,11 @@ import {
 describe("provider purpose policy", () => {
   it.each([
     ["campus_gateway", "optimizer", true, "optimizer", true],
+    ["openai_api", "optimizer", true, "optimizer", true],
+    ["anthropic_api", "optimizer", true, "optimizer", true],
+    ["gemini_api", "optimizer", true, "optimizer", true],
+    ["deepseek_api", "optimizer", true, "optimizer", true],
+    ["openai_api", "target", false, null, false],
     ["campus_gateway", "graph_indexing", true, "optimizer", true],
     ["campus_gateway", "auxiliary", true, "auxiliary", true],
     ["campus_gateway", "graph_query_model", true, "auxiliary", true],
@@ -16,7 +21,9 @@ describe("provider purpose policy", () => {
     ["codex_app_server", "target", true, "target", true],
     ["codex_app_server", "optimizer", false, null, false],
     ["codex_app_server", "graph_query_model", false, null, false],
-    ["claude_cli", "target", false, null, false],
+    ["claude_cli", "target", true, "target", true],
+    ["claude_cli", "optimizer", true, "optimizer", true],
+    ["claude_cli", "auxiliary", false, null, false],
     ["fixture", "optimizer", false, null, false],
   ] as const)(
     "%s / %s policy",
@@ -44,6 +51,36 @@ describe("provider purpose policy", () => {
     expect(providerPurposePolicy("fixture", "target").reason).toBe(
       "fixture_provider_disabled",
     );
+  });
+
+  it("requires the current API credential fingerprint for optimizer runs", () => {
+    const policy = providerPurposePolicy("openai_api", "optimizer");
+    const connection = {
+      provider: "openai_api",
+      role: "optimizer",
+      connectionStatus: "verified",
+      requestedModel: "gpt-4.1-mini",
+      credentialFingerprint: "sha256:verified-key",
+    };
+
+    expect(
+      providerConnectionMatchesPolicy(
+        "openai_api",
+        "gpt-4.1-mini",
+        policy,
+        connection,
+        "sha256:verified-key",
+      ),
+    ).toBe(true);
+    expect(
+      providerConnectionMatchesPolicy(
+        "openai_api",
+        "gpt-4.1-mini",
+        policy,
+        connection,
+        "sha256:rotated-key",
+      ),
+    ).toBe(false);
   });
 
   it("requires provider, role, verified status, and model to match", () => {

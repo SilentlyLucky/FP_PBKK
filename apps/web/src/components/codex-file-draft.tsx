@@ -5,7 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { WorkspaceRunResult } from "@/components/workspace-run-result";
 import { Button } from "@/components/ui/button";
+import { createBrowserUuid } from "@/lib/browser-uuid";
+import { withWorkspaceSendLock } from "@/lib/workspace-send-lock";
 import type { WorkspaceRunCreateRequest } from "@/lib/workspace-conversations";
+import { mainTargetLabel } from "@/lib/main-target";
 import {
   classifyCodexDraftRunCreation,
   clearCodexFileDraftActiveRun,
@@ -40,6 +43,7 @@ export interface CodexFileDraftRunRecord {
 }
 
 export interface CodexDraftTarget {
+  provider?: "codex_app_server" | "claude_cli";
   state: "loading" | "available" | "unavailable";
   modelId: string | null;
   reasoningEffort?: string;
@@ -71,7 +75,7 @@ interface CodexFileDraftProps {
   onRunStatusChange: (projectId: string, runId: string, status: string) => void;
 }
 
-const promptName = "Draf teks file lokal dengan Codex";
+const promptName = "Draf teks file lokal dengan model utama";
 
 function storageKey(projectId: string): string {
   return "promptlab.codex-file-draft.pending.v1:" + projectId;
@@ -114,11 +118,11 @@ function blockMessage(reason: string): string {
     case "optimizer_unavailable":
       return "Senopati belum terverifikasi. Hubungkan Senopati di Pengaturan sebelum membuat draf.";
     case "sharing_consent_required":
-      return "Setujui pengiriman isi file ke Codex sebelum membuat draf.";
+      return "Setujui pengiriman isi file ke model utama sebelum membuat draf.";
     case "retention_consent_required":
       return "Setujui penyimpanan tugas dan isi file di riwayat proyek sebelum membuat draf.";
     case "empty_task":
-      return "Tulis tugas singkat untuk Codex terlebih dahulu.";
+      return "Tulis tugas singkat untuk model utama terlebih dahulu.";
     case "task_too_large":
       return (
         "Tugas melebihi " +
@@ -138,21 +142,21 @@ function blockMessage(reason: string): string {
     case "grant_expired":
       return "Izin baca atau tulis berakhir. Muat ulang file dan minta izin baru.";
     case "project_changed":
-      return "Proyek berubah saat Codex menjawab. Hasil lama tidak dimasukkan ke editor.";
+      return "Proyek berubah saat model utama menjawab. Hasil lama tidak dimasukkan ke editor.";
     case "file_changed":
-      return "File berubah saat Codex menjawab. Hasil lama tidak dimasukkan ke editor.";
+      return "File berubah saat model utama menjawab. Hasil lama tidak dimasukkan ke editor.";
     case "snapshot_changed":
-      return "Snapshot file berubah saat Codex menjawab. Hasil lama tidak dimasukkan ke editor.";
+      return "Snapshot file berubah saat model utama menjawab. Hasil lama tidak dimasukkan ke editor.";
     case "grant_changed":
-      return "Izin lokal berubah saat Codex menjawab. Hasil tidak dimasukkan ke editor.";
+      return "Izin lokal berubah saat model utama menjawab. Hasil tidak dimasukkan ke editor.";
     case "answer_too_large":
-      return "Jawaban Codex melebihi 128 KiB dan tidak dimasukkan ke editor.";
+      return "Jawaban model utama melebihi 128 KiB dan tidak dimasukkan ke editor.";
     case "target_unavailable":
-      return "Target Codex belum terverifikasi. Periksa koneksi dan model sebelum memeriksa ulang run.";
+      return "Model utama belum terverifikasi. Periksa koneksi dan model sebelum memeriksa ulang run.";
     case "target_changed":
-      return "Target Codex berubah sejak run dibuat. Periksa target sebelum mengirim ulang run yang sama.";
+      return "Model utama berubah sejak run dibuat. Periksa target sebelum mengirim ulang run yang sama.";
     default:
-      return "Hasil Codex tidak dapat dipakai untuk snapshot ini.";
+      return "Hasil model utama tidak dapat dipakai untuk snapshot ini.";
   }
 }
 
@@ -421,7 +425,7 @@ export function CodexFileDraft({
     if (target.state !== "available" || !target.modelId) {
       setError(
         target.message ??
-          "Target Codex belum terverifikasi. Periksa Pengaturan.",
+          "Model utama belum terverifikasi. Periksa Pengaturan.",
       );
       return;
     }
@@ -452,13 +456,6 @@ export function CodexFileDraft({
       setError(blockMessage(blocker));
       return;
     }
-    if (!navigator.locks) {
-      setError(
-        "Browser ini tidak menyediakan kunci lintas-tab. Buka Workspace di browser yang mendukung Web Locks sebelum membuat draf.",
-      );
-      return;
-    }
-
     const capturedContext = { ...context };
     const promptText = composeCodexFileDraftPrompt({ task, fileText });
     const controller = new AbortController();
@@ -469,19 +466,10 @@ export function CodexFileDraft({
     setState("preparing");
     setInputLocked(true);
     try {
-      await navigator.locks.request(
-        "promptlab-workspace-send:" + context.projectId,
-        { mode: "exclusive", ifAvailable: true },
+      const lockResult = await withWorkspaceSendLock(
+        context.projectId,
         async (lock) => {
-          if (!lock) {
-            setState("failed");
-            setError(
-              "Workspace sedang mengirim pesan di tab lain. Tunggu lalu coba lagi.",
-            );
-            setInputLocked(false);
-            return;
-          }
-
+          await lock.assertHeld();
           const promptResponse = await fetch(
             "/api/projects/" +
               encodeURIComponent(context.projectId) +
@@ -515,19 +503,20 @@ export function CodexFileDraft({
               ),
             );
           }
+          await lock.assertHeld();
           onPromptSavedRef.current();
 
           const request: WorkspaceRunCreateRequest = {
             projectId: context.projectId,
             promptVersionId: savedPrompt.currentVersionId,
-            provider: "codex_app_server",
+            provider: target.provider ?? "codex_app_server",
             requestedModel: target.modelId!,
             purpose: "target",
             intent: "workspace_file_draft",
             ...(target.reasoningEffort
               ? { reasoningEffort: target.reasoningEffort }
               : {}),
-            idempotencyKey: crypto.randomUUID(),
+            idempotencyKey: createBrowserUuid(),
             retrieval: { strategy: "lexical", sourceIds: [] },
             workspaceFileDraft: {
               format: "promptlab-workspace-file-draft-run-v1",
@@ -553,6 +542,7 @@ export function CodexFileDraft({
           }
           submittedPendingRef.current = pendingRun;
 
+          await lock.assertHeld();
           setState("creating_run");
           const runResponse = await fetch(
             "/api/projects/" + encodeURIComponent(context.projectId) + "/runs",
@@ -565,6 +555,7 @@ export function CodexFileDraft({
             },
           );
           const runPayload = await readJson(runResponse);
+          await lock.assertHeld();
           const run = isRecord(runPayload.run) ? runPayload.run : null;
           const classification = classifyCodexDraftRunCreation({
             ok: runResponse.ok,
@@ -604,6 +595,15 @@ export function CodexFileDraft({
           setInputLocked(true);
         },
       );
+      if (!lockResult.acquired) {
+        setState("failed");
+        setError(
+          lockResult.reason === "busy"
+            ? "Workspace sedang mengirim pesan di tab lain. Tunggu lalu coba lagi."
+            : "Browser tidak dapat mengunci Workspace lintas-tab. Pastikan IndexedDB diizinkan atau buka PromptLab melalui HTTPS. Tidak ada run yang dikirim.",
+        );
+        setInputLocked(false);
+      }
     } catch (cause) {
       const submittedPending =
         submittedPendingRef.current as CodexFileDraftPendingRun | null;
@@ -634,7 +634,7 @@ export function CodexFileDraft({
       setError(
         cause instanceof Error
           ? cause.message
-          : "Draf Codex tidak dapat dimulai.",
+          : "Draf model utama tidak dapat dimulai.",
       );
       setInputLocked(Boolean(pending || pendingBlocked || activeRun));
     } finally {
@@ -713,7 +713,7 @@ export function CodexFileDraft({
       } else {
         setState("failed");
         if (!contextReason) {
-          setError("Run Codex gagal. Teks editor tidak diubah.");
+          setError("Run model utama gagal. Teks editor tidak diubah.");
         }
       }
       setInputLocked(false);
@@ -729,20 +729,15 @@ export function CodexFileDraft({
   }
 
   async function reconcilePendingRun() {
-    if (!pending || resolving || !navigator.locks) return;
+    if (!pending || resolving) return;
     setResolving(true);
     setError(null);
     setNotice(null);
     try {
-      await navigator.locks.request(
-        "promptlab-workspace-send:" + pending.request.projectId,
-        { mode: "exclusive", ifAvailable: true },
+      const lockResult = await withWorkspaceSendLock(
+        pending.request.projectId,
         async (lock) => {
-          if (!lock) {
-            throw new Error(
-              "Workspace sedang mengirim pesan di tab lain. Status run belum diperiksa.",
-            );
-          }
+          await lock.assertHeld();
           const runsUrl =
             "/api/projects/" +
             encodeURIComponent(pending.request.projectId) +
@@ -754,6 +749,7 @@ export function CodexFileDraft({
             { cache: "no-store" },
           );
           let payload = await readJson(response);
+          await lock.assertHeld();
           let retried = false;
           if (response.status === 404 && payload.error === "RUN_NOT_FOUND") {
             const retryBlocker = validateCodexFileDraftRetry({
@@ -774,6 +770,7 @@ export function CodexFileDraft({
                   " Run yang sama tetap terkunci dan tidak dikirim ulang.",
               );
             }
+            await lock.assertHeld();
             response = await fetch(runsUrl, {
               method: "POST",
               headers: { "content-type": "application/json" },
@@ -781,6 +778,7 @@ export function CodexFileDraft({
               cache: "no-store",
             });
             payload = await readJson(response);
+            await lock.assertHeld();
             retried = true;
           }
           const run = isRecord(payload.run) ? payload.run : null;
@@ -820,6 +818,13 @@ export function CodexFileDraft({
           );
         },
       );
+      if (!lockResult.acquired) {
+        throw new Error(
+          lockResult.reason === "busy"
+            ? "Workspace sedang mengirim pesan di tab lain. Status run belum diperiksa."
+            : "Browser tidak dapat mengunci Workspace lintas-tab. Pastikan IndexedDB diizinkan atau buka PromptLab melalui HTTPS.",
+        );
+      }
     } catch (cause) {
       setState("unconfirmed");
       setError(
@@ -873,7 +878,7 @@ export function CodexFileDraft({
         setInputLocked(false);
       } else if (status === "failed") {
         setState("failed");
-        setError("Run Codex gagal. Teks editor tidak diubah.");
+        setError("Run model utama gagal. Teks editor tidak diubah.");
         setInputLocked(false);
       } else if (status === "succeeded") {
         setState("done");
@@ -934,7 +939,7 @@ export function CodexFileDraft({
     }
     if (status === "failed") {
       setState("failed");
-      setError("Run Codex gagal. Teks editor tidak diubah.");
+      setError("Run model utama gagal. Teks editor tidak diubah.");
       setInputLocked(false);
       return;
     }
@@ -985,7 +990,7 @@ export function CodexFileDraft({
     setState("done");
     setError(null);
     setNotice(
-      "Draf Codex masuk ke editor. Periksa dan edit teksnya sebelum membuat usulan diff.",
+      "Draf model utama masuk ke editor. Periksa dan edit teksnya sebelum membuat usulan diff.",
     );
     setInputLocked(false);
   }
@@ -1034,8 +1039,8 @@ export function CodexFileDraft({
           <Sparkles size={17} />
         </div>
         <div>
-          <h4 id="codex-file-draft-title">Draf teks dengan Codex</h4>
-          <p>Codex menyiapkan teks untuk editor. Anda tetap meninjau diff.</p>
+          <h4 id="codex-file-draft-title">Draf teks dengan model utama</h4>
+          <p>Model utama menyiapkan teks untuk editor. Anda tetap meninjau diff.</p>
         </div>
       </div>
 
@@ -1043,19 +1048,19 @@ export function CodexFileDraft({
         <p>
           Senopati menerima teks tugas saja untuk optimasi; isi file tidak
           dikirim kepadanya. Setelah optimasi, tugas dan snapshot file terpilih
-          dikirim ke target Codex terverifikasi. Teks tugas dan file disimpan
+          dikirim ke model utama terverifikasi. Teks tugas dan file disimpan
           dalam riwayat prompt dan run proyek.
         </p>
         <ul>
           <li>Teks file diperlakukan sebagai data tidak tepercaya.</li>
           <li>Tidak ada sumber pencarian atau file lain yang dikirim.</li>
-          <li>Codex tidak mendapat akses file atau perintah.</li>
+          <li>Model utama tidak mendapat akses file atau perintah.</li>
         </ul>
       </div>
 
       {target.state === "loading" ? (
         <p className={styles.status} role="status">
-          <LoaderCircle aria-hidden="true" size={15} /> Memeriksa target Codex…
+          <LoaderCircle aria-hidden="true" size={15} /> Memeriksa model utama…
         </p>
       ) : null}
       {targetUnavailable && target.state !== "loading" ? (
@@ -1063,7 +1068,7 @@ export function CodexFileDraft({
           <ShieldAlert aria-hidden="true" size={16} />
           <p>
             {target.message ??
-              "Target Codex belum terverifikasi. Periksa koneksi dan model di Pengaturan."}
+              "Model utama belum terverifikasi. Periksa koneksi dan model di Pengaturan."}
           </p>
         </div>
       ) : null}
@@ -1091,7 +1096,7 @@ export function CodexFileDraft({
         className={styles.form}
         onSubmit={(event) => void startDraft(event)}
       >
-        <label htmlFor="codex-file-draft-task">Tugas untuk Codex</label>
+        <label htmlFor="codex-file-draft-task">Tugas untuk model utama</label>
         <textarea
           id="codex-file-draft-task"
           value={task}
@@ -1127,7 +1132,7 @@ export function CodexFileDraft({
             onChange={(event) => setSharingConsent(event.target.checked)}
             disabled={consentControlsDisabled}
           />
-          <span>Saya setuju mengirim teks file terpilih ke Codex.</span>
+          <span>Saya setuju mengirim teks file terpilih ke model utama.</span>
         </label>
         <label className={styles.consent}>
           <input
@@ -1190,7 +1195,7 @@ export function CodexFileDraft({
             />
             {state === "preparing"
               ? "Menyimpan tugas ke riwayat proyek…"
-              : "Membuat run Codex…"}
+              : "Membuat run model utama…"}
           </p>
         ) : state !== "done" && !targetUnavailable ? (
           <Button
@@ -1203,7 +1208,7 @@ export function CodexFileDraft({
               !retentionConsent
             }
           >
-            Draf dengan Codex
+            Draf dengan model utama
           </Button>
         ) : null}
       </form>
@@ -1215,7 +1220,7 @@ export function CodexFileDraft({
             projectId={activeRun.request.projectId}
             runId={activeRun.id}
             initialStatus={activeRun.status}
-            providerLabel="Codex"
+            providerLabel={mainTargetLabel(target.provider)}
             focusOnMount={false}
             displayAnswer={false}
             onCompleted={handleCompleted}

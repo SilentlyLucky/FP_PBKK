@@ -36,6 +36,20 @@
       "when": 1792424138036,
       "tag": "0004_concerned_the_liberteens",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1794860688321,
+      "tag": "0005_great_longshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796687697008,
+      "tag": "0006_main_target_provider",
+      "breakpoints": true
     }
   ]
 }

@@ -15,6 +15,7 @@ type PromptOptimizationCase = Omit<
 export function buildPromptOptimizationRunRequest(input: {
   projectId: string;
   promptVersionId: string;
+  provider?: "codex_app_server" | "claude_cli";
   requestedModel: string;
   reasoningEffort: string | null;
   modelSelection: TargetSelectionMode;
@@ -29,7 +30,7 @@ export function buildPromptOptimizationRunRequest(input: {
   return {
     projectId: input.projectId,
     promptVersionId: input.promptVersionId,
-    provider: "codex_app_server" as const,
+    provider: input.provider ?? ("codex_app_server" as const),
     requestedModel: input.requestedModel,
     purpose: "target" as const,
     intent: "prompt_optimization" as const,

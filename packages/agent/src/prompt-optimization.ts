@@ -152,7 +152,7 @@ export async function optimizePrompt(
     inspect_capabilities: async ({ provider }) => ({
       provider,
       status:
-        provider === "codex_app_server"
+        provider === "codex_app_server" || provider === "claude_cli"
           ? "verified_for_current_run"
           : "not_available_for_optimization",
       capabilities: [

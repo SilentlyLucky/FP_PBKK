@@ -1,10 +1,17 @@
 import { IdSchema, type WorkspaceSourceManifest } from "@promptlab/contracts";
 import {
   getKnowledgeEmbeddingReadiness,
+  areKnowledgeEmbeddingProfilesCompatible,
+  getCurrentKnowledgeChunkForEmbedding,
+  hasKnowledgeChunkEmbedding,
   isWorkspaceSourceManifestCurrent,
-  listKnowledgeChunksForEmbedding,
+  isSupportedKnowledgeEmbeddingChunkingVersion,
+  listKnowledgeChunkDescriptorsForEmbedding,
+  listKnowledgeSourceChunkingVersions,
   upsertKnowledgeChunkEmbedding,
   validateKnowledgeEmbeddingVector,
+  MAX_KNOWLEDGE_EMBEDDING_SEARCH_PROFILES,
+  SUPPORTED_KNOWLEDGE_EMBEDDING_CHUNKING_VERSIONS,
   type Database,
   type KnowledgeEmbeddingProfileInput,
   type KnowledgeEmbeddingReadinessStatus,
@@ -14,6 +21,9 @@ import {
   type CampusEmbeddingResult,
 } from "@promptlab/providers";
 import { z } from "zod";
+
+/** Embedding requests in flight per job; keeps memory bounded for large PDFs. */
+const EMBEDDING_CONCURRENCY = 4;
 
 export const KnowledgeEmbeddingJobSchema = z.strictObject({
   projectId: IdSchema,
@@ -31,17 +41,23 @@ export interface KnowledgeEmbeddingAdapter {
 }
 
 export interface KnowledgeEmbeddingRuntimeDependencies {
-  listChunks: typeof listKnowledgeChunksForEmbedding;
+  listChunkDescriptors: typeof listKnowledgeChunkDescriptorsForEmbedding;
+  getCurrentChunk: typeof getCurrentKnowledgeChunkForEmbedding;
+  hasExistingEmbedding: typeof hasKnowledgeChunkEmbedding;
   upsertEmbedding: typeof upsertKnowledgeChunkEmbedding;
   getReadiness: typeof getKnowledgeEmbeddingReadiness;
   isSourceManifestCurrent: typeof isWorkspaceSourceManifestCurrent;
+  getSourceChunkingVersions: typeof listKnowledgeSourceChunkingVersions;
 }
 
 const defaultDependencies: KnowledgeEmbeddingRuntimeDependencies = {
-  listChunks: listKnowledgeChunksForEmbedding,
+  listChunkDescriptors: listKnowledgeChunkDescriptorsForEmbedding,
+  getCurrentChunk: getCurrentKnowledgeChunkForEmbedding,
+  hasExistingEmbedding: hasKnowledgeChunkEmbedding,
   upsertEmbedding: upsertKnowledgeChunkEmbedding,
   getReadiness: getKnowledgeEmbeddingReadiness,
   isSourceManifestCurrent: isWorkspaceSourceManifestCurrent,
+  getSourceChunkingVersions: listKnowledgeSourceChunkingVersions,
 };
 
 const EMBEDDING_PROFILE_VERSIONS = {
@@ -60,6 +76,7 @@ export interface KnowledgeEmbeddingProfileResolution {
 function resolveProfile(
   result: CampusEmbeddingResult,
   requestedModel: string,
+  chunkingVersion: string,
 ): KnowledgeEmbeddingProfileResolution {
   if (result.requestedModel !== requestedModel) {
     return {
@@ -95,6 +112,7 @@ function resolveProfile(
         modelDigest: null,
         dimensions: result.dimensions,
         ...EMBEDDING_PROFILE_VERSIONS,
+        chunkingVersion,
       },
       vector,
       reason: null,
@@ -195,7 +213,7 @@ export async function executeKnowledgeEmbeddingJob(input: {
     sourceId: input.job.sourceId,
     documentVersionId: input.job.documentVersionId,
   };
-  const chunks = await dependencies.listChunks(input.db, source);
+  const chunks = await dependencies.listChunkDescriptors(input.db, source);
   if (!chunks.length) {
     return {
       ...base,
@@ -204,6 +222,51 @@ export async function executeKnowledgeEmbeddingJob(input: {
       embeddedChunkCount: 0,
       profile: null,
       reason: "source_version_not_current",
+    };
+  }
+
+  const chunkingVersions = new Set(
+    chunks.map((chunk) => chunk.chunkingVersion),
+  );
+  if ([...chunkingVersions].some((version) => typeof version !== "string")) {
+    return {
+      ...base,
+      status: "failed",
+      chunkCount: chunks.length,
+      embeddedChunkCount: 0,
+      profile: null,
+      reason: "embedding_chunking_version_unknown",
+    };
+  }
+  if (chunkingVersions.size !== 1) {
+    return {
+      ...base,
+      status: "failed",
+      chunkCount: chunks.length,
+      embeddedChunkCount: 0,
+      profile: null,
+      reason: "embedding_chunking_profile_mixed",
+    };
+  }
+  const [chunkingVersion] = chunkingVersions;
+  if (typeof chunkingVersion !== "string") {
+    return {
+      ...base,
+      status: "failed",
+      chunkCount: chunks.length,
+      embeddedChunkCount: 0,
+      profile: null,
+      reason: "embedding_chunking_version_unknown",
+    };
+  }
+  if (!isSupportedKnowledgeEmbeddingChunkingVersion(chunkingVersion)) {
+    return {
+      ...base,
+      status: "failed",
+      chunkCount: chunks.length,
+      embeddedChunkCount: 0,
+      profile: null,
+      reason: "embedding_chunking_profile_unsupported",
     };
   }
 
@@ -251,36 +314,64 @@ export async function executeKnowledgeEmbeddingJob(input: {
     }
   };
 
-  for (const chunk of chunks) {
+  type ChunkStep =
+    | { kind: "embedded" }
+    | { kind: "stop"; outcome: Awaited<ReturnType<typeof readinessOutcome>> };
+  type Descriptor = (typeof chunks)[number];
+
+  // A chunk's text is loaded only right before it leaves the process, so at
+  // most EMBEDDING_CONCURRENCY chunk texts are held at once.
+  const embedChunk = async (descriptor: Descriptor): Promise<ChunkStep> => {
     try {
-      // This query rechecks active-version eligibility immediately before each
-      // source-text egress.
-      const currentChunks = await dependencies.listChunks(input.db, source);
-      const current = currentChunks.find(
-        (candidate) =>
-          candidate.chunkId === chunk.chunkId &&
-          candidate.chunkChecksum === chunk.chunkChecksum,
-      );
-      if (!current) {
-        return readinessOutcome(
-          "source_version_not_current",
-          embeddedChunkCount ? "partial" : "blocked",
-        );
+      if (
+        profile &&
+        (await dependencies.hasExistingEmbedding(input.db, {
+          ...source,
+          ...descriptor,
+          profile,
+        }))
+      ) {
+        embeddedChunkCount += 1;
+        return { kind: "embedded" };
       }
 
-      const result = await input.adapter.embed(current.content);
-      const resolution = resolveProfile(result, input.requestedModel);
+      const current = await dependencies.getCurrentChunk(input.db, {
+        ...source,
+        ...descriptor,
+      });
+      if (!current) {
+        return {
+          kind: "stop",
+          outcome: await readinessOutcome(
+            "source_version_not_current",
+            embeddedChunkCount ? "partial" : "blocked",
+          ),
+        };
+      }
+
+      const result = await input.adapter!.embed(current.content);
+      const resolution = resolveProfile(
+        result,
+        input.requestedModel!,
+        chunkingVersion,
+      );
       if (!resolution.profile || !resolution.vector) {
-        return readinessOutcome(
-          resolution.reason ?? "embedding_response_invalid",
-          "failed",
-        );
+        return {
+          kind: "stop",
+          outcome: await readinessOutcome(
+            resolution.reason ?? "embedding_response_invalid",
+            "failed",
+          ),
+        };
       }
       if (profile && !sameProfile(profile, resolution.profile)) {
-        return readinessOutcome(
-          "embedding_profile_changed_during_job",
-          "failed",
-        );
+        return {
+          kind: "stop",
+          outcome: await readinessOutcome(
+            "embedding_profile_changed_during_job",
+            "failed",
+          ),
+        };
       }
       profile ??= resolution.profile;
 
@@ -293,14 +384,33 @@ export async function executeKnowledgeEmbeddingJob(input: {
         vector: resolution.vector,
       });
       embeddedChunkCount += 1;
+      return { kind: "embedded" };
     } catch (error) {
       const reason = embeddingFailureReason(error);
       const outcome = await readinessOutcome(reason, "failed");
       const retryable =
         (error instanceof ProviderRequestError && error.retryable) ||
         reason === "knowledge_embedding_persistence_failed";
-      return retryable ? { ...outcome, retryable: true } : outcome;
+      return {
+        kind: "stop",
+        outcome: retryable ? { ...outcome, retryable: true } : outcome,
+      };
     }
+  };
+
+  let index = 0;
+  // The first new embedding fixes the profile; run sequentially until then.
+  while (index < chunks.length && !profile) {
+    const step = await embedChunk(chunks[index]!);
+    index += 1;
+    if (step.kind === "stop") return step.outcome;
+  }
+  while (index < chunks.length) {
+    const window = chunks.slice(index, index + EMBEDDING_CONCURRENCY);
+    index += window.length;
+    const steps = await Promise.all(window.map(embedChunk));
+    const stop = steps.find((step) => step.kind === "stop");
+    if (stop?.kind === "stop") return stop.outcome;
   }
 
   return readinessOutcome(null, "not_indexed");
@@ -309,6 +419,7 @@ export async function executeKnowledgeEmbeddingJob(input: {
 export interface WorkspaceQueryEmbeddingOutcome {
   embedding: {
     profile: KnowledgeEmbeddingProfileInput;
+    compatibleProfiles?: KnowledgeEmbeddingProfileInput[];
     queryVector: number[];
   } | null;
   reason: string | null;
@@ -346,30 +457,117 @@ export async function createWorkspaceQueryEmbedding(input: {
     };
   }
 
+  let sourceChunkingVersions: Awaited<
+    ReturnType<typeof dependencies.getSourceChunkingVersions>
+  >;
+  try {
+    sourceChunkingVersions = await dependencies.getSourceChunkingVersions(
+      input.db,
+      { projectId: input.projectId, sourceIds: selectedSourceIds },
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === "WORKSPACE_SOURCE_MANIFEST_CHANGED"
+    ) {
+      throw error;
+    }
+    return { embedding: null, reason: embeddingFailureReason(error) };
+  }
+  const chunkingBySource = new Map(
+    sourceChunkingVersions.map((source) => [source.sourceId, source]),
+  );
+  if (
+    chunkingBySource.size !== selectedSourceIds.length ||
+    selectedSourceIds.some((sourceId) => {
+      const source = chunkingBySource.get(sourceId);
+      return (
+        !source ||
+        source.documentVersionId !==
+          manifestBySource.get(sourceId)?.documentVersionId
+      );
+    })
+  ) {
+    return { embedding: null, reason: "source_manifest_changed" };
+  }
+  const chunkingVersions = [
+    ...new Set(sourceChunkingVersions.map((source) => source.chunkingVersion)),
+  ];
+  if (chunkingVersions.some((version) => typeof version !== "string")) {
+    return { embedding: null, reason: "embedding_chunking_version_unknown" };
+  }
+  const orderedChunkingVersions = (chunkingVersions as string[]).sort();
+  const supportedChunkingVersions = new Set<string>(
+    SUPPORTED_KNOWLEDGE_EMBEDDING_CHUNKING_VERSIONS,
+  );
+  if (
+    orderedChunkingVersions.length > MAX_KNOWLEDGE_EMBEDDING_SEARCH_PROFILES ||
+    orderedChunkingVersions.some(
+      (version) => !supportedChunkingVersions.has(version),
+    )
+  ) {
+    return {
+      embedding: null,
+      reason: "embedding_chunking_profile_unsupported",
+    };
+  }
+
   try {
     await input.beforeEgress();
     const result = await input.adapter.embed(input.query);
-    const resolution = resolveProfile(result, input.requestedModel);
-    if (!resolution.profile || !resolution.vector) {
+    const resolutions = orderedChunkingVersions.map((chunkingVersion) =>
+      resolveProfile(result, input.requestedModel!, chunkingVersion),
+    );
+    if (
+      resolutions.some(
+        (resolution) => !resolution.profile || !resolution.vector,
+      )
+    ) {
       return {
         embedding: null,
-        reason: resolution.reason ?? "embedding_response_invalid",
+        reason:
+          resolutions.find((resolution) => resolution.reason)?.reason ??
+          "embedding_response_invalid",
       };
     }
-    const readiness = await dependencies.getReadiness(input.db, {
-      projectId: input.projectId,
-      selectedSourceIds,
-      profile: resolution.profile,
-    });
-    if (
-      !readiness.some((source) => ["ready", "partial"].includes(source.status))
-    ) {
+    const profiles = resolutions.flatMap((resolution) =>
+      resolution.profile ? [resolution.profile] : [],
+    );
+    if (!areKnowledgeEmbeddingProfilesCompatible(profiles)) {
+      return {
+        embedding: null,
+        reason: "embedding_profiles_incompatible",
+      };
+    }
+    const compatibleProfiles: KnowledgeEmbeddingProfileInput[] = [];
+    for (const profile of profiles) {
+      const readiness = await dependencies.getReadiness(input.db, {
+        projectId: input.projectId,
+        selectedSourceIds,
+        profile,
+      });
+      if (
+        readiness.some((source) => ["ready", "partial"].includes(source.status))
+      ) {
+        compatibleProfiles.push(profile);
+      }
+    }
+    if (!compatibleProfiles.length) {
       return { embedding: null, reason: "semantic_index_not_ready" };
+    }
+    if (!areKnowledgeEmbeddingProfilesCompatible(compatibleProfiles)) {
+      return {
+        embedding: null,
+        reason: "embedding_profiles_incompatible",
+      };
     }
     return {
       embedding: {
-        profile: resolution.profile,
-        queryVector: resolution.vector,
+        profile: compatibleProfiles[0]!,
+        ...(compatibleProfiles.length > 1
+          ? { compatibleProfiles: compatibleProfiles.slice(1) }
+          : {}),
+        queryVector: resolutions[0]!.vector!,
       },
       reason: null,
     };

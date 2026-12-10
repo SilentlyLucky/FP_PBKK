@@ -420,7 +420,8 @@ export function hasExperimentAcceptanceEvidence(input: {
 
   if (
     input.run.promptVersionId !== metadata.promptVersionId ||
-    input.run.provider !== "codex_app_server" ||
+    (input.run.provider !== "codex_app_server" &&
+      input.run.provider !== "claude_cli") ||
     input.run.purpose !== "target" ||
     input.run.requestedModel !== metadata.requestedModel
   ) {
@@ -534,7 +535,7 @@ export function hasExperimentAcceptanceEvidence(input: {
     const payload = asRecord(event.payload);
     return (
       payload?.mode === "prompt_optimization" &&
-      payload.provider === "codex_app_server" &&
+      payload.provider === input.run.provider &&
       payload.purpose === "target" &&
       payload.caseId === metadata.caseId &&
       payload.source === "user" &&

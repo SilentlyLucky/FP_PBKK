@@ -25,9 +25,24 @@ export interface ControlledModelOption {
 export interface ControlledSourceOption {
   id: string;
   displayName: string;
+  sourceKind: string;
+  permission: "local_only" | "campus_indexer_allowed";
+  updatedAt: string;
+  deleted: boolean;
+  eligible: boolean;
   version: number | null;
   versionId: string | null;
   checksum: string | null;
+  contentType: string | null;
+  wordCount: number | null;
+  extractStatus: string;
+  chunkCount: number;
+}
+
+export interface ControlledGraphSourceVersion {
+  documentId: string;
+  documentVersionId: string;
+  checksum: string;
 }
 
 export type ControlledArm = ControlledEvaluationRequest["arms"][number];

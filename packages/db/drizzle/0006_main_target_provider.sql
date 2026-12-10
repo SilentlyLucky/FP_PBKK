@@ -1,0 +1,1 @@
+ALTER TABLE "projects" ADD COLUMN "target_provider" "provider_id" DEFAULT 'codex_app_server' NOT NULL;

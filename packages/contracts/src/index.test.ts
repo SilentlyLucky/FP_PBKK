@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   AgentToolCallSchema,
+  GraphBuildPreviewRequestSchema,
+  GraphRetrievalPreviewRequestSchema,
+  KNOWLEDGE_SEARCH_DEFAULT_LIMIT,
+  KNOWLEDGE_SEARCH_MAX_LIMIT,
+  MAX_WORKSPACE_SELECTED_SOURCE_IDS,
   OptimizationClarificationAnswerRequestSchema,
   OptimizationClarificationSchema,
   GraphExtractionSchema,
@@ -17,12 +22,22 @@ import {
   WorkspaceRetrievalStrategySchema,
   WorkspaceRunRetrievalSelectionSchema,
   WorkspaceSourceManifestSchema,
+  WORKSPACE_SOURCE_READ_DEFAULT_BYTES,
+  WORKSPACE_SOURCE_READ_MAX_BYTES,
   composeWorkspaceFileDraftPrompt,
   parseWorkspaceFileDraftPrompt,
 } from "./index.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const promptVersionId = "22222222-2222-4222-8222-222222222222";
+
+function sourceIdsOfLength(length: number, variant = "1111") {
+  return Array.from(
+    { length },
+    (_, index) =>
+      `${String(index + 1).padStart(8, "0")}-${variant}-4111-8111-111111111111`,
+  );
+}
 
 describe("Workspace source manifest contract", () => {
   it("requires a version, checksum, and approved egress permission per source", () => {
@@ -72,6 +87,85 @@ describe("Workspace source manifest contract", () => {
       }),
     ).toEqual({ strategy: "hybrid", sourceIds: [projectId] });
   });
+
+  it("preserves generic run and graph selections above twenty sources", () => {
+    const sourceIds = sourceIdsOfLength(21);
+
+    expect(
+      RunRetrievalSelectionSchema.safeParse({ strategy: "lexical", sourceIds })
+        .success,
+    ).toBe(true);
+    expect(
+      GraphBuildPreviewRequestSchema.safeParse({ sourceIds }).success,
+    ).toBe(true);
+    expect(
+      GraphRetrievalPreviewRequestSchema.safeParse({
+        query: "query",
+        strategy: "lexical",
+        sourceIds,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts Workspace selections from 21 through 256 IDs and rejects 257", () => {
+    const sourceIds = sourceIdsOfLength(MAX_WORKSPACE_SELECTED_SOURCE_IDS + 1);
+
+    for (const sourceCount of [21, MAX_WORKSPACE_SELECTED_SOURCE_IDS]) {
+      expect(
+        WorkspaceRunRetrievalSelectionSchema.safeParse({
+          strategy: "hybrid",
+          sourceIds: sourceIds.slice(0, sourceCount),
+        }).success,
+      ).toBe(true);
+    }
+    expect(
+      WorkspaceRunRetrievalSelectionSchema.safeParse({
+        strategy: "hybrid",
+        sourceIds,
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentToolCallSchema.safeParse({
+        name: "search_knowledge",
+        arguments: { query: "query", sourceIds },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts frozen Workspace manifests from 21 through 256 sources and rejects 257", () => {
+    const entry = {
+      documentId: projectId,
+      documentVersionId: promptVersionId,
+      documentVersion: 1,
+      checksum: "a".repeat(64),
+      sourcePermission: "campus_indexer_allowed" as const,
+    };
+    const sourceIds = sourceIdsOfLength(MAX_WORKSPACE_SELECTED_SOURCE_IDS + 1);
+    const sourceVersionIds = sourceIdsOfLength(
+      MAX_WORKSPACE_SELECTED_SOURCE_IDS + 1,
+      "2222",
+    );
+    const sources = sourceIds.map((documentId, index) => ({
+      ...entry,
+      documentId,
+      documentVersionId: sourceVersionIds[index]!,
+    }));
+
+    for (const sourceCount of [21, MAX_WORKSPACE_SELECTED_SOURCE_IDS]) {
+      expect(
+        WorkspaceSourceManifestSchema.safeParse({
+          format: "promptlab-workspace-source-manifest-v1",
+          sources: sources.slice(0, sourceCount),
+        }).success,
+      ).toBe(true);
+    }
+    expect(
+      WorkspaceSourceManifestSchema.safeParse({
+        format: "promptlab-workspace-source-manifest-v1",
+        sources: [...sources, entry],
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe("verified memory search tool contract", () => {
@@ -92,6 +186,85 @@ describe("verified memory search tool contract", () => {
       AgentToolCallSchema.safeParse({
         name: "search_verified_memory",
         arguments: { query: "current task", limit: 0 },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("knowledge search tool contract", () => {
+  it("sets a shared default and enforces the staged retrieval ceiling", () => {
+    expect(
+      AgentToolCallSchema.parse({
+        name: "search_knowledge",
+        arguments: { query: "  queue order  " },
+      }),
+    ).toEqual({
+      name: "search_knowledge",
+      arguments: {
+        query: "queue order",
+        limit: KNOWLEDGE_SEARCH_DEFAULT_LIMIT,
+      },
+    });
+    expect(
+      AgentToolCallSchema.parse({
+        name: "search_knowledge",
+        arguments: { query: "queue order", limit: KNOWLEDGE_SEARCH_MAX_LIMIT },
+      }).arguments,
+    ).toMatchObject({ limit: KNOWLEDGE_SEARCH_MAX_LIMIT });
+    expect(
+      AgentToolCallSchema.safeParse({
+        name: "search_knowledge",
+        arguments: {
+          query: "queue order",
+          limit: KNOWLEDGE_SEARCH_MAX_LIMIT + 1,
+        },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("source page tool contract", () => {
+  it("keeps legacy reads valid and bounds optional opaque paging arguments", () => {
+    const chunkId = "55555555-5555-4555-8555-555555555555";
+    expect(
+      AgentToolCallSchema.parse({
+        name: "get_source",
+        arguments: { chunkId },
+      }),
+    ).toEqual({ name: "get_source", arguments: { chunkId } });
+    expect(
+      AgentToolCallSchema.parse({
+        name: "get_source",
+        arguments: { chunkId, neighbor: "previous" },
+      }).arguments,
+    ).toMatchObject({ neighbor: "previous" });
+    expect(
+      AgentToolCallSchema.parse({
+        name: "get_source",
+        arguments: {
+          chunkId,
+          cursor: "opaque-cursor-value-1234567890",
+          maxBytes: WORKSPACE_SOURCE_READ_DEFAULT_BYTES,
+        },
+      }).arguments,
+    ).toMatchObject({
+      cursor: "opaque-cursor-value-1234567890",
+      maxBytes: WORKSPACE_SOURCE_READ_DEFAULT_BYTES,
+    });
+    expect(
+      AgentToolCallSchema.safeParse({
+        name: "get_source",
+        arguments: {
+          chunkId,
+          cursor: "short",
+          maxBytes: WORKSPACE_SOURCE_READ_DEFAULT_BYTES,
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentToolCallSchema.safeParse({
+        name: "get_source",
+        arguments: { chunkId, maxBytes: WORKSPACE_SOURCE_READ_MAX_BYTES + 1 },
       }).success,
     ).toBe(false);
   });
@@ -270,7 +443,7 @@ describe("automatic prompt optimization contract", () => {
     });
   });
 
-  it("requires normal Workspace chat to use Senopati and excludes optimizer runs", () => {
+  it("requires normal Workspace chat to use an optimizer provider and excludes target runs", () => {
     const parsed = RunCreateSchema.parse({
       projectId,
       promptVersionId,
@@ -316,6 +489,26 @@ describe("automatic prompt optimization contract", () => {
         controlledEvaluation: {},
       }).success,
     ).toBe(false);
+  });
+
+  it("accepts a configured API optimizer for Workspace chat", () => {
+    const parsed = RunCreateSchema.parse({
+      projectId,
+      promptVersionId,
+      provider: "openai_api",
+      requestedModel: "gpt-4.1-mini",
+      purpose: "optimizer",
+      intent: "workspace_chat",
+      idempotencyKey: "workspace-chat-openai-optimizer",
+      retrieval: { strategy: "lexical", sourceIds: [] },
+      workspaceChat: {
+        format: "promptlab-workspace-chat-v1",
+        target: null,
+      },
+    });
+
+    expect(parsed.provider).toBe("openai_api");
+    expect(parsed.purpose).toBe("optimizer");
   });
 
   it("round-trips Workspace Auto effort without changing its explicit model", () => {

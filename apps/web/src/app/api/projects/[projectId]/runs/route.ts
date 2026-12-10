@@ -1,7 +1,11 @@
 import {
   IdSchema,
+  OptimizerProviderIdSchema,
   RunCreateSchema,
+  TargetProviderIdSchema,
+  type TargetProviderId,
   WorkspaceRunRetrievalSelectionSchema,
+  type OptimizerProviderId,
   type WorkspaceSourceManifest,
 } from "@promptlab/contracts";
 import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
@@ -15,6 +19,13 @@ import {
   providerConnectionMatchesPolicy,
   providerPurposePolicy,
 } from "@promptlab/providers/policy";
+import {
+  claudeCliTargetVerificationMatches,
+  optimizerCredentialFingerprintFromEnvironment,
+  optimizerCredentialFingerprintFromSnapshot,
+  optimizerModelIsConfigured,
+  optimizerProviderStatusesFromEnvironment,
+} from "@promptlab/providers";
 import { codexVerificationMatchesConfiguration } from "@promptlab/providers/codex";
 import {
   campusCredentialFingerprint,
@@ -28,6 +39,10 @@ import {
 
 import { databaseOrUnavailable, parseRouteId, safeApiFailure } from "@/lib/api";
 import { parseCodexFileDraftPrompt } from "@/lib/codex-file-draft";
+import {
+  optimizerVerificationIsCurrent,
+  verifyOptimizerConnectionNow,
+} from "@/lib/server/optimizer-verify";
 import { getServerLocalWorkspaceRuntime } from "@/lib/local-workspace";
 
 export const runtime = "nodejs";
@@ -173,14 +188,14 @@ export async function POST(
       {
         error: "WORKSPACE_CHAT_TARGET_REQUIRED",
         message:
-          "Pilih target Codex terverifikasi sebelum menjalankan Workspace chat.",
+          "Pilih model utama terverifikasi di Pengaturan sebelum menjalankan Workspace chat.",
       },
       { status: 409 },
     );
   }
   if (
     parsed.data.reasoningEffort !== undefined &&
-    parsed.data.provider !== "codex_app_server"
+    !TargetProviderIdSchema.safeParse(parsed.data.provider).success
   ) {
     return Response.json(
       { error: "REASONING_EFFORT_REQUIRES_CODEX" },
@@ -189,7 +204,7 @@ export async function POST(
   }
   if (
     parsed.data.optimization &&
-    (parsed.data.provider !== "codex_app_server" ||
+    (!TargetProviderIdSchema.safeParse(parsed.data.provider).success ||
       parsed.data.purpose !== "target")
   ) {
     return Response.json(
@@ -199,7 +214,7 @@ export async function POST(
   }
   if (
     parsed.data.controlledEvaluation &&
-    (parsed.data.provider !== "codex_app_server" ||
+    (!TargetProviderIdSchema.safeParse(parsed.data.provider).success ||
       parsed.data.purpose !== "target" ||
       parsed.data.optimization ||
       !isControlledEvaluationConfigurationValid(
@@ -276,6 +291,46 @@ export async function POST(
     ((existing: ExistingRunRequest) => boolean) | null = null;
 
   try {
+    const [projectOptimizerSettings] = await database.db
+      .select({
+        optimizerProvider: schema.projects.optimizerProvider,
+        optimizerModel: schema.projects.optimizerModel,
+      })
+      .from(schema.projects)
+      .where(eq(schema.projects.id, projectId))
+      .limit(1);
+    if (!projectOptimizerSettings)
+      return Response.json({ error: "PROJECT_NOT_FOUND" }, { status: 404 });
+    const optimizerStatuses = optimizerProviderStatusesFromEnvironment();
+    const savedOptimizerProvider = OptimizerProviderIdSchema.parse(
+      projectOptimizerSettings.optimizerProvider,
+    );
+    const savedOptimizerStatus = optimizerStatuses.find(
+      (item) => item.provider === savedOptimizerProvider,
+    );
+    const optimizerProvider: OptimizerProviderId = fileDraftIntent
+      ? "campus_gateway"
+      : savedOptimizerProvider;
+    const optimizerModel = fileDraftIntent
+      ? process.env.PROMPTLAB_CAMPUS_MODEL?.trim() || null
+      : (projectOptimizerSettings.optimizerModel ??
+        (optimizerProvider === savedOptimizerProvider
+          ? (savedOptimizerStatus?.defaultModel ?? null)
+          : null));
+    if (
+      parsed.data.intent === "workspace_chat" &&
+      (parsed.data.provider !== optimizerProvider ||
+        parsed.data.requestedModel !== optimizerModel)
+    ) {
+      return Response.json(
+        {
+          error: "OPTIMIZER_SELECTION_CHANGED",
+          message:
+            "Pengaturan optimizer berubah. Muat ulang pilihan sebelum memulai run.",
+        },
+        { status: 409 },
+      );
+    }
     const [promptVersion] = await database.db
       .select({
         id: schema.promptVersions.id,
@@ -522,7 +577,7 @@ export async function POST(
 
     if (sourceIds.length) {
       const retrievalProvider = parsed.data.optimization
-        ? "campus_gateway"
+        ? optimizerProvider
         : parsed.data.provider;
       if (retrievalProvider !== "campus_gateway") {
         return Response.json(
@@ -620,6 +675,48 @@ export async function POST(
       }
     }
 
+    // Self-heal: a verification stored before the gateway address, key or
+    // model changed would pause the run forever. Re-verify once, inline,
+    // before deciding readiness. Costs one tiny request only when stale.
+    if (
+      (Boolean(parsed.data.optimization) ||
+        fileDraftIntent ||
+        parsed.data.intent === "workspace_chat") &&
+      optimizerModel &&
+      providerPurposePolicy(optimizerProvider, "optimizer").executable &&
+      optimizerCredentialFingerprintFromEnvironment(optimizerProvider)
+    ) {
+      const [storedOptimizer] = await database.db
+        .select({
+          capabilitySnapshot: schema.providerConnections.capabilitySnapshot,
+          requestedModel: schema.providerConnections.requestedModel,
+        })
+        .from(schema.providerConnections)
+        .where(
+          and(
+            eq(schema.providerConnections.projectId, projectId),
+            eq(schema.providerConnections.provider, optimizerProvider),
+            eq(schema.providerConnections.role, "optimizer"),
+          ),
+        )
+        .limit(1);
+      if (
+        storedOptimizer?.requestedModel !== optimizerModel ||
+        !optimizerVerificationIsCurrent(
+          optimizerProvider,
+          optimizerModel,
+          storedOptimizer.capabilitySnapshot,
+        )
+      ) {
+        await verifyOptimizerConnectionNow(
+          database.db,
+          projectId,
+          optimizerProvider,
+          optimizerModel,
+        );
+      }
+    }
+
     const [connection] = await database.db
       .select({
         id: schema.providerConnections.id,
@@ -639,8 +736,31 @@ export async function POST(
       )
       .limit(1);
 
-    const envConfigured =
-      parsed.data.provider === "campus_gateway"
+    const mainOptimizerProvider = OptimizerProviderIdSchema.safeParse(
+      parsed.data.provider,
+    );
+    const expectedCredentialFingerprint = mainOptimizerProvider.success
+      ? optimizerCredentialFingerprintFromEnvironment(
+          mainOptimizerProvider.data,
+        )
+      : parsed.data.provider === "campus_gateway" &&
+          process.env.PROMPTLAB_CAMPUS_API_KEY?.trim()
+        ? campusCredentialFingerprint(
+            process.env.PROMPTLAB_CAMPUS_API_KEY.trim(),
+          )
+        : null;
+    const envConfigured = mainOptimizerProvider.success
+      ? optimizerModelIsConfigured(
+          mainOptimizerProvider.data,
+          parsed.data.requestedModel,
+        ) &&
+        (parsed.data.provider !== "claude_cli" ||
+          parsed.data.purpose !== "target" ||
+          claudeCliTargetVerificationMatches(
+            connection?.capabilitySnapshot,
+            parsed.data.requestedModel,
+          ))
+      : parsed.data.provider === "campus_gateway"
         ? Boolean(
             process.env.PROMPTLAB_CAMPUS_API_KEY?.trim() &&
             process.env.PROMPTLAB_CAMPUS_MODEL?.trim(),
@@ -650,10 +770,6 @@ export async function POST(
             connection?.capabilitySnapshot,
             parsed.data.requestedModel,
           );
-    const currentApiKey = process.env.PROMPTLAB_CAMPUS_API_KEY?.trim();
-    const expectedCredentialFingerprint = currentApiKey
-      ? campusCredentialFingerprint(currentApiKey)
-      : null;
     const connectionMatches = providerConnectionMatchesPolicy(
       parsed.data.provider,
       parsed.data.requestedModel,
@@ -661,9 +777,13 @@ export async function POST(
       connection
         ? {
             ...connection,
-            credentialFingerprint: campusCredentialFingerprintFromSnapshot(
-              connection.capabilitySnapshot,
-            ),
+            credentialFingerprint:
+              optimizerCredentialFingerprintFromSnapshot(
+                connection.capabilitySnapshot,
+              ) ??
+              campusCredentialFingerprintFromSnapshot(
+                connection.capabilitySnapshot,
+              ),
           }
         : connection,
       expectedCredentialFingerprint,
@@ -675,73 +795,136 @@ export async function POST(
       connectionMatches &&
       envConfigured &&
       modelMatches;
-    let optimizerModel: string | null = null;
     let optimizerReady = true;
+    let optimizerSelectionSnapshot: {
+      provider: OptimizerProviderId;
+      model: string;
+      connectionId: string;
+      credentialFingerprint: string;
+    } | null = null;
     const needsVerifiedOptimizer =
-      Boolean(parsed.data.optimization) || fileDraftIntent;
+      Boolean(parsed.data.optimization) ||
+      fileDraftIntent ||
+      parsed.data.intent === "workspace_chat";
     if (needsVerifiedOptimizer) {
+      const selectedOptimizerModel = optimizerModel;
       const optimizerPolicy = providerPurposePolicy(
-        "campus_gateway",
+        optimizerProvider,
         "optimizer",
       );
-      const optimizerApiKey = process.env.PROMPTLAB_CAMPUS_API_KEY?.trim();
-      optimizerModel = process.env.PROMPTLAB_CAMPUS_MODEL?.trim() || null;
-      const [optimizerConnection] = await database.db
-        .select({
-          provider: schema.providerConnections.provider,
-          role: schema.providerConnections.role,
-          connectionStatus: schema.providerConnections.connectionStatus,
-          requestedModel: schema.providerConnections.requestedModel,
-          capabilitySnapshot: schema.providerConnections.capabilitySnapshot,
-        })
-        .from(schema.providerConnections)
-        .where(
-          and(
-            eq(schema.providerConnections.projectId, projectId),
-            eq(schema.providerConnections.provider, "campus_gateway"),
-            eq(schema.providerConnections.role, "optimizer"),
-          ),
-        )
-        .limit(1);
-      const optimizerFingerprint = optimizerApiKey
-        ? campusCredentialFingerprint(optimizerApiKey)
-        : null;
+      const optimizerFingerprint =
+        optimizerCredentialFingerprintFromEnvironment(optimizerProvider);
+      const optimizerConnection =
+        parsed.data.intent === "workspace_chat"
+          ? connection
+          : (
+              await database.db
+                .select({
+                  id: schema.providerConnections.id,
+                  provider: schema.providerConnections.provider,
+                  role: schema.providerConnections.role,
+                  connectionStatus: schema.providerConnections.connectionStatus,
+                  requestedModel: schema.providerConnections.requestedModel,
+                  capabilitySnapshot:
+                    schema.providerConnections.capabilitySnapshot,
+                })
+                .from(schema.providerConnections)
+                .where(
+                  and(
+                    eq(schema.providerConnections.projectId, projectId),
+                    eq(schema.providerConnections.provider, optimizerProvider),
+                    eq(schema.providerConnections.role, "optimizer"),
+                  ),
+                )
+                .limit(1)
+            )[0];
       const optimizerConnectionMatches = providerConnectionMatchesPolicy(
-        "campus_gateway",
-        optimizerModel ?? "",
+        optimizerProvider,
+        selectedOptimizerModel ?? "",
         optimizerPolicy,
         optimizerConnection
           ? {
               ...optimizerConnection,
-              credentialFingerprint: campusCredentialFingerprintFromSnapshot(
-                optimizerConnection.capabilitySnapshot,
-              ),
+              credentialFingerprint:
+                optimizerCredentialFingerprintFromSnapshot(
+                  optimizerConnection.capabilitySnapshot,
+                ) ??
+                campusCredentialFingerprintFromSnapshot(
+                  optimizerConnection.capabilitySnapshot,
+                ),
             }
           : optimizerConnection,
         optimizerFingerprint,
       );
+      const optimizerVerificationMatches =
+        optimizerProvider === "campus_gateway"
+          ? Boolean(
+              optimizerFingerprint &&
+              selectedOptimizerModel &&
+              campusVerificationMatchesConfiguration(
+                optimizerConnection?.capabilitySnapshot,
+                {
+                  apiKey: process.env.PROMPTLAB_CAMPUS_API_KEY!.trim(),
+                  requestedModel: selectedOptimizerModel,
+                },
+              ),
+            )
+          : (() => {
+              const snapshot = optimizerConnection?.capabilitySnapshot;
+              const verification =
+                typeof snapshot === "object" &&
+                snapshot !== null &&
+                !Array.isArray(snapshot) &&
+                typeof (snapshot as Record<string, unknown>)
+                  .optimizerVerification === "object" &&
+                (snapshot as Record<string, unknown>).optimizerVerification !==
+                  null
+                  ? ((snapshot as Record<string, unknown>)
+                      .optimizerVerification as Record<string, unknown>)
+                  : null;
+              return Boolean(
+                verification?.status === "verified" &&
+                verification.provider === optimizerProvider &&
+                verification.requestedModel === selectedOptimizerModel &&
+                verification.credentialFingerprint === optimizerFingerprint,
+              );
+            })();
       optimizerReady = Boolean(
         optimizerPolicy.executable &&
-        optimizerApiKey &&
-        optimizerModel &&
+        optimizerFingerprint &&
+        selectedOptimizerModel &&
+        optimizerModelIsConfigured(optimizerProvider, selectedOptimizerModel) &&
         optimizerConnectionMatches &&
-        optimizerConnection?.requestedModel === optimizerModel &&
-        campusVerificationMatchesConfiguration(
-          optimizerConnection?.capabilitySnapshot,
-          {
-            apiKey: optimizerApiKey,
-            requestedModel: optimizerModel,
-          },
-        ),
+        optimizerConnection?.requestedModel === selectedOptimizerModel &&
+        optimizerVerificationMatches,
       );
+      if (
+        optimizerReady &&
+        optimizerConnection?.id &&
+        optimizerFingerprint &&
+        selectedOptimizerModel
+      ) {
+        optimizerSelectionSnapshot = {
+          provider: optimizerProvider,
+          model: selectedOptimizerModel,
+          connectionId: optimizerConnection.id,
+          credentialFingerprint: optimizerFingerprint,
+        };
+      }
     }
     let workspaceChatTarget: {
+      provider: TargetProviderId;
       requestedModel: string;
       reasoningEffort: string | null;
       reasoningEffortMode?: "selected" | "auto";
     } | null = null;
     if (parsed.data.workspaceChat?.target) {
-      const targetPolicy = providerPurposePolicy("codex_app_server", "target");
+      const selectedTargetProvider: TargetProviderId =
+        parsed.data.workspaceChat.target.provider ?? "codex_app_server";
+      const targetPolicy = providerPurposePolicy(
+        selectedTargetProvider,
+        "target",
+      );
       const [workspaceTargetConnection] = await database.db
         .select({
           provider: schema.providerConnections.provider,
@@ -754,7 +937,7 @@ export async function POST(
         .where(
           and(
             eq(schema.providerConnections.projectId, projectId),
-            eq(schema.providerConnections.provider, "codex_app_server"),
+            eq(schema.providerConnections.provider, selectedTargetProvider),
             eq(schema.providerConnections.role, "target"),
           ),
         )
@@ -764,17 +947,23 @@ export async function POST(
         workspaceTargetConnection?.requestedModel ===
           selectedTarget.requestedModel &&
         providerConnectionMatchesPolicy(
-          "codex_app_server",
+          selectedTargetProvider,
           selectedTarget.requestedModel,
           targetPolicy,
           workspaceTargetConnection,
         ) &&
-        codexVerificationMatchesConfiguration(
-          workspaceTargetConnection.capabilitySnapshot,
-          selectedTarget.requestedModel,
-        )
+        (selectedTargetProvider === "claude_cli"
+          ? claudeCliTargetVerificationMatches(
+              workspaceTargetConnection.capabilitySnapshot,
+              selectedTarget.requestedModel,
+            )
+          : codexVerificationMatchesConfiguration(
+              workspaceTargetConnection.capabilitySnapshot,
+              selectedTarget.requestedModel,
+            ))
       ) {
         workspaceChatTarget = {
+          provider: selectedTargetProvider,
           requestedModel: selectedTarget.requestedModel,
           reasoningEffort: selectedTarget.reasoningEffort,
           ...(selectedTarget.reasoningEffortMode !== undefined
@@ -786,7 +975,7 @@ export async function POST(
           {
             error: "WORKSPACE_CHAT_TARGET_UNVERIFIED",
             message:
-              "Target Codex berubah sejak dipilih. Perbarui koneksi sebelum mengirim pesan ini.",
+              "Model utama berubah sejak dipilih. Perbarui koneksi di Pengaturan sebelum mengirim pesan ini.",
           },
           { status: 409 },
         );
@@ -797,7 +986,7 @@ export async function POST(
     const errorCode = ready
       ? null
       : needsVerifiedOptimizer && !optimizerReady
-        ? !process.env.PROMPTLAB_CAMPUS_API_KEY?.trim()
+        ? !optimizerCredentialFingerprintFromEnvironment(optimizerProvider)
           ? "optimizer_auth_required"
           : !optimizerModel
             ? "optimizer_model_required"
@@ -812,11 +1001,11 @@ export async function POST(
     const errorSummary = ready
       ? null
       : needsVerifiedOptimizer && !optimizerReady
-        ? !process.env.PROMPTLAB_CAMPUS_API_KEY?.trim()
-          ? "Login Senopati belum tersedia. Hubungkan provider kampus sebelum Run."
+        ? !optimizerCredentialFingerprintFromEnvironment(optimizerProvider)
+          ? "API key optimizer belum diatur di server. Tidak ada inference yang dikirim."
           : !optimizerModel
-            ? "Model Senopati belum dikonfigurasi."
-            : "Koneksi Senopati belum terverifikasi untuk model yang dikonfigurasi. Tidak ada inference yang dikirim."
+            ? "Model optimizer belum dikonfigurasi."
+            : "Koneksi optimizer belum terverifikasi untuk model dan kredensial saat ini. Tidak ada inference yang dikirim."
         : !providerPolicy.executable
           ? "Provider target belum diverifikasi untuk authentication, generation, dan profil eksekusi bounded-native. Tidak ada inference yang dikirim."
           : !envConfigured
@@ -842,6 +1031,8 @@ export async function POST(
         (typeof existing.configSnapshot.optimizerModel === "string"
           ? existing.configSnapshot.optimizerModel
           : null) === optimizerModel &&
+        JSON.stringify(existing.configSnapshot.optimizerSelection ?? null) ===
+          JSON.stringify(optimizerSelectionSnapshot) &&
         JSON.stringify(existing.configSnapshot.optimization ?? null) ===
           JSON.stringify(parsed.data.optimization ?? null) &&
         JSON.stringify(existing.configSnapshot.controlledEvaluation ?? null) ===
@@ -980,6 +1171,9 @@ export async function POST(
               ? { reasoningEffort: parsed.data.reasoningEffort }
               : {}),
             ...(optimizerModel ? { optimizerModel } : {}),
+            ...(optimizerSelectionSnapshot
+              ? { optimizerSelection: optimizerSelectionSnapshot }
+              : {}),
             ...(parsed.data.optimization
               ? { optimization: parsed.data.optimization }
               : {}),
@@ -1045,12 +1239,13 @@ export async function POST(
     });
     if ("sourceManifestError" in result) {
       const error =
-        result.sourceManifestError ===
-        "source_selection_not_current_in_project"
+        result.sourceManifestError === "source_selection_not_current_in_project"
           ? "RETRIEVAL_SOURCE_NOT_FOUND"
-          : result.sourceManifestError === "graph_snapshot_source_mismatch"
-            ? "GRAPH_SNAPSHOT_SOURCE_MISMATCH"
-            : "GRAPH_SNAPSHOT_NOT_CURRENT";
+          : result.sourceManifestError === "source_permission_not_granted"
+            ? "RETRIEVAL_SOURCE_PERMISSION_REQUIRED"
+            : result.sourceManifestError === "graph_snapshot_source_mismatch"
+              ? "GRAPH_SNAPSHOT_SOURCE_MISMATCH"
+              : "GRAPH_SNAPSHOT_NOT_CURRENT";
       return Response.json(
         {
           error,

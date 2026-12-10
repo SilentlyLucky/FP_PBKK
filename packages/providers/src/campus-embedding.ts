@@ -1,10 +1,19 @@
 import { z } from "zod";
 
+import {
+  BoundedResponseReadError,
+  readBoundedResponseBody,
+} from "./bounded-response.js";
 import { ProviderRequestError } from "./campus.js";
 
 export const DEFAULT_CAMPUS_EMBEDDING_TIMEOUT_MS = 60_000;
 export const MAX_CAMPUS_EMBEDDING_TIMEOUT_MS = 150_000;
 export const CAMPUS_EMBEDDING_DIMENSIONS = 768;
+export const DEFAULT_CAMPUS_EMBEDDING_MAX_RESPONSE_BYTES = 256 * 1024;
+export const DEFAULT_CAMPUS_EMBEDDING_MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
+
+const MAX_CAMPUS_EMBEDDING_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_CAMPUS_EMBEDDING_ERROR_RESPONSE_BYTES = 1024 * 1024;
 
 const EmbeddingResponseSchema = z.object({
   model: z.string().optional(),
@@ -22,6 +31,8 @@ export interface CampusEmbeddingProviderConfig {
   readonly requestedModel: string;
   readonly timeoutMs?: number;
   readonly dimensions?: number;
+  readonly maxResponseBytes?: number;
+  readonly maxErrorResponseBytes?: number;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -37,6 +48,23 @@ export interface CampusEmbeddingEnvironmentConfiguration {
   readonly endpoint: string;
   readonly requestedModel: string;
   readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+  readonly maxErrorResponseBytes: number;
+}
+
+function embeddingBodyLimitFromEnvironment(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  maximum: number,
+): number {
+  const raw = env[key]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
+    throw new Error("CAMPUS_EMBEDDING_RESPONSE_LIMIT_INVALID");
+  }
+  return value;
 }
 
 function validEndpoint(value: string): string | null {
@@ -80,11 +108,31 @@ export function campusEmbeddingConfigurationFromEnvironment(
   if (!apiKey || !endpointValue || !requestedModel) return null;
   const endpoint = validEndpoint(endpointValue);
   if (!endpoint) throw new Error("CAMPUS_EMBEDDING_ENDPOINT_INVALID");
+  const maxResponseBytes = embeddingBodyLimitFromEnvironment(
+    env,
+    "PROMPTLAB_CAMPUS_EMBEDDING_MAX_RESPONSE_BYTES",
+    DEFAULT_CAMPUS_EMBEDDING_MAX_RESPONSE_BYTES,
+    MAX_CAMPUS_EMBEDDING_RESPONSE_BYTES,
+  );
+  const maxErrorResponseBytes = embeddingBodyLimitFromEnvironment(
+    env,
+    "PROMPTLAB_CAMPUS_EMBEDDING_MAX_ERROR_RESPONSE_BYTES",
+    Math.min(
+      DEFAULT_CAMPUS_EMBEDDING_MAX_ERROR_RESPONSE_BYTES,
+      maxResponseBytes,
+    ),
+    MAX_CAMPUS_EMBEDDING_ERROR_RESPONSE_BYTES,
+  );
+  if (maxErrorResponseBytes > maxResponseBytes) {
+    throw new Error("CAMPUS_EMBEDDING_RESPONSE_LIMIT_INVALID");
+  }
   return {
     apiKey,
     endpoint,
     requestedModel,
     timeoutMs: campusEmbeddingTimeoutMsFromEnvironment(env),
+    maxResponseBytes,
+    maxErrorResponseBytes,
   };
 }
 
@@ -94,6 +142,8 @@ export class CampusEmbeddingProvider {
   private readonly timeoutMs: number;
   private readonly dimensions: number;
   private readonly endpoint: string;
+  private readonly maxResponseBytes: number;
+  private readonly maxErrorResponseBytes: number;
 
   constructor(private readonly config: CampusEmbeddingProviderConfig) {
     if (!config.apiKey.trim()) {
@@ -111,8 +161,34 @@ export class CampusEmbeddingProvider {
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_CAMPUS_EMBEDDING_TIMEOUT_MS;
     this.dimensions = config.dimensions ?? CAMPUS_EMBEDDING_DIMENSIONS;
+    this.maxResponseBytes =
+      config.maxResponseBytes ?? DEFAULT_CAMPUS_EMBEDDING_MAX_RESPONSE_BYTES;
+    this.maxErrorResponseBytes =
+      config.maxErrorResponseBytes ??
+      Math.min(
+        DEFAULT_CAMPUS_EMBEDDING_MAX_ERROR_RESPONSE_BYTES,
+        this.maxResponseBytes,
+      );
+    if (
+      !Number.isSafeInteger(this.timeoutMs) ||
+      this.timeoutMs < 1 ||
+      this.timeoutMs > MAX_CAMPUS_EMBEDDING_TIMEOUT_MS
+    ) {
+      throw new Error("CAMPUS_EMBEDDING_TIMEOUT_INVALID");
+    }
     if (!Number.isSafeInteger(this.dimensions) || this.dimensions < 1) {
       throw new Error("CAMPUS_EMBEDDING_DIMENSIONS_INVALID");
+    }
+    if (
+      !Number.isSafeInteger(this.maxResponseBytes) ||
+      this.maxResponseBytes < 1 ||
+      this.maxResponseBytes > MAX_CAMPUS_EMBEDDING_RESPONSE_BYTES ||
+      !Number.isSafeInteger(this.maxErrorResponseBytes) ||
+      this.maxErrorResponseBytes < 1 ||
+      this.maxErrorResponseBytes > MAX_CAMPUS_EMBEDDING_ERROR_RESPONSE_BYTES ||
+      this.maxErrorResponseBytes > this.maxResponseBytes
+    ) {
+      throw new Error("CAMPUS_EMBEDDING_RESPONSE_LIMIT_INVALID");
     }
   }
 
@@ -168,6 +244,20 @@ export class CampusEmbeddingProvider {
       );
     }
     if (!response.ok) {
+      try {
+        await readBoundedResponseBody(
+          response,
+          this.maxErrorResponseBytes,
+          signal,
+        );
+      } catch (error) {
+        throw this.mapBodyReadFailure(
+          error,
+          options.signal,
+          signal,
+          this.maxErrorResponseBytes,
+        );
+      }
       const retryable =
         response.status === 408 ||
         response.status === 429 ||
@@ -181,9 +271,24 @@ export class CampusEmbeddingProvider {
       );
     }
 
+    let bytes: Uint8Array;
+    try {
+      bytes = await readBoundedResponseBody(
+        response,
+        this.maxResponseBytes,
+        signal,
+      );
+    } catch (error) {
+      throw this.mapBodyReadFailure(
+        error,
+        options.signal,
+        signal,
+        this.maxResponseBytes,
+      );
+    }
     let json: unknown;
     try {
-      json = await response.json();
+      json = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
     } catch {
       throw new ProviderRequestError(
         "PROVIDER_RESPONSE_INVALID",
@@ -217,6 +322,43 @@ export class CampusEmbeddingProvider {
       dimensions: this.dimensions,
       vector: item.embedding,
     };
+  }
+
+  private mapBodyReadFailure(
+    error: unknown,
+    callerSignal: AbortSignal | undefined,
+    signal: AbortSignal,
+    maxBytes: number,
+  ): ProviderRequestError {
+    if (
+      error instanceof BoundedResponseReadError &&
+      error.reason === "too_large"
+    ) {
+      return new ProviderRequestError(
+        "PROVIDER_RESPONSE_TOO_LARGE",
+        `Campus embedding response exceeded the configured ${maxBytes}-byte safety limit`,
+      );
+    }
+    if (callerSignal?.aborted) {
+      return new ProviderRequestError(
+        "PROVIDER_ABORTED",
+        "Embedding request was canceled",
+      );
+    }
+    if (
+      signal.aborted ||
+      (error instanceof BoundedResponseReadError && error.reason === "aborted")
+    ) {
+      return new ProviderRequestError(
+        "PROVIDER_TIMEOUT",
+        "Embedding request timed out",
+        true,
+      );
+    }
+    return new ProviderRequestError(
+      "PROVIDER_RESPONSE_INVALID",
+      "Campus embedding endpoint returned invalid JSON",
+    );
   }
 }
 

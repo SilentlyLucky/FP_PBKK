@@ -1,5 +1,14 @@
 import type { ProviderId, RunPurpose } from "@promptlab/contracts";
 
+/** Optimizer-only providers bound to a server credential fingerprint. */
+const apiModelOptimizerProviders = new Set<ProviderId>([
+  "openai_api",
+  "anthropic_api",
+  "gemini_api",
+  "deepseek_api",
+  "claude_cli",
+]);
+
 export type ProviderRole = "optimizer" | "target" | "evaluator" | "auxiliary";
 
 export interface ProviderPurposePolicy {
@@ -53,7 +62,19 @@ export function providerPurposePolicy(
     return denied(null);
   }
 
-  if (provider === "codex_app_server" && purpose === "target") {
+  if (apiModelOptimizerProviders.has(provider) && purpose === "optimizer") {
+    return {
+      supported: true,
+      role: "optimizer",
+      executable: true,
+      reason: null,
+    };
+  }
+
+  if (
+    (provider === "codex_app_server" || provider === "claude_cli") &&
+    purpose === "target"
+  ) {
     return {
       supported: true,
       role: "target",
@@ -82,7 +103,8 @@ export function providerConnectionMatchesPolicy(
     connection.role === policy.role &&
     connection.connectionStatus === "verified" &&
     connection.requestedModel === requestedModel &&
-    (provider !== "campus_gateway" ||
+    (!(provider === "campus_gateway" ||
+      apiModelOptimizerProviders.has(provider)) ||
       expectedCredentialFingerprint === undefined ||
       (expectedCredentialFingerprint !== null &&
         connection.credentialFingerprint === expectedCredentialFingerprint)),

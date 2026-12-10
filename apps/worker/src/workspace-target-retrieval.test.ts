@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getKnowledgeEmbeddingReadiness,
   isWorkspaceSourceManifestCurrent,
+  listKnowledgeSourceChunkingVersions,
   retrieveKnowledgeContext,
   type Database,
   type RetrievalResult,
@@ -23,6 +24,7 @@ vi.mock("@promptlab/db", async (importOriginal) => {
     ...original,
     getKnowledgeEmbeddingReadiness: vi.fn(),
     isWorkspaceSourceManifestCurrent: vi.fn(),
+    listKnowledgeSourceChunkingVersions: vi.fn(),
     retrieveKnowledgeContext: vi.fn(),
   };
 });
@@ -81,6 +83,13 @@ describe("retrieveWorkspaceTargetSourceContext", () => {
   beforeEach(() => {
     vi.mocked(isWorkspaceSourceManifestCurrent).mockResolvedValue(true);
     vi.mocked(getKnowledgeEmbeddingReadiness).mockReset();
+    vi.mocked(listKnowledgeSourceChunkingVersions).mockResolvedValue([
+      {
+        sourceId,
+        documentVersionId: versionId,
+        chunkingVersion: "knowledge-chunks-v1",
+      },
+    ]);
     vi.mocked(retrieveKnowledgeContext).mockReset();
   });
 
@@ -98,6 +107,7 @@ describe("retrieveWorkspaceTargetSourceContext", () => {
       sourceManifest: manifest,
       requestedStrategy: "lexical",
       originalTask,
+      limit: 2,
       maxEstimatedContextTokens: 3_000,
     });
 
@@ -117,6 +127,9 @@ describe("retrieveWorkspaceTargetSourceContext", () => {
     expect(
       requests.every((request) => request.sourceIds?.join() === sourceId),
     ).toBe(true);
+    expect(requests.every((request) => request.maxEvidenceItems === 2)).toBe(
+      true,
+    );
     expect(requests[0]?.lexicalQueryMode).toBeUndefined();
     expect(requests[1]?.lexicalQueryMode).toBe("task_terms");
     expect(attempts[1]?.fallbackReason).toBe(
@@ -275,6 +288,96 @@ describe("retrieveWorkspaceTargetSourceContext", () => {
           observedModel: "embeddinggemma:stable",
           dimensions: 768,
         },
+      },
+    });
+    expect(attempts[0]?.retrieval.strategyUsed).toBe("hybrid");
+  });
+
+  it("passes one vector with both compatible chunker profiles and keeps retrieval bounds", async () => {
+    const secondSourceId = "3ab1d010-a1bb-4dc8-a520-12b6270fb8b3";
+    const secondVersionId = "4ab1d010-a1bb-4dc8-a520-12b6270fb8b3";
+    const queryVector = Array.from({ length: 768 }, (_, index) =>
+      index === 0 ? 1 : 0,
+    );
+    const adapter: KnowledgeEmbeddingAdapter = {
+      embed: vi.fn(async () => ({
+        requestedModel: "embeddinggemma:latest",
+        responseModel: "embeddinggemma:stable",
+        dimensions: 768,
+        vector: queryVector,
+      })),
+    };
+    vi.mocked(listKnowledgeSourceChunkingVersions).mockResolvedValue([
+      {
+        sourceId,
+        documentVersionId: versionId,
+        chunkingVersion: "knowledge-chunks-v1",
+      },
+      {
+        sourceId: secondSourceId,
+        documentVersionId: secondVersionId,
+        chunkingVersion: "structure-aware-utf8-v2",
+      },
+    ]);
+    vi.mocked(getKnowledgeEmbeddingReadiness).mockImplementation(
+      async (_db, input) => [
+        {
+          sourceId:
+            input.profile.chunkingVersion === "knowledge-chunks-v1"
+              ? sourceId
+              : secondSourceId,
+          documentVersionId:
+            input.profile.chunkingVersion === "knowledge-chunks-v1"
+              ? versionId
+              : secondVersionId,
+          chunkCount: 1,
+          embeddedChunkCount: 1,
+          status: "ready",
+        },
+      ],
+    );
+    vi.mocked(retrieveKnowledgeContext).mockResolvedValue({
+      ...retrieval(1),
+      requestedStrategy: "hybrid",
+      strategyUsed: "hybrid",
+    });
+    const selectedManifest = {
+      ...manifest,
+      sources: [
+        ...manifest.sources,
+        {
+          documentId: secondSourceId,
+          documentVersionId: secondVersionId,
+          documentVersion: 1,
+          checksum: "e".repeat(64),
+          sourcePermission: "campus_indexer_allowed" as const,
+        },
+      ],
+    };
+
+    const attempts = await retrieveWorkspaceTargetSourceContext({
+      db: {} as Database,
+      projectId,
+      sourceIds: [sourceId, secondSourceId],
+      sourceManifest: selectedManifest,
+      requestedStrategy: "hybrid",
+      originalTask: "Find the selected source evidence.",
+      limit: 3,
+      maxEstimatedContextTokens: 3_000,
+      embeddingAdapter: adapter,
+      embeddingRequestedModel: "embeddinggemma:latest",
+    });
+
+    const request = vi.mocked(retrieveKnowledgeContext).mock.calls[0]?.[1];
+    expect(adapter.embed).toHaveBeenCalledOnce();
+    expect(request).toMatchObject({
+      strategy: "hybrid",
+      sourceIds: [sourceId, secondSourceId],
+      maxEvidenceItems: 3,
+      embedding: {
+        queryVector,
+        profile: { chunkingVersion: "knowledge-chunks-v1" },
+        compatibleProfiles: [{ chunkingVersion: "structure-aware-utf8-v2" }],
       },
     });
     expect(attempts[0]?.retrieval.strategyUsed).toBe("hybrid");

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { link, mkdir, open, readFile, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { IdSchema } from "@promptlab/contracts";
@@ -80,6 +80,10 @@ export class KnowledgeSnapshotStore {
     const temporary = join(directory, `.${digest}.${randomUUID()}.tmp`);
     await mkdir(directory, { recursive: true, mode: 0o700 });
 
+    if (await this.verifyFile(destination, digest, bytes.byteLength, true)) {
+      return { sha256: digest, size: bytes.byteLength };
+    }
+
     let createdTemporary = false;
     try {
       const handle = await open(
@@ -107,10 +111,7 @@ export class KnowledgeSnapshotStore {
     }
   }
 
-  async read(
-    projectId: string,
-    digest: string,
-  ): Promise<Uint8Array> {
+  async read(projectId: string, digest: string): Promise<Uint8Array> {
     const project = checkedProjectId(projectId);
     if (!/^[a-f0-9]{64}$/u.test(digest)) {
       throw new KnowledgeSnapshotStoreError(
@@ -140,13 +141,89 @@ export class KnowledgeSnapshotStore {
     path: string,
     digest: string,
     expectedSize: number,
-  ): Promise<void> {
-    const bytes = await readFile(path).catch(() => null);
-    if (!bytes || bytes.byteLength !== expectedSize || sha256(bytes) !== digest) {
+    missingIsOk = false,
+  ): Promise<boolean> {
+    let handle: Awaited<ReturnType<typeof open>> | null = null;
+    try {
+      handle = await open(
+        path,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+      );
+      const stats = await handle.stat();
+      if (!stats.isFile() || stats.size !== expectedSize) {
+        throw new KnowledgeSnapshotStoreError(
+          "SNAPSHOT_BLOB_INTEGRITY_ERROR",
+          "Existing content-addressed blob failed verification",
+        );
+      }
+      const hash = createHash("sha256");
+      const buffer = Buffer.allocUnsafe(Math.min(expectedSize, 64 * 1024));
+      let bytesReadTotal = 0;
+      while (bytesReadTotal < expectedSize) {
+        const bytesToRead = Math.min(
+          buffer.byteLength,
+          expectedSize - bytesReadTotal,
+        );
+        const { bytesRead } = await handle.read(
+          buffer,
+          0,
+          bytesToRead,
+          bytesReadTotal,
+        );
+        if (bytesRead === 0) {
+          throw new KnowledgeSnapshotStoreError(
+            "SNAPSHOT_BLOB_INTEGRITY_ERROR",
+            "Existing content-addressed blob failed verification",
+          );
+        }
+        hash.update(buffer.subarray(0, bytesRead));
+        bytesReadTotal += bytesRead;
+      }
+
+      const growthProbe = Buffer.allocUnsafe(1);
+      const { bytesRead: extraBytesRead } = await handle.read(
+        growthProbe,
+        0,
+        growthProbe.byteLength,
+        expectedSize,
+      );
+      const finalStats = await handle.stat();
+      if (
+        bytesReadTotal !== expectedSize ||
+        extraBytesRead !== 0 ||
+        hash.digest("hex") !== digest ||
+        !finalStats.isFile() ||
+        finalStats.size !== expectedSize ||
+        finalStats.dev !== stats.dev ||
+        finalStats.ino !== stats.ino
+      ) {
+        throw new KnowledgeSnapshotStoreError(
+          "SNAPSHOT_BLOB_INTEGRITY_ERROR",
+          "Existing content-addressed blob failed verification",
+        );
+      }
+      const pathStats = await lstat(path);
+      if (
+        !pathStats.isFile() ||
+        pathStats.size !== expectedSize ||
+        pathStats.dev !== stats.dev ||
+        pathStats.ino !== stats.ino
+      ) {
+        throw new KnowledgeSnapshotStoreError(
+          "SNAPSHOT_BLOB_INTEGRITY_ERROR",
+          "Existing content-addressed blob failed verification",
+        );
+      }
+      return true;
+    } catch (error) {
+      if (missingIsOk && isNotFoundError(error)) return false;
+      if (error instanceof KnowledgeSnapshotStoreError) throw error;
       throw new KnowledgeSnapshotStoreError(
         "SNAPSHOT_BLOB_INTEGRITY_ERROR",
         "Existing content-addressed blob failed verification",
       );
+    } finally {
+      await handle?.close().catch(() => undefined);
     }
   }
 }
@@ -160,10 +237,20 @@ function isAlreadyExistsError(error: unknown): boolean {
   );
 }
 
+function isNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "ENOENT"
+  );
+}
+
 export function knowledgeSnapshotStoreFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): KnowledgeSnapshotStore {
   const configuredRoot = env.PROMPTLAB_DATA_DIR?.trim();
-  const root = configuredRoot || join(process.cwd(), ".local", "promptlab-data");
+  const root =
+    configuredRoot || join(process.cwd(), ".local", "promptlab-data");
   return new KnowledgeSnapshotStore(root);
 }

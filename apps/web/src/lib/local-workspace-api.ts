@@ -1,8 +1,8 @@
 import {
   checksumText,
   createKnowledgeSource,
+  findLocalWorkspaceKnowledgeSource,
   KnowledgeOperationError,
-  listKnowledgeSources,
   replaceKnowledgeSource,
   validateKnowledgeText,
   type KnowledgeSourceInput,
@@ -159,21 +159,17 @@ async function persistLocalWorkspaceSource(
     projectId,
     file.rawBytes,
   );
-  const existingSources = await listKnowledgeSources(database.db, projectId);
-  const existing = existingSources.find((source) => {
-    const metadata = source.sourceMetadata as Record<string, unknown>;
-    return (
-      !source.deleted &&
-      metadata.origin === "local_workspace" &&
-      metadata.relativePath === file.path
-    );
-  });
-  const source = existing
+  const existingSourceId = await findLocalWorkspaceKnowledgeSource(
+    database.db,
+    projectId,
+    file.path,
+  );
+  const source = existingSourceId
     ? await replaceKnowledgeSource(database.db, {
         ...input,
         rawByteSha256: snapshot.sha256,
         rawByteSize: snapshot.size,
-        sourceId: existing.id,
+        sourceId: existingSourceId,
       })
     : await createKnowledgeSource(database.db, {
         ...input,
@@ -185,7 +181,7 @@ async function persistLocalWorkspaceSource(
     version: source.version,
     checksum: source.checksum,
     chunkCount: source.chunkCount,
-    updated: Boolean(existing),
+    updated: Boolean(existingSourceId),
     permission: "campus_indexer_allowed",
   };
 }

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import * as schema from "./schema.ts";
+import { KNOWLEDGE_CHUNKING_POLICY } from "./knowledge-chunking.ts";
 import type { Database } from "./index.ts";
 
 type QueryDatabase = Pick<Database, "select" | "insert">;
@@ -10,6 +11,66 @@ export type KnowledgeEmbeddingReadDatabase = Pick<Database, "select">;
 
 export const KNOWLEDGE_EMBEDDING_DIMENSIONS = 768;
 export const MAX_KNOWLEDGE_EMBEDDING_SEARCH_RESULTS = 100;
+export const LEGACY_KNOWLEDGE_CHUNKING_VERSION = "knowledge-chunks-v1";
+export const SUPPORTED_KNOWLEDGE_EMBEDDING_CHUNKING_VERSIONS = [
+  LEGACY_KNOWLEDGE_CHUNKING_VERSION,
+  KNOWLEDGE_CHUNKING_POLICY.version,
+] as const;
+export const MAX_KNOWLEDGE_EMBEDDING_SEARCH_PROFILES =
+  SUPPORTED_KNOWLEDGE_EMBEDDING_CHUNKING_VERSIONS.length;
+const SUPPORTED_KNOWLEDGE_CHUNKING_VERSIONS = new Set([
+  ...SUPPORTED_KNOWLEDGE_EMBEDDING_CHUNKING_VERSIONS,
+  "caller-supplied-v1",
+]);
+const SEMANTIC_KNOWLEDGE_CHUNKING_VERSIONS = new Set<string>(
+  SUPPORTED_KNOWLEDGE_EMBEDDING_CHUNKING_VERSIONS,
+);
+
+/** Missing metadata identifies source versions created before chunker tracking. */
+export function knowledgeChunkingVersionFromSourceMetadata(
+  sourceMetadata: unknown,
+): string | null {
+  if (
+    sourceMetadata === null ||
+    typeof sourceMetadata !== "object" ||
+    Array.isArray(sourceMetadata) ||
+    !("promptlabChunking" in sourceMetadata)
+  ) {
+    return LEGACY_KNOWLEDGE_CHUNKING_VERSION;
+  }
+  const chunking = (sourceMetadata as Record<string, unknown>)
+    .promptlabChunking;
+  if (
+    chunking === null ||
+    typeof chunking !== "object" ||
+    Array.isArray(chunking)
+  ) {
+    return null;
+  }
+  const version = (chunking as Record<string, unknown>).version;
+  return typeof version === "string" &&
+    SUPPORTED_KNOWLEDGE_CHUNKING_VERSIONS.has(version)
+    ? version
+    : null;
+}
+
+export function isSupportedKnowledgeEmbeddingChunkingVersion(
+  version: unknown,
+): version is (typeof SUPPORTED_KNOWLEDGE_EMBEDDING_CHUNKING_VERSIONS)[number] {
+  return (
+    typeof version === "string" &&
+    SEMANTIC_KNOWLEDGE_CHUNKING_VERSIONS.has(version)
+  );
+}
+
+function knowledgeChunkingVersionSql() {
+  return sql<string | null>`case
+    when jsonb_typeof(${schema.documentVersions.sourceMetadata}) = 'object'
+      and ${schema.documentVersions.sourceMetadata} ? 'promptlabChunking'
+    then ${schema.documentVersions.sourceMetadata} #>> '{promptlabChunking,version}'
+    else ${LEGACY_KNOWLEDGE_CHUNKING_VERSION}
+  end`;
+}
 
 export interface KnowledgeEmbeddingProfileInput {
   provider: string;
@@ -47,6 +108,7 @@ export interface SearchKnowledgeEmbeddingsInput {
   projectId: string;
   selectedSourceIds: string[];
   profile: KnowledgeEmbeddingProfileInput;
+  compatibleProfiles?: readonly KnowledgeEmbeddingProfileInput[];
   queryVector: number[];
   limit?: number;
 }
@@ -62,6 +124,7 @@ export interface KnowledgeEmbeddingSearchResult {
   chunkId: string;
   chunkChecksum: string;
   pageNumber: number | null;
+  heading: string | null;
   content: string;
   sourceChecksum: string;
   distance: number;
@@ -111,7 +174,7 @@ export interface KnowledgeEmbeddingIndexSourceReadiness {
   chunkCount: number;
   staleEmbeddingCount: number;
   status: KnowledgeEmbeddingIndexReadinessStatus;
-  reason: "source_version_unavailable" | null;
+  reason: "source_version_unavailable" | "source_permission_not_granted" | null;
   retrievalProfileCompatibility: "not_verified";
   profiles: KnowledgeEmbeddingIndexProfileReadiness[];
 }
@@ -124,6 +187,8 @@ export type KnowledgeEmbeddingErrorCode =
   | "SOURCE_NOT_FOUND"
   | "SOURCE_NOT_ELIGIBLE"
   | "SEARCH_LIMIT_INVALID"
+  | "SEARCH_PROFILE_LIMIT_INVALID"
+  | "SEARCH_PROFILE_INCOMPATIBLE"
   | "EMBEDDING_IDEMPOTENCY_CONFLICT";
 
 export class KnowledgeEmbeddingError extends Error {
@@ -202,6 +267,55 @@ function normalizeProfile(
       120,
     ),
   };
+}
+
+/**
+ * A single query vector can search chunking variants only when every other
+ * profile identity field agrees. This profile schema has no separate vector
+ * normalization setting; query vectors are validated independently below.
+ */
+export function areKnowledgeEmbeddingProfilesCompatible(
+  profiles: readonly KnowledgeEmbeddingProfileInput[],
+): boolean {
+  if (
+    profiles.length < 1 ||
+    profiles.length > MAX_KNOWLEDGE_EMBEDDING_SEARCH_PROFILES
+  ) {
+    return false;
+  }
+
+  try {
+    let identity: string | null = null;
+    const chunkingVersions = new Set<string>();
+    for (const profile of profiles) {
+      const normalized = normalizeProfile(profile);
+      if (
+        !isSupportedKnowledgeEmbeddingChunkingVersion(
+          normalized.chunkingVersion,
+        ) ||
+        chunkingVersions.has(normalized.chunkingVersion)
+      ) {
+        return false;
+      }
+      chunkingVersions.add(normalized.chunkingVersion);
+
+      const serializedIdentity = JSON.stringify({
+        provider: normalized.provider,
+        requestedModel: normalized.requestedModel,
+        observedModel: normalized.observedModel,
+        modelDigest: normalized.modelDigest,
+        dimensions: normalized.dimensions,
+        preprocessingVersion: normalized.preprocessingVersion,
+        queryTemplateVersion: normalized.queryTemplateVersion,
+        documentTemplateVersion: normalized.documentTemplateVersion,
+      });
+      if (identity !== null && identity !== serializedIdentity) return false;
+      identity = serializedIdentity;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function knowledgeEmbeddingProfileChecksum(
@@ -296,6 +410,7 @@ async function upsertKnowledgeChunkEmbeddingInTransaction(
     .select({
       chunkChecksum: schema.chunks.contentHash,
       sourceActiveVersionId: schema.documents.activeVersionId,
+      sourcePermission: schema.documents.trust,
       sourceDeletedAt: schema.documents.deletedAt,
       versionEligible: schema.documentVersions.eligible,
       versionRetiredAt: schema.documentVersions.retiredAt,
@@ -339,6 +454,7 @@ async function upsertKnowledgeChunkEmbeddingInTransaction(
   }
   if (
     source.sourceDeletedAt ||
+    source.sourcePermission !== "campus_indexer_allowed" ||
     source.sourceActiveVersionId !== input.documentVersionId ||
     !source.versionEligible ||
     source.versionRetiredAt
@@ -456,7 +572,25 @@ export async function searchKnowledgeEmbeddings(
   input: SearchKnowledgeEmbeddingsInput,
 ): Promise<KnowledgeEmbeddingSearchResult[]> {
   const queryVector = validateKnowledgeEmbeddingVector(input.queryVector);
-  const profileChecksum = knowledgeEmbeddingProfileChecksum(input.profile);
+  const profiles = [input.profile, ...(input.compatibleProfiles ?? [])];
+  if (profiles.length > MAX_KNOWLEDGE_EMBEDDING_SEARCH_PROFILES) {
+    throw new KnowledgeEmbeddingError(
+      "SEARCH_PROFILE_LIMIT_INVALID",
+      "Searches exceed the compatible profile limit.",
+      { profileCount: profiles.length },
+    );
+  }
+  profiles.forEach((profile) => normalizeProfile(profile));
+  if (!areKnowledgeEmbeddingProfilesCompatible(profiles)) {
+    throw new KnowledgeEmbeddingError(
+      "SEARCH_PROFILE_INCOMPATIBLE",
+      "Embedding profile variants must differ only by one of the supported chunking versions.",
+      { profileCount: profiles.length },
+    );
+  }
+  const profileChecksums = [
+    ...new Set(profiles.map(knowledgeEmbeddingProfileChecksum)),
+  ];
   const limit = input.limit ?? 10;
   if (
     !Number.isInteger(limit) ||
@@ -472,6 +606,7 @@ export async function searchKnowledgeEmbeddings(
   if (input.selectedSourceIds.length === 0) return [];
 
   const distance = sql<number>`(${schema.knowledgeChunkEmbeddings.embedding} <=> ${serializeVector(queryVector)}::vector)::double precision`;
+  const sourceChunkingVersion = knowledgeChunkingVersionSql();
   const rows = await db
     .select({
       sourceId: schema.documents.id,
@@ -484,6 +619,7 @@ export async function searchKnowledgeEmbeddings(
       chunkId: schema.knowledgeChunkEmbeddings.chunkId,
       chunkChecksum: schema.knowledgeChunkEmbeddings.chunkChecksum,
       pageNumber: schema.chunks.pageNumber,
+      heading: schema.chunks.heading,
       content: schema.chunks.content,
       sourceChecksum: schema.documentVersions.checksum,
       distance,
@@ -545,18 +681,33 @@ export async function searchKnowledgeEmbeddings(
     .where(
       and(
         eq(schema.knowledgeChunkEmbeddings.projectId, input.projectId),
-        eq(schema.knowledgeChunkEmbeddings.profileChecksum, profileChecksum),
+        inArray(
+          schema.knowledgeChunkEmbeddings.profileChecksum,
+          profileChecksums,
+        ),
+        eq(
+          schema.knowledgeEmbeddingProfiles.chunkingVersion,
+          sourceChunkingVersion,
+        ),
         inArray(schema.documents.id, input.selectedSourceIds),
         eq(
           schema.documents.activeVersionId,
           schema.knowledgeChunkEmbeddings.documentVersionId,
         ),
+        eq(schema.documents.trust, "campus_indexer_allowed"),
         isNull(schema.documents.deletedAt),
         eq(schema.documentVersions.eligible, true),
         isNull(schema.documentVersions.retiredAt),
       ),
     )
-    .orderBy(asc(distance), asc(schema.chunks.ordinal), asc(schema.chunks.id))
+    .orderBy(
+      asc(distance),
+      asc(schema.documents.id),
+      asc(schema.documentVersions.id),
+      asc(schema.chunks.ordinal),
+      asc(schema.chunks.id),
+      asc(schema.knowledgeChunkEmbeddings.profileChecksum),
+    )
     .limit(limit);
 
   return rows.map((row) => ({
@@ -597,6 +748,7 @@ export async function listKnowledgeChunksForEmbedding(
         eq(schema.chunks.projectId, input.projectId),
         eq(schema.documents.id, input.sourceId),
         eq(schema.documentVersions.id, input.documentVersionId),
+        eq(schema.documents.trust, "campus_indexer_allowed"),
         isNull(schema.documents.deletedAt),
         eq(schema.documentVersions.eligible, true),
         isNull(schema.documentVersions.retiredAt),
@@ -604,6 +756,213 @@ export async function listKnowledgeChunksForEmbedding(
     )
     .orderBy(asc(schema.chunks.ordinal));
   return rows;
+}
+
+export async function listKnowledgeChunkDescriptorsForEmbedding(
+  db: KnowledgeEmbeddingReadDatabase,
+  input: { projectId: string; sourceId: string; documentVersionId: string },
+): Promise<
+  Array<{
+    chunkId: string;
+    chunkChecksum: string;
+    chunkingVersion: string | null;
+  }>
+> {
+  const rows = await db
+    .select({
+      chunkId: schema.chunks.id,
+      chunkChecksum: schema.chunks.contentHash,
+      sourceMetadata: schema.documentVersions.sourceMetadata,
+    })
+    .from(schema.chunks)
+    .innerJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.chunks.projectId),
+        eq(schema.documentVersions.id, schema.chunks.documentVersionId),
+      ),
+    )
+    .innerJoin(
+      schema.documents,
+      and(
+        eq(schema.documents.projectId, schema.documentVersions.projectId),
+        eq(schema.documents.id, schema.documentVersions.documentId),
+        eq(schema.documents.activeVersionId, schema.documentVersions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.chunks.projectId, input.projectId),
+        eq(schema.documents.id, input.sourceId),
+        eq(schema.documentVersions.id, input.documentVersionId),
+        eq(schema.documents.trust, "campus_indexer_allowed"),
+        isNull(schema.documents.deletedAt),
+        eq(schema.documentVersions.eligible, true),
+        isNull(schema.documentVersions.retiredAt),
+      ),
+    )
+    .orderBy(asc(schema.chunks.ordinal));
+  return rows.map(({ sourceMetadata, ...row }) => ({
+    ...row,
+    chunkingVersion: knowledgeChunkingVersionFromSourceMetadata(sourceMetadata),
+  }));
+}
+
+export async function listKnowledgeSourceChunkingVersions(
+  db: KnowledgeEmbeddingReadDatabase,
+  input: { projectId: string; sourceIds: readonly string[] },
+): Promise<
+  Array<{
+    sourceId: string;
+    documentVersionId: string;
+    chunkingVersion: string | null;
+  }>
+> {
+  if (input.sourceIds.length === 0) return [];
+  const rows = await db
+    .select({
+      sourceId: schema.documents.id,
+      documentVersionId: schema.documentVersions.id,
+      sourceMetadata: schema.documentVersions.sourceMetadata,
+    })
+    .from(schema.documentVersions)
+    .innerJoin(
+      schema.documents,
+      and(
+        eq(schema.documents.projectId, schema.documentVersions.projectId),
+        eq(schema.documents.id, schema.documentVersions.documentId),
+        eq(schema.documents.activeVersionId, schema.documentVersions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.documentVersions.projectId, input.projectId),
+        inArray(schema.documents.id, [...new Set(input.sourceIds)]),
+        eq(schema.documents.trust, "campus_indexer_allowed"),
+        isNull(schema.documents.deletedAt),
+        eq(schema.documentVersions.eligible, true),
+        isNull(schema.documentVersions.retiredAt),
+      ),
+    );
+  return rows.map(({ sourceMetadata, ...row }) => ({
+    ...row,
+    chunkingVersion: knowledgeChunkingVersionFromSourceMetadata(sourceMetadata),
+  }));
+}
+
+export async function getCurrentKnowledgeChunkForEmbedding(
+  db: KnowledgeEmbeddingReadDatabase,
+  input: {
+    projectId: string;
+    sourceId: string;
+    documentVersionId: string;
+    chunkId: string;
+    chunkChecksum: string;
+  },
+): Promise<{ chunkId: string; chunkChecksum: string; content: string } | null> {
+  const [row] = await db
+    .select({
+      chunkId: schema.chunks.id,
+      chunkChecksum: schema.chunks.contentHash,
+      content: schema.chunks.content,
+    })
+    .from(schema.chunks)
+    .innerJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.chunks.projectId),
+        eq(schema.documentVersions.id, schema.chunks.documentVersionId),
+      ),
+    )
+    .innerJoin(
+      schema.documents,
+      and(
+        eq(schema.documents.projectId, schema.documentVersions.projectId),
+        eq(schema.documents.id, schema.documentVersions.documentId),
+        eq(schema.documents.activeVersionId, schema.documentVersions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.chunks.projectId, input.projectId),
+        eq(schema.documents.id, input.sourceId),
+        eq(schema.documentVersions.id, input.documentVersionId),
+        eq(schema.chunks.id, input.chunkId),
+        eq(schema.chunks.contentHash, input.chunkChecksum),
+        eq(schema.documents.trust, "campus_indexer_allowed"),
+        isNull(schema.documents.deletedAt),
+        eq(schema.documentVersions.eligible, true),
+        isNull(schema.documentVersions.retiredAt),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+export async function hasKnowledgeChunkEmbedding(
+  db: KnowledgeEmbeddingReadDatabase,
+  input: {
+    projectId: string;
+    sourceId: string;
+    documentVersionId: string;
+    chunkId: string;
+    chunkChecksum: string;
+    profile: KnowledgeEmbeddingProfileInput;
+  },
+): Promise<boolean> {
+  const profileChecksum = knowledgeEmbeddingProfileChecksum(input.profile);
+  const [row] = await db
+    .select({ id: schema.knowledgeChunkEmbeddings.id })
+    .from(schema.knowledgeChunkEmbeddings)
+    .innerJoin(
+      schema.chunks,
+      and(
+        eq(schema.chunks.projectId, schema.knowledgeChunkEmbeddings.projectId),
+        eq(
+          schema.chunks.documentVersionId,
+          schema.knowledgeChunkEmbeddings.documentVersionId,
+        ),
+        eq(schema.chunks.id, schema.knowledgeChunkEmbeddings.chunkId),
+        eq(
+          schema.chunks.contentHash,
+          schema.knowledgeChunkEmbeddings.chunkChecksum,
+        ),
+      ),
+    )
+    .innerJoin(
+      schema.documentVersions,
+      and(
+        eq(schema.documentVersions.projectId, schema.chunks.projectId),
+        eq(schema.documentVersions.id, schema.chunks.documentVersionId),
+      ),
+    )
+    .innerJoin(
+      schema.documents,
+      and(
+        eq(schema.documents.projectId, schema.documentVersions.projectId),
+        eq(schema.documents.id, schema.documentVersions.documentId),
+        eq(schema.documents.activeVersionId, schema.documentVersions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.knowledgeChunkEmbeddings.projectId, input.projectId),
+        eq(
+          schema.knowledgeChunkEmbeddings.documentVersionId,
+          input.documentVersionId,
+        ),
+        eq(schema.knowledgeChunkEmbeddings.chunkId, input.chunkId),
+        eq(schema.knowledgeChunkEmbeddings.profileChecksum, profileChecksum),
+        eq(schema.knowledgeChunkEmbeddings.chunkChecksum, input.chunkChecksum),
+        eq(schema.documents.id, input.sourceId),
+        eq(schema.documents.trust, "campus_indexer_allowed"),
+        isNull(schema.documents.deletedAt),
+        eq(schema.documentVersions.eligible, true),
+        isNull(schema.documentVersions.retiredAt),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
 }
 
 export async function getKnowledgeEmbeddingIndexReadiness(
@@ -617,6 +976,7 @@ export async function getKnowledgeEmbeddingIndexReadiness(
     .select({
       sourceId: schema.documents.id,
       activeVersionId: schema.documents.activeVersionId,
+      permission: schema.documents.trust,
       deletedAt: schema.documents.deletedAt,
       documentVersionId: schema.documentVersions.id,
       eligible: schema.documentVersions.eligible,
@@ -670,6 +1030,7 @@ export async function getKnowledgeEmbeddingIndexReadiness(
         isNull(schema.documents.deletedAt),
         eq(schema.documentVersions.eligible, true),
         isNull(schema.documentVersions.retiredAt),
+        eq(schema.documents.trust, "campus_indexer_allowed"),
       ),
     )
     .leftJoin(
@@ -812,9 +1173,13 @@ export async function getKnowledgeEmbeddingIndexReadiness(
     const source = rows[0];
     const chunkCount =
       chunkCountBySource.get(sourceId) ?? Number(source?.chunkCount ?? 0);
-    const staleEmbeddingCount = staleCountBySource.get(sourceId) ?? 0;
+    const staleEmbeddingCount =
+      source?.permission === "local_only"
+        ? 0
+        : (staleCountBySource.get(sourceId) ?? 0);
     const current = Boolean(
       source &&
+      source.permission === "campus_indexer_allowed" &&
       !source.deletedAt &&
       source.documentVersionId &&
       source.activeVersionId === source.documentVersionId &&
@@ -863,7 +1228,11 @@ export async function getKnowledgeEmbeddingIndexReadiness(
       chunkCount: current ? chunkCount : 0,
       staleEmbeddingCount,
       status,
-      reason: current ? null : "source_version_unavailable",
+      reason: current
+        ? null
+        : source?.permission === "local_only"
+          ? "source_permission_not_granted"
+          : "source_version_unavailable",
       retrievalProfileCompatibility: "not_verified" as const,
       profiles,
     };
@@ -881,6 +1250,7 @@ export async function getKnowledgeEmbeddingReadiness(
     .select({
       sourceId: schema.documents.id,
       activeVersionId: schema.documents.activeVersionId,
+      permission: schema.documents.trust,
       deletedAt: schema.documents.deletedAt,
       documentVersionId: schema.documentVersions.id,
       eligible: schema.documentVersions.eligible,
@@ -909,6 +1279,7 @@ export async function getKnowledgeEmbeddingReadiness(
     .filter(
       (source) =>
         !source.deletedAt &&
+        source.permission === "campus_indexer_allowed" &&
         source.documentVersionId &&
         source.activeVersionId === source.documentVersionId &&
         source.eligible &&
@@ -923,6 +1294,13 @@ export async function getKnowledgeEmbeddingReadiness(
           embeddedChunkCount: sql<number>`count(distinct ${schema.knowledgeChunkEmbeddings.chunkId})::int`,
         })
         .from(schema.chunks)
+        .innerJoin(
+          schema.documentVersions,
+          and(
+            eq(schema.documentVersions.projectId, schema.chunks.projectId),
+            eq(schema.documentVersions.id, schema.chunks.documentVersionId),
+          ),
+        )
         .leftJoin(
           schema.knowledgeChunkEmbeddings,
           and(
@@ -949,6 +1327,7 @@ export async function getKnowledgeEmbeddingReadiness(
           and(
             eq(schema.chunks.projectId, input.projectId),
             inArray(schema.chunks.documentVersionId, indexableVersionIds),
+            eq(knowledgeChunkingVersionSql(), input.profile.chunkingVersion),
           ),
         )
         .groupBy(schema.chunks.documentVersionId)
@@ -966,6 +1345,7 @@ export async function getKnowledgeEmbeddingReadiness(
     const source = sourceById.get(sourceId);
     const current = Boolean(
       source &&
+      source.permission === "campus_indexer_allowed" &&
       !source.deletedAt &&
       source.documentVersionId &&
       source.activeVersionId === source.documentVersionId &&

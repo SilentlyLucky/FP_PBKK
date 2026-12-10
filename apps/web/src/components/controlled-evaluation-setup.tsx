@@ -1,11 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { Lock } from "lucide-react";
 import Link from "next/link";
+import {
+  fetchKnowledgeSourceSummariesByIds,
+  KnowledgeSourcePageControls,
+  type KnowledgeSourcePageState,
+} from "@/components/knowledge-source-page";
 import type {
   ControlledArm,
   ControlledArmId,
   ControlledEvaluationDraft,
+  ControlledGraphSourceVersion,
   ControlledModelOption,
   ControlledPromptOption,
   ControlledPromptVersionOption,
@@ -33,8 +40,26 @@ const requiredArms: readonly {
   },
 ];
 
+function sourceMatchesGraphSnapshot(
+  source: ControlledSourceOption,
+  graphSourcesById: ReadonlyMap<string, ControlledGraphSourceVersion>,
+) {
+  const graphSource = graphSourcesById.get(source.id);
+  return (
+    source.eligible &&
+    !source.deleted &&
+    source.permission === "campus_indexer_allowed" &&
+    source.version !== null &&
+    source.versionId !== null &&
+    source.checksum !== null &&
+    graphSource?.documentVersionId === source.versionId &&
+    graphSource.checksum === source.checksum
+  );
+}
+
 export function ControlledEvaluationSetup({
   projectId,
+  targetProvider = "codex_app_server",
   prompts,
   models,
   selectedModelId,
@@ -44,6 +69,7 @@ export function ControlledEvaluationSetup({
   modelVerified,
   sources,
   graphSources,
+  sourcePage,
   graphSnapshotId,
   sourceLoadError,
   starting,
@@ -52,6 +78,7 @@ export function ControlledEvaluationSetup({
   onStart,
 }: {
   projectId: string | null;
+  targetProvider?: "codex_app_server" | "claude_cli";
   prompts: ControlledPromptOption[];
   models: ControlledModelOption[];
   selectedModelId: string;
@@ -60,7 +87,8 @@ export function ControlledEvaluationSetup({
   onReasoningEffortChange: (value: string) => void;
   modelVerified: boolean;
   sources: ControlledSourceOption[];
-  graphSources: ControlledSourceOption[];
+  graphSources: ControlledGraphSourceVersion[];
+  sourcePage: KnowledgeSourcePageState;
   graphSnapshotId: string | null;
   sourceLoadError: string | null;
   starting: boolean;
@@ -78,6 +106,13 @@ export function ControlledEvaluationSetup({
   const [datasetVersion, setDatasetVersion] = useState("v1");
   const [casesText, setCasesText] = useState("");
   const [sourceIds, setSourceIds] = useState<string[]>([]);
+  const [selectedSourceDetails, setSelectedSourceDetails] = useState<
+    Record<string, ControlledSourceOption>
+  >({});
+  const [sourceSelectionLoading, setSourceSelectionLoading] = useState(false);
+  const [sourceSelectionError, setSourceSelectionError] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     if (!projectId || !promptId) return;
@@ -134,23 +169,52 @@ export function ControlledEvaluationSetup({
     (version) => version.id === candidateVersionId,
   );
   const selectedModel = models.find((model) => model.id === selectedModelId);
+  const graphSourcesById = useMemo(
+    () => new Map(graphSources.map((source) => [source.documentId, source])),
+    [graphSources],
+  );
   const commonSources = useMemo(() => {
-    const graphSourcesById = new Map(
-      graphSources.map((source) => [source.id, source]),
+    return sources.filter((source) =>
+      sourceMatchesGraphSnapshot(source, graphSourcesById),
     );
-    return sources.filter((source) => {
-      const graphSource = graphSourcesById.get(source.id);
-      return (
-        graphSource !== undefined &&
-        source.version !== null &&
-        source.versionId !== null &&
-        source.checksum !== null &&
-        source.version === graphSource.version &&
-        source.versionId === graphSource.versionId &&
-        source.checksum === graphSource.checksum
-      );
+  }, [graphSourcesById, sources]);
+  const selectedSources = sourceIds.flatMap((id) =>
+    selectedSourceDetails[id] ? [selectedSourceDetails[id]] : [],
+  );
+  const currentPageSourcesById = new Map(
+    sources.map((source) => [source.id, source]),
+  );
+  const selectedSourceInvalid = sourceIds.some((id) => {
+    const selectedSource = selectedSourceDetails[id];
+    const currentSource = currentPageSourcesById.get(id);
+    return (
+      !selectedSource ||
+      !sourceMatchesGraphSnapshot(selectedSource, graphSourcesById) ||
+      Boolean(
+        currentSource &&
+        !sourceMatchesGraphSnapshot(currentSource, graphSourcesById),
+      )
+    );
+  });
+
+  useEffect(() => {
+    if (!sourceIds.length) return;
+    const commonSourcesById = new Map(
+      commonSources.map((source) => [source.id, source]),
+    );
+    setSelectedSourceDetails((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const id of sourceIds) {
+        const source = commonSourcesById.get(id);
+        if (source && next[id] !== source) {
+          next[id] = source;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
     });
-  }, [graphSources, sources]);
+  }, [commonSources, sourceIds]);
   const newestVersion = Math.max(
     0,
     ...versions.map((version) => version.version),
@@ -173,53 +237,68 @@ export function ControlledEvaluationSetup({
   } else if (baselinePrompt.text === candidatePrompt.text) {
     formBlocker =
       "Teks baseline dan kandidat identik; pilih versi dengan teks berbeda.";
-  } else if (!selectedModel) formBlocker = "Pilih model Codex.";
+  } else if (!selectedModel) formBlocker = "Pilih model utama.";
   else if (!modelVerified) {
-    formBlocker = "Verifikasi model Codex yang dipilih di Pengaturan.";
+    formBlocker = "Verifikasi model utama yang dipilih di Pengaturan.";
   } else if (!validEffort) {
     formBlocker = "Kedalaman berpikir tidak didukung model yang dipilih.";
-  } else if (sourceLoadError) {
-    formBlocker = sourceLoadError;
+  } else if (sourceLoadError || sourcePage.error) {
+    formBlocker = sourceLoadError ?? sourcePage.error;
+  } else if (sourcePage.loading || sourceSelectionLoading) {
+    formBlocker = "Memuat sumber knowledge…";
   } else if (!graphSnapshotId) {
     formBlocker = "Aktifkan snapshot graph yang sesuai sebelum memulai A/R/G.";
-  } else if (commonSources.length === 0) {
-    formBlocker =
-      "Tidak ada sumber aktif yang versinya tercakup pada snapshot GraphRAG.";
   } else if (sourceIds.length === 0) {
     formBlocker =
       "Pilih sedikitnya satu sumber bersama untuk RAG dan GraphRAG.";
-  } else if (
-    commonSources.filter((source) => sourceIds.includes(source.id)).length !==
-    sourceIds.length
-  ) {
+  } else if (selectedSourceInvalid) {
     formBlocker =
       "Pilihan sumber tidak lagi sama dengan sumber pada snapshot aktif. Muat ulang halaman lalu pilih kembali.";
   } else if (!cases.cases) formBlocker = cases.error;
 
-  function toggleSource(sourceId: string, checked: boolean) {
+  function toggleSource(source: ControlledSourceOption, checked: boolean) {
+    const { id: sourceId } = source;
+    setSourceSelectionError(null);
     setSourceIds((current) =>
       checked
         ? [...new Set([...current, sourceId])]
         : current.filter((id) => id !== sourceId),
     );
+    setSelectedSourceDetails((current) => {
+      if (checked) return { ...current, [sourceId]: source };
+      const next = { ...current };
+      delete next[sourceId];
+      return next;
+    });
   }
 
-  function buildArm(arm: ControlledArmId): ControlledArm {
-    const selectedSources =
-      arm === "rag" || arm === "graphrag"
-        ? commonSources.filter((source) => sourceIds.includes(source.id))
-        : [];
+  function removeSelectedSource(sourceId: string) {
+    setSourceIds((current) => current.filter((id) => id !== sourceId));
+    setSelectedSourceDetails((current) => {
+      const next = { ...current };
+      delete next[sourceId];
+      return next;
+    });
+    setSourceSelectionError(null);
+  }
+
+  function buildArm(
+    arm: ControlledArmId,
+    selectedSourcesForArm: ControlledSourceOption[],
+  ): ControlledArm {
+    const armSources =
+      arm === "rag" || arm === "graphrag" ? selectedSourcesForArm : [];
     return {
       arm,
-      provider: "codex_app_server",
+      provider: targetProvider,
       requestedModel: selectedModelId,
       reasoningEffort: reasoningEffort || null,
       retrieval: {
         strategy: arm === "graphrag" ? "graph" : "lexical",
-        sourceIds: selectedSources.map((source) => source.id).sort(),
+        sourceIds: armSources.map((source) => source.id).sort(),
         snapshotId: arm === "graphrag" ? graphSnapshotId : null,
       },
-      sources: selectedSources.map((source) => ({
+      sources: armSources.map((source) => ({
         documentId: source.id,
         title: source.displayName,
         documentVersionId: source.versionId!,
@@ -229,9 +308,10 @@ export function ControlledEvaluationSetup({
     };
   }
 
-  function submit(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (
+      !projectId ||
       formBlocker ||
       !baselinePrompt ||
       !candidatePrompt ||
@@ -241,163 +321,214 @@ export function ControlledEvaluationSetup({
     ) {
       return;
     }
-    onStart({
-      datasetName: datasetName.trim(),
-      datasetVersion: datasetVersion.trim(),
-      promptId,
-      baselinePrompt,
-      candidatePrompt,
-      cases: cases.cases,
-      arms: requiredArms.map(({ id }) => buildArm(id)),
-      requestedModel: selectedModelId,
-      reasoningEffort,
-    });
+    setSourceSelectionLoading(true);
+    setSourceSelectionError(null);
+    try {
+      const { sources: latestSources, missingIds } =
+        await fetchKnowledgeSourceSummariesByIds(projectId, sourceIds);
+      const latestSourcesById = new Map(
+        latestSources.map((source) => [source.id, source]),
+      );
+      const latestSelectedSources = sourceIds.flatMap((id) => {
+        const source = latestSourcesById.get(id);
+        return source ? [source] : [];
+      });
+      const invalidLatestSources = latestSelectedSources.filter(
+        (source) => !sourceMatchesGraphSnapshot(source, graphSourcesById),
+      );
+      if (
+        missingIds.length ||
+        invalidLatestSources.length !== sourceIds.length
+      ) {
+        setSourceSelectionError(
+          "Status sumber berubah atau tidak tersedia. Pilih ulang sumber yang masih tercakup pada snapshot aktif.",
+        );
+        return;
+      }
+      setSelectedSourceDetails(
+        Object.fromEntries(
+          latestSelectedSources.map((source) => [source.id, source]),
+        ),
+      );
+      const orderedSources = [...latestSelectedSources].sort(
+        (left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt) ||
+          right.id.localeCompare(left.id),
+      );
+      onStart({
+        datasetName: datasetName.trim(),
+        datasetVersion: datasetVersion.trim(),
+        promptId,
+        baselinePrompt,
+        candidatePrompt,
+        cases: cases.cases,
+        arms: requiredArms.map(({ id }) => buildArm(id, orderedSources)),
+        requestedModel: selectedModelId,
+        reasoningEffort,
+      });
+    } catch (cause) {
+      setSourceSelectionError(
+        cause instanceof Error
+          ? cause.message
+          : "Status sumber tidak dapat diperiksa.",
+      );
+    } finally {
+      setSourceSelectionLoading(false);
+    }
   }
 
   return (
     <form className={styles.setup} onSubmit={submit}>
       <div className={styles.formGrid}>
-        <div className="field">
-          <label htmlFor="controlled-dataset-name">Nama dataset</label>
-          <input
-            id="controlled-dataset-name"
-            className="input"
-            maxLength={120}
-            value={datasetName}
-            onChange={(event) => setDatasetName(event.target.value)}
-            required
-            disabled={starting}
-          />
+        <div className={styles.step}>
+          <div className="field">
+            <label htmlFor="controlled-dataset-name">Nama dataset</label>
+            <input
+              id="controlled-dataset-name"
+              className="input"
+              maxLength={120}
+              value={datasetName}
+              onChange={(event) => setDatasetName(event.target.value)}
+              required
+              disabled={starting}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="controlled-dataset-version">Versi dataset</label>
+            <input
+              id="controlled-dataset-version"
+              className="input"
+              maxLength={80}
+              value={datasetVersion}
+              onChange={(event) => setDatasetVersion(event.target.value)}
+              required
+              disabled={starting}
+            />
+          </div>
         </div>
-        <div className="field">
-          <label htmlFor="controlled-dataset-version">Versi dataset</label>
-          <input
-            id="controlled-dataset-version"
-            className="input"
-            maxLength={80}
-            value={datasetVersion}
-            onChange={(event) => setDatasetVersion(event.target.value)}
-            required
-            disabled={starting}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="controlled-prompt">Prompt yang diuji</label>
-          <select
-            id="controlled-prompt"
-            className="select"
-            value={promptId}
-            onChange={(event) => {
-              setPromptId(event.target.value);
-              setVersions([]);
-              setBaselineVersionId("");
-              setCandidateVersionId("");
-              setVersionsLoading(false);
-              setVersionsError(null);
-            }}
-            disabled={!prompts.length || starting}
-            required
-          >
-            <option value="">Pilih prompt tersimpan</option>
-            {prompts.map((prompt) => (
-              <option key={prompt.id} value={prompt.id}>
-                {prompt.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="controlled-baseline-version">
-            Versi baseline tersimpan
-          </label>
-          <select
-            id="controlled-baseline-version"
-            className="select"
-            value={baselineVersionId}
-            onChange={(event) => setBaselineVersionId(event.target.value)}
-            disabled={!versions.length || starting}
-            required
-          >
-            <option value="">Pilih versi baseline</option>
-            {versions.map((version) => (
-              <option key={version.id} value={version.id}>
-                v{version.version} ·{" "}
-                {version.version === newestVersion ? "terbaru" : "riwayat"}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="controlled-candidate-version">
-            Versi kandidat tersimpan
-          </label>
-          <select
-            id="controlled-candidate-version"
-            className="select"
-            value={candidateVersionId}
-            onChange={(event) => setCandidateVersionId(event.target.value)}
-            disabled={!versions.length || starting}
-            required
-          >
-            <option value="">Pilih versi kandidat</option>
-            {versions.map((version) => (
-              <option key={version.id} value={version.id}>
-                v{version.version} ·{" "}
-                {version.version === newestVersion ? "terbaru" : "riwayat"}
-              </option>
-            ))}
-          </select>
-          <p className="helper">
-            Kedua versi harus berasal dari prompt yang sama dan teksnya harus
-            berbeda. Pilihan ini dibekukan pada run.
-          </p>
-        </div>
-        <div className="field">
-          <label htmlFor="controlled-model">Model Codex</label>
-          <select
-            id="controlled-model"
-            className="select"
-            value={selectedModelId}
-            onChange={(event) => onModelChange(event.target.value)}
-            disabled={!models.length || starting}
-            required
-          >
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.displayName}
-              </option>
-            ))}
-            {!models.length ? (
-              <option value="">Muat model dari Pengaturan</option>
-            ) : null}
-          </select>
-          {!modelVerified ? (
-            <p className="helper" role="status">
-              Model ini perlu diverifikasi sebelum evaluasi dapat dimulai.{" "}
-              <Link className="knowledge-link" href="/settings">
-                Buka Pengaturan
-              </Link>
+        <div className={styles.step}>
+          <div className="field">
+            <label htmlFor="controlled-prompt">Prompt yang diuji</label>
+            <select
+              id="controlled-prompt"
+              className="select"
+              value={promptId}
+              onChange={(event) => {
+                setPromptId(event.target.value);
+                setVersions([]);
+                setBaselineVersionId("");
+                setCandidateVersionId("");
+                setVersionsLoading(false);
+                setVersionsError(null);
+              }}
+              disabled={!prompts.length || starting}
+              required
+            >
+              <option value="">Pilih prompt tersimpan</option>
+              {prompts.map((prompt) => (
+                <option key={prompt.id} value={prompt.id}>
+                  {prompt.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="controlled-baseline-version">
+              Versi baseline tersimpan
+            </label>
+            <select
+              id="controlled-baseline-version"
+              className="select"
+              value={baselineVersionId}
+              onChange={(event) => setBaselineVersionId(event.target.value)}
+              disabled={!versions.length || starting}
+              required
+            >
+              <option value="">Pilih versi baseline</option>
+              {versions.map((version) => (
+                <option key={version.id} value={version.id}>
+                  v{version.version} ·{" "}
+                  {version.version === newestVersion ? "terbaru" : "riwayat"}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="controlled-candidate-version">
+              Versi kandidat tersimpan
+            </label>
+            <select
+              id="controlled-candidate-version"
+              className="select"
+              value={candidateVersionId}
+              onChange={(event) => setCandidateVersionId(event.target.value)}
+              disabled={!versions.length || starting}
+              required
+            >
+              <option value="">Pilih versi kandidat</option>
+              {versions.map((version) => (
+                <option key={version.id} value={version.id}>
+                  v{version.version} ·{" "}
+                  {version.version === newestVersion ? "terbaru" : "riwayat"}
+                </option>
+              ))}
+            </select>
+            <p className="helper">
+              Kedua versi harus berasal dari prompt yang sama dan teksnya harus
+              berbeda. Pilihan ini dibekukan pada run.
             </p>
-          ) : null}
+          </div>
         </div>
-        <div className="field">
-          <label htmlFor="controlled-reasoning-effort">
-            Kedalaman berpikir
-          </label>
-          <select
-            id="controlled-reasoning-effort"
-            className="select"
-            value={reasoningEffort}
-            onChange={(event) => onReasoningEffortChange(event.target.value)}
-            disabled={!selectedModel || starting}
-          >
-            <option value="">Bawaan model</option>
-            {(selectedModel?.supportedReasoningEfforts ?? []).map((effort) => (
-              <option key={effort} value={effort}>
-                {effort}
-              </option>
-            ))}
-          </select>
+        <div className={styles.step}>
+          <div className="field">
+            <label htmlFor="controlled-model">Model utama</label>
+            <select
+              id="controlled-model"
+              className="select"
+              value={selectedModelId}
+              onChange={(event) => onModelChange(event.target.value)}
+              disabled={!models.length || starting}
+              required
+            >
+              {models.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.displayName}
+                </option>
+              ))}
+              {!models.length ? (
+                <option value="">Muat model dari Pengaturan</option>
+              ) : null}
+            </select>
+            {!modelVerified ? (
+              <p className="helper" role="status">
+                Model ini perlu diverifikasi sebelum evaluasi dapat dimulai.{" "}
+                <Link className="knowledge-link" href="/settings">
+                  Buka Pengaturan
+                </Link>
+              </p>
+            ) : null}
+          </div>
+          <div className="field">
+            <label htmlFor="controlled-reasoning-effort">
+              Kedalaman berpikir
+            </label>
+            <select
+              id="controlled-reasoning-effort"
+              className="select"
+              value={reasoningEffort}
+              onChange={(event) => onReasoningEffortChange(event.target.value)}
+              disabled={!selectedModel || starting}
+            >
+              <option value="">Bawaan model</option>
+              {(selectedModel?.supportedReasoningEfforts ?? []).map(
+                (effort) => (
+                  <option key={effort} value={effort}>
+                    {effort}
+                  </option>
+                ),
+              )}
+            </select>
+          </div>
         </div>
       </div>
 
@@ -417,6 +548,7 @@ export function ControlledEvaluationSetup({
         <ul className={styles.armOptions} aria-label="Metode yang dibandingkan">
           {requiredArms.map((arm) => (
             <li key={arm.id}>
+              <Lock aria-hidden="true" size={14} />
               <span>
                 <strong>{arm.label}</strong>
                 <small>
@@ -435,12 +567,18 @@ export function ControlledEvaluationSetup({
       </div>
 
       <SourceSelection
-        sources={commonSources}
+        sources={sources}
+        graphSources={graphSources}
         selectedIds={sourceIds}
+        selectedSources={selectedSources}
+        sourcePage={sourcePage}
         disabled={starting}
+        validating={sourceSelectionLoading}
         sourceLoadError={sourceLoadError}
+        sourceSelectionError={sourceSelectionError}
         graphSnapshotId={graphSnapshotId}
         onToggle={toggleSource}
+        onRemoveSelected={removeSelectedSource}
       />
 
       <div className="field">
@@ -504,7 +642,7 @@ export function ControlledEvaluationSetup({
       </div>
 
       {formBlocker ? (
-        <p className="helper" role="status">
+        <p className={`helper ${styles.blocker}`} role="status">
           {formBlocker}
         </p>
       ) : null}
@@ -533,19 +671,36 @@ export function ControlledEvaluationSetup({
 
 function SourceSelection({
   sources,
+  graphSources,
   selectedIds,
+  selectedSources,
+  sourcePage,
   disabled,
+  validating,
   sourceLoadError,
+  sourceSelectionError,
   graphSnapshotId,
   onToggle,
+  onRemoveSelected,
 }: {
   sources: ControlledSourceOption[];
+  graphSources: ControlledGraphSourceVersion[];
   selectedIds: string[];
+  selectedSources: ControlledSourceOption[];
+  sourcePage: KnowledgeSourcePageState;
   disabled: boolean;
+  validating: boolean;
   sourceLoadError: string | null;
+  sourceSelectionError: string | null;
   graphSnapshotId?: string | null;
-  onToggle: (id: string, checked: boolean) => void;
+  onToggle: (source: ControlledSourceOption, checked: boolean) => void;
+  onRemoveSelected: (id: string) => void;
 }) {
+  const graphSourcesById = useMemo(
+    () => new Map(graphSources.map((source) => [source.documentId, source])),
+    [graphSources],
+  );
+
   return (
     <fieldset className={styles.sourceSelection}>
       <legend>Sumber bersama untuk RAG dan GraphRAG</legend>
@@ -554,31 +709,113 @@ function SourceSelection({
           {sourceLoadError}
         </p>
       ) : null}
+      {sourcePage.error ? (
+        <p className="error-message" role="alert">
+          {sourcePage.error}
+        </p>
+      ) : null}
+      {sourceSelectionError ? (
+        <p className="error-message" role="alert">
+          {sourceSelectionError}
+        </p>
+      ) : null}
+      <KnowledgeSourcePageControls
+        state={sourcePage}
+        idPrefix="controlled-evaluation-source"
+        disabled={disabled || validating}
+      />
+      <p className="helper" role="status">
+        {selectedIds.length} sumber dipilih dari seluruh halaman.
+        {selectedSources.length !== selectedIds.length
+          ? " Sebagian pilihan sedang diperiksa."
+          : ""}
+      </p>
+      {selectedIds.length ? (
+        <div>
+          <p className="helper">Sumber yang dipilih</p>
+          <div className={styles.sourceList}>
+            {selectedIds.map((id) => {
+              const source = selectedSources.find(
+                (candidate) => candidate.id === id,
+              );
+              return (
+                <label key={id}>
+                  <input
+                    type="checkbox"
+                    checked
+                    disabled={disabled || validating}
+                    aria-label={`Hapus pilihan ${source?.displayName ?? id}`}
+                    onChange={() => onRemoveSelected(id)}
+                  />
+                  <span>
+                    <strong>{source?.displayName ?? "Sumber tersimpan"}</strong>
+                    <small>
+                      {source
+                        ? `v${source.version ?? "tidak tersedia"} · checksum ${source.checksum?.slice(0, 12) ?? "tidak tersedia"}`
+                        : `ID ${id} · metadata belum tersedia`}
+                    </small>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
       {sources.length ? (
         <div className={styles.sourceList}>
-          {sources.map((source) => (
-            <label key={source.id}>
-              <input
-                type="checkbox"
-                checked={selectedIds.includes(source.id)}
-                disabled={disabled}
-                onChange={(event) => onToggle(source.id, event.target.checked)}
-              />
-              <span>
-                <strong>{source.displayName}</strong>
-                <small>
-                  v{source.version} · checksum {source.checksum?.slice(0, 12)}
-                  {" · versi ini dipakai oleh kedua metode"}
-                </small>
-              </span>
-            </label>
-          ))}
+          {sources.map((source) => {
+            const selectable = sourceMatchesGraphSnapshot(
+              source,
+              graphSourcesById,
+            );
+            const unavailableReason =
+              !source.eligible || source.deleted
+                ? `Belum siap (${source.extractStatus})`
+                : source.permission !== "campus_indexer_allowed"
+                  ? "Local-only; izin provider belum diberikan"
+                  : !graphSnapshotId
+                    ? "Snapshot graph aktif tidak tersedia"
+                    : "Versi ini tidak tercakup pada snapshot graph aktif";
+            return (
+              <label key={source.id}>
+                <input
+                  type="checkbox"
+                  checked={selectedIds.includes(source.id)}
+                  disabled={
+                    disabled ||
+                    validating ||
+                    (!selectable && !selectedIds.includes(source.id))
+                  }
+                  onChange={(event) => onToggle(source, event.target.checked)}
+                />
+                <span>
+                  <strong>{source.displayName}</strong>
+                  <small>
+                    {selectable
+                      ? `v${source.version} · checksum ${source.checksum?.slice(0, 12)} · versi ini dipakai oleh kedua metode`
+                      : unavailableReason}
+                  </small>
+                </span>
+              </label>
+            );
+          })}
         </div>
+      ) : sourcePage.loading ? (
+        <p className="helper" role="status">
+          Memuat halaman sumber…
+        </p>
+      ) : sourcePage.total === 0 ? (
+        <p className="helper">
+          {sourcePage.search.trim()
+            ? "Tidak ada sumber yang cocok dengan pencarian ini."
+            : sourcePage.projectTotal === 0
+              ? "Belum ada sumber knowledge di proyek ini."
+              : "Tidak ada hasil pada halaman ini."}
+        </p>
       ) : (
         <p className="helper">
-          {!graphSnapshotId
-            ? "Belum ada snapshot graph aktif yang sesuai."
-            : "Belum ada sumber yang sama pada RAG dan snapshot GraphRAG."}
+          Tidak ada hasil pada halaman ini. Cari sumber atau buka halaman
+          berikutnya.
         </p>
       )}
       <p className="helper">

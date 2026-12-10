@@ -120,7 +120,15 @@ export async function createCodexIsolationRuntime(
     if (codexPackage.name !== "@openai/codex") {
       throw new Error("Codex CLI package metadata is unavailable.");
     }
-    authHome = await (resolvers.authHome ?? ensurePromptLabCodexHome)();
+    authHome = await (
+      resolvers.authHome ??
+      (() => {
+        const configuredAuthHome = env.PROMPTLAB_CODEX_AUTH_HOME_HOST;
+        return configuredAuthHome
+          ? ensureCodexHome(configuredAuthHome, false)
+          : ensurePromptLabCodexHome();
+      })
+    )();
     trustBundlePath = await findExistingPath(trustBundleCandidates);
     runtimeMounts = await currentNodeRuntimeMounts();
   } catch {
@@ -408,6 +416,21 @@ async function ensurePromptLabCodexHome(): Promise<{
     "codex-auth",
   );
   await mkdir(path, { recursive: true, mode: 0o700 });
+  return ensureCodexHome(path, true);
+}
+
+async function ensureCodexHome(
+  configuredPath: string,
+  allowCreate: boolean,
+): Promise<{ path: string; fingerprint: string }> {
+  if (!configuredPath.startsWith("/")) {
+    throw new Error("Dedicated Codex home must use an absolute path.");
+  }
+  const path = resolve(configuredPath);
+  if (path !== configuredPath) {
+    throw new Error("Dedicated Codex home path must be normalized.");
+  }
+  if (allowCreate) await mkdir(path, { recursive: true, mode: 0o700 });
   const linkInfo = await lstat(path);
   if (!linkInfo.isDirectory() || linkInfo.isSymbolicLink()) {
     throw new Error("Dedicated Codex home must be a real directory.");
@@ -420,6 +443,9 @@ async function ensurePromptLabCodexHome(): Promise<{
     throw new Error("Dedicated Codex home permissions must be owner-only.");
   }
   const metadata = await stat(path);
+  if (typeof process.getuid === "function" && metadata.uid !== process.getuid()) {
+    throw new Error("Dedicated Codex home must be owned by the runner account.");
+  }
   const fingerprint = createHash("sha256")
     .update(
       JSON.stringify({

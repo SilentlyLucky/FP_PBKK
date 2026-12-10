@@ -293,6 +293,7 @@ export function OverviewReadiness() {
                   <Button
                     type="button"
                     variant="ghost"
+                    disabled={createBusy}
                     onClick={() => setCreatingProject(false)}
                   >
                     Batal

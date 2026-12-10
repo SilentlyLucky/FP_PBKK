@@ -25,6 +25,13 @@ export interface ToolContext {
   readonly signal: AbortSignal;
 }
 
+export const MAX_TOOL_OUTPUT_BYTES = 64 * 1024;
+
+const MAX_TOOL_OUTPUT_DEPTH = 16;
+const MAX_TOOL_OUTPUT_ITEMS = 2_048;
+const MAX_TOOL_OUTPUT_CONTAINER_ITEMS = 256;
+const MAX_TOOL_OUTPUT_STRING_BYTES = MAX_TOOL_OUTPUT_BYTES;
+
 export type ToolHandler<TName extends AgentToolCall["name"]> = (
   args: Extract<AgentToolCall, { name: TName }>["arguments"],
   context: ToolContext,
@@ -42,6 +49,8 @@ export class ToolExecutionError extends Error {
       | "TOOL_NOT_AVAILABLE"
       | "PROJECT_SCOPE_VIOLATION"
       | "HOLDOUT_ACCESS_DENIED"
+      | "TOOL_OUTPUT_TOO_LARGE"
+      | "TOOL_OUTPUT_INVALID"
       | "ABORTED",
     message: string,
   ) {
@@ -194,7 +203,9 @@ export function createToolExecutor(
       }
 
       ledger.reserveToolCall();
-      const output = dispatch(parsed.data, handlers, context, ledger);
+      const output = dispatch(parsed.data, handlers, context, ledger).then(
+        boundToolOutput,
+      );
       return raceAbort(output, context.signal);
     },
   };
@@ -328,6 +339,228 @@ function assertIdsInScope(
     throw new ToolExecutionError(
       "PROJECT_SCOPE_VIOLATION",
       "Requested resource is outside server scope",
+    );
+  }
+}
+
+function boundToolOutput(value: unknown): unknown {
+  let serializedBytes = 0;
+  let visitedItems = 0;
+  const ancestors = new WeakSet<object>();
+
+  const addBytes = (bytes: number): void => {
+    serializedBytes += bytes;
+    if (serializedBytes > MAX_TOOL_OUTPUT_BYTES) {
+      throw new ToolExecutionError(
+        "TOOL_OUTPUT_TOO_LARGE",
+        "Tool output exceeds the safe JSON byte limit",
+      );
+    }
+  };
+
+  const addJsonString = (text: string): void => {
+    if (Buffer.byteLength(text, "utf8") > MAX_TOOL_OUTPUT_STRING_BYTES) {
+      throw new ToolExecutionError(
+        "TOOL_OUTPUT_TOO_LARGE",
+        "Tool output contains a string above the safe byte limit",
+      );
+    }
+
+    let bytes = 2;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      if (code === 0x22 || code === 0x5c) {
+        bytes += 2;
+      } else if (code <= 0x1f) {
+        bytes +=
+          code === 0x08 ||
+          code === 0x09 ||
+          code === 0x0a ||
+          code === 0x0c ||
+          code === 0x0d
+            ? 2
+            : 6;
+      } else if (code >= 0xd800 && code <= 0xdbff) {
+        const next = text.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          index += 1;
+        } else {
+          bytes += 6;
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        bytes += 6;
+      } else if (code <= 0x7f) {
+        bytes += 1;
+      } else if (code <= 0x7ff) {
+        bytes += 2;
+      } else {
+        bytes += 3;
+      }
+
+      if (serializedBytes + bytes > MAX_TOOL_OUTPUT_BYTES) {
+        throw new ToolExecutionError(
+          "TOOL_OUTPUT_TOO_LARGE",
+          "Tool output exceeds the safe JSON byte limit",
+        );
+      }
+    }
+    addBytes(bytes);
+  };
+
+  const visit = (current: unknown, depth: number): unknown => {
+    visitedItems += 1;
+    if (visitedItems > MAX_TOOL_OUTPUT_ITEMS || depth > MAX_TOOL_OUTPUT_DEPTH) {
+      throw new ToolExecutionError(
+        "TOOL_OUTPUT_TOO_LARGE",
+        "Tool output exceeds the safe traversal limit",
+      );
+    }
+
+    if (current === null) {
+      addBytes(4);
+      return null;
+    }
+    if (typeof current === "string") {
+      addJsonString(current);
+      return current;
+    }
+    if (typeof current === "boolean") {
+      addBytes(current ? 4 : 5);
+      return current;
+    }
+    if (typeof current === "number") {
+      if (!Number.isFinite(current)) {
+        throw new ToolExecutionError(
+          "TOOL_OUTPUT_INVALID",
+          "Tool output contains a non-finite number",
+        );
+      }
+      addBytes(String(current).length);
+      return current;
+    }
+    if (typeof current !== "object") {
+      throw new ToolExecutionError(
+        "TOOL_OUTPUT_INVALID",
+        "Tool output contains a value that cannot be represented as JSON",
+      );
+    }
+
+    if (ancestors.has(current)) {
+      throw new ToolExecutionError(
+        "TOOL_OUTPUT_INVALID",
+        "Tool output contains a cycle",
+      );
+    }
+
+    ancestors.add(current);
+    try {
+      let dateTime: number | undefined;
+      try {
+        dateTime = Date.prototype.getTime.call(current as Date);
+      } catch {
+        // Non-Date objects continue through the normal JSON object checks.
+      }
+      if (dateTime !== undefined) {
+        if (!Number.isFinite(dateTime)) {
+          addBytes(4);
+          return null;
+        }
+        const isoString = Date.prototype.toISOString.call(current as Date);
+        addJsonString(isoString);
+        return isoString;
+      }
+
+      if (Array.isArray(current)) {
+        if (
+          Object.getPrototypeOf(current) !== Array.prototype ||
+          current.length > MAX_TOOL_OUTPUT_CONTAINER_ITEMS
+        ) {
+          throw new ToolExecutionError(
+            "TOOL_OUTPUT_TOO_LARGE",
+            "Tool output array exceeds the safe item limit",
+          );
+        }
+        addBytes(1);
+        const result: unknown[] = [];
+        for (let index = 0; index < current.length; index += 1) {
+          if (index > 0) addBytes(1);
+          const descriptor = Object.getOwnPropertyDescriptor(
+            current,
+            String(index),
+          );
+          if (!descriptor) {
+            addBytes(4);
+            result.push(null);
+            continue;
+          }
+          if (!("value" in descriptor)) {
+            throw new ToolExecutionError(
+              "TOOL_OUTPUT_INVALID",
+              "Tool output contains an accessor property",
+            );
+          }
+          result.push(visit(descriptor.value, depth + 1));
+        }
+        addBytes(1);
+        return result;
+      }
+
+      const prototype = Object.getPrototypeOf(current);
+      if (prototype !== Object.prototype && prototype !== null) {
+        throw new ToolExecutionError(
+          "TOOL_OUTPUT_INVALID",
+          "Tool output must contain plain JSON objects",
+        );
+      }
+
+      addBytes(1);
+      const result: Record<string, unknown> = {};
+      let propertyCount = 0;
+      let serializedPropertyCount = 0;
+      for (const key in current) {
+        if (!Object.hasOwn(current, key)) continue;
+        const descriptor = Object.getOwnPropertyDescriptor(current, key);
+        if (!descriptor?.enumerable) continue;
+        propertyCount += 1;
+        if (propertyCount > MAX_TOOL_OUTPUT_CONTAINER_ITEMS) {
+          throw new ToolExecutionError(
+            "TOOL_OUTPUT_TOO_LARGE",
+            "Tool output object exceeds the safe item limit",
+          );
+        }
+        if (!("value" in descriptor)) {
+          throw new ToolExecutionError(
+            "TOOL_OUTPUT_INVALID",
+            "Tool output contains an accessor property",
+          );
+        }
+        if (descriptor.value === undefined) continue;
+        if (serializedPropertyCount > 0) addBytes(1);
+        serializedPropertyCount += 1;
+        addJsonString(key);
+        addBytes(1);
+        Object.defineProperty(result, key, {
+          value: visit(descriptor.value, depth + 1),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+      addBytes(1);
+      return result;
+    } finally {
+      ancestors.delete(current);
+    }
+  };
+
+  try {
+    return visit(value, 0);
+  } catch (error) {
+    if (error instanceof ToolExecutionError) throw error;
+    throw new ToolExecutionError(
+      "TOOL_OUTPUT_INVALID",
+      "Tool output could not be inspected as safe JSON",
     );
   }
 }

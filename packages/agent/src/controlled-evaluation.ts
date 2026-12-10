@@ -517,7 +517,7 @@ async function invokeSubject(input: {
       invocation.status === "succeeded" ? invocation.responseId : null,
     responseModel:
       invocation.status === "succeeded" ? invocation.responseModel : null,
-    provider: "codex_app_server" as const,
+    provider: input.arm.provider,
     text: textAnswer,
     usage: invocation.status === "succeeded" ? invocation.usage : null,
     latencyMs: invocation.status === "succeeded" ? invocation.latencyMs : null,

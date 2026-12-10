@@ -1,0 +1,107 @@
+.breakdown {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 2px;
+}
+
+.breakdown > summary {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+  cursor: pointer;
+}
+
+.breakdown > summary::-webkit-details-marker {
+  display: none;
+}
+
+.breakdown > summary::before {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-right: 10px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  content: "";
+  transform: rotate(-45deg);
+  transition: transform 140ms ease;
+}
+
+.breakdown[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.breakdown > summary:hover {
+  color: var(--foreground);
+}
+
+.body {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding-bottom: 8px;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.table caption {
+  padding-bottom: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: left;
+}
+
+.table th,
+.table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.table thead th {
+  color: var(--muted-foreground);
+  font-weight: 500;
+  text-align: right;
+}
+
+.table thead th:first-child,
+.table tbody th,
+.table tfoot th {
+  text-align: left;
+  font-weight: 500;
+}
+
+.table tbody th {
+  white-space: normal;
+}
+
+.table td {
+  text-align: right;
+}
+
+.table tfoot th,
+.table tfoot td {
+  border-bottom: 0;
+  font-weight: 600;
+}
+
+.note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}

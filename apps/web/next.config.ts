@@ -14,6 +14,10 @@ const nextConfig: NextConfig = {
     "@promptlab/db",
     "@promptlab/providers",
   ],
+  // pdfjs loads its fake worker with a dynamic import relative to its own
+  // file; bundling it into a server chunk breaks that import and every PDF
+  // upload fails as SOURCE_PDF_INVALID. Load it from node_modules instead.
+  serverExternalPackages: ["pdfjs-dist"],
   poweredByHeader: false,
   reactStrictMode: true,
   webpack(config) {

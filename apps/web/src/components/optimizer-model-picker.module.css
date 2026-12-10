@@ -1,0 +1,245 @@
+.settingsCard {
+  min-width: 0;
+  overflow: hidden;
+  border-color: var(--accent-border);
+  background:
+    linear-gradient(
+      118deg,
+      color-mix(in srgb, var(--accent-soft) 76%, transparent),
+      transparent 56%
+    ),
+    var(--surface);
+}
+
+.settingsHeader {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  border-bottom: 1px solid var(--border);
+  padding: 17px 19px 15px;
+}
+
+.settingsHeader > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.settingsHeader h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 17px;
+  font-weight: 670;
+  letter-spacing: -0.025em;
+}
+
+.settingsHeader p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.settingsHeader > span {
+  flex: none;
+}
+
+.settingsBody {
+  display: grid;
+  gap: 14px;
+  padding: 17px 19px 19px;
+}
+
+.selectedModel {
+  display: grid;
+  gap: 4px;
+  border-left: 2px solid var(--primary);
+  padding: 1px 0 1px 11px;
+}
+
+.selectedEyebrow {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+}
+
+.selectedValue {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.selectedValue code {
+  overflow-wrap: anywhere;
+  color: var(--accent-text);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 13px;
+  font-weight: 520;
+}
+
+.settingsFields {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(160px, 0.8fr) minmax(220px, 1.2fr);
+  gap: 12px;
+}
+
+.settingsFields > div {
+  min-width: 0;
+}
+
+.settingsFields select,
+.advancedModel input {
+  min-height: 42px;
+}
+
+.advancedModel {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.advancedModel summary {
+  width: fit-content;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 580;
+}
+
+.advancedModel[open] {
+  display: grid;
+  gap: 12px;
+}
+
+.advancedModel > .field {
+  max-width: 560px;
+  margin-top: 11px;
+}
+
+.advancedModel small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.settingsActions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 13px;
+}
+
+.actionCopy {
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.actionButtons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.usageNote,
+.inlineNote,
+.inlineError {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.usageNote,
+.inlineNote {
+  color: var(--muted-foreground);
+}
+
+.inlineError {
+  color: var(--danger-text);
+}
+
+.inlineError a,
+.inlineNote a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.quickPicker {
+  display: grid;
+  min-width: 150px;
+  gap: 4px;
+}
+
+.quickPicker select {
+  width: min(100%, 230px);
+  min-height: 34px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--control-bg);
+  padding: 0 28px 0 9px;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 12px;
+}
+
+.quickPicker select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.quickError {
+  overflow: hidden;
+  color: var(--danger-text);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .settingsHeader {
+    flex-direction: column;
+    padding: 15px;
+  }
+
+  .settingsBody {
+    padding: 14px 15px 16px;
+  }
+
+  .settingsFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settingsActions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .actionButtons {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .actionButtons button {
+    min-height: 42px;
+  }
+
+  .quickPicker,
+  .quickPicker select {
+    width: 100%;
+  }
+}

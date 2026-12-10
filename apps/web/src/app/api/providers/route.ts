@@ -1,5 +1,17 @@
 import { aggregateUsageProvenance } from "@promptlab/providers/usage-provenance";
 import {
+  CLAUDE_CLI_ENDPOINT_LABEL,
+  ClaudeCliLoginError,
+  optimizerCredentialFingerprintFromEnvironment,
+  optimizerCredentialFingerprintFromSnapshot,
+  optimizerModelIsConfigured,
+  claudeCliStatusFromEnvironment,
+  claudeCliProviderFromEnvironment,
+  claudeCliTargetModels,
+  claudeCliTargetVerificationMatches,
+  claudeCliTargetVerificationSnapshot,
+} from "@promptlab/providers";
+import {
   CampusChatProvider,
   ProviderRequestError,
   campusOptimizerTimeoutMsFromEnvironment,
@@ -49,12 +61,21 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { databaseOrUnavailable } from "@/lib/api";
 import {
   codexLoginStatus,
+  codexLoginStartFailureReason,
   codexReceiptMatchesRuntime,
   inspectCodexRuntime,
   startCodexLogin,
   type CodexRuntimeSnapshot,
 } from "@/lib/codex-runtime";
 import { isSelectedCodexModelVerified } from "@/lib/provider-settings-guards";
+import {
+  claudeCliAccount,
+  claudeCliLoginFailureMessage,
+  logoutClaudeCliAccount,
+  startClaudeCliLogin,
+  submitClaudeCliLoginCode,
+} from "@/lib/claude-cli-runtime";
+import { isSameOriginMutationRequest } from "@/lib/server/same-origin-mutation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -229,9 +250,7 @@ function campusState(
       )[0];
     const failureCode = currentFailureCode(failedRow?.capabilitySnapshot);
     reason = failedRow
-      ? campusVerificationFailureMessage(
-          failureCode as Parameters<typeof campusVerificationFailureMessage>[0],
-        )
+      ? providerFailureMessage(failureCode as ProviderFailureCode)
       : "Koneksi belum memiliki bukti runtime. Pilih Verifikasi koneksi untuk mengirim satu request terbatas.";
   }
 
@@ -267,26 +286,128 @@ function campusState(
 function fixedProviderStates(
   campus: ProviderConnectionState[],
   codex: ProviderConnectionState,
+  claudeRows: PersistedProviderRow[] = [],
 ): ProviderConnectionState[] {
   const unknown = unknownCampusCapabilities(
     "Belum diuji pada request provider yang berhasil.",
   );
-  return [
-    ...campus,
-    codex,
-    {
+  return [...campus, codex, claudeCliState(unknown, claudeRows)];
+}
+
+/** Server-level readiness only; each project verifies from its optimizer picker. */
+/** The newest project check that still matches the current login and models. */
+function currentClaudeCliVerification(
+  rows: PersistedProviderRow[],
+): PersistedProviderRow | null {
+  const fingerprint =
+    optimizerCredentialFingerprintFromEnvironment("claude_cli");
+  if (!fingerprint) return null;
+  const current = rows.filter(
+    (row) =>
+      row.provider === "claude_cli" &&
+      row.role === "optimizer" &&
+      row.connectionStatus === "verified" &&
+      row.requestedModel !== null &&
+      optimizerModelIsConfigured("claude_cli", row.requestedModel) &&
+      optimizerCredentialFingerprintFromSnapshot(row.capabilitySnapshot) ===
+        fingerprint,
+  );
+  current.sort(
+    (a, b) => (b.checkedAt?.getTime() ?? 0) - (a.checkedAt?.getTime() ?? 0),
+  );
+  return current[0] ?? null;
+}
+
+function claudeCliState(
+  capabilities: ProviderConnectionState["capabilities"],
+  rows: PersistedProviderRow[] = [],
+): ProviderConnectionState {
+  const status = claudeCliStatusFromEnvironment();
+  const ready = status.keyConfigured && !status.configurationError;
+  const verified = ready ? currentClaudeCliVerification(rows) : null;
+  if (verified) {
+    return {
       provider: "claude_cli",
       role: "optimizer",
-      status: "blocked",
-      requestedModel: null,
-      responseModel: null,
-      endpointLabel: "Claude CLI",
-      checkedAt: null,
+      status: "verified",
+      requestedModel: verified.requestedModel,
+      responseModel: verified.responseModel,
+      endpointLabel: CLAUDE_CLI_ENDPOINT_LABEL,
+      checkedAt: verified.checkedAt?.toISOString() ?? null,
       reason:
-        "Gate teknis/ketentuan belum dijalankan. Gunakan jalur manual sampai verifikasi selesai.",
-      capabilities: unknown,
-    },
-  ];
+        "Koneksi terverifikasi dengan akun yang sedang login. Claude Code siap dipilih sebagai model optimasi.",
+      capabilities,
+    };
+  }
+  return {
+    provider: "claude_cli",
+    role: "optimizer",
+    status: ready ? "configured_unverified" : "unavailable",
+    requestedModel: status.defaultModel,
+    responseModel: null,
+    endpointLabel: CLAUDE_CLI_ENDPOINT_LABEL,
+    checkedAt: null,
+    reason: !status.keyConfigured
+      ? "Claude Code belum login. Tekan Login Claude Code dan masuk dengan akun Claude berlangganan."
+      : status.configurationError
+        ? "Daftar model Claude Code di server tidak valid."
+        : "Login aktif. Pilih Claude Code pada Model optimasi di atas, lalu periksa koneksinya.",
+    capabilities,
+  };
+}
+
+/** Claude Code as the main model: verified once every project holds a receipt for the current login. */
+function claudeCliTargetState(
+  projects: CampusProjectRow[],
+  rows: PersistedProviderRow[],
+): ProviderConnectionState {
+  const status = claudeCliStatusFromEnvironment();
+  const models = claudeCliTargetModels();
+  const targetRows = rows.filter(
+    (row) => row.provider === "claude_cli" && row.role === "target",
+  );
+  const requestedModel =
+    targetRows.find((row) => row.requestedModel)?.requestedModel ??
+    models[0]?.id ??
+    null;
+  const currentRows = targetRows.filter(
+    (row) =>
+      row.requestedModel === requestedModel &&
+      row.connectionStatus === "verified" &&
+      requestedModel !== null &&
+      claudeCliTargetVerificationMatches(row.capabilitySnapshot, requestedModel),
+  );
+  const ready = status.keyConfigured && !status.configurationError;
+  const verified =
+    ready &&
+    projects.length > 0 &&
+    projects.every((project) =>
+      currentRows.some((row) => row.projectId === project.id),
+    );
+  const newest = [...currentRows].sort(
+    (a, b) => (b.checkedAt?.getTime() ?? 0) - (a.checkedAt?.getTime() ?? 0),
+  )[0];
+  return {
+    provider: "claude_cli",
+    role: "target",
+    status: !ready ? "unavailable" : verified ? "verified" : "configured_unverified",
+    requestedModel,
+    responseModel: verified ? (newest?.responseModel ?? null) : null,
+    endpointLabel: CLAUDE_CLI_ENDPOINT_LABEL,
+    checkedAt: verified ? (newest?.checkedAt?.toISOString() ?? null) : null,
+    reason: !status.keyConfigured
+      ? "Claude Code belum login. Login dengan akun Claude berlangganan di bagian Akun."
+      : status.configurationError || models.length === 0
+        ? "Daftar model Claude Code di server tidak valid."
+        : verified
+          ? "Akun yang sedang login dan model ini sudah diverifikasi sebagai model utama."
+          : projects.length === 0
+            ? "Buat proyek terlebih dahulu agar verifikasi dapat disimpan."
+            : "Login aktif. Pilih model lalu tekan Verifikasi untuk mengaktifkan Claude Code sebagai model utama.",
+    capabilities: unknownCampusCapabilities(
+      "Belum diuji pada request provider yang berhasil.",
+    ),
+  };
 }
 
 async function providerStates(
@@ -320,6 +441,7 @@ async function providerStates(
             inArray(schema.providerConnections.provider, [
               "campus_gateway",
               "codex_app_server",
+              "claude_cli",
             ]),
             inArray(schema.providerConnections.role, [
               ...CAMPUS_ROLES,
@@ -338,18 +460,22 @@ async function providerStates(
     ...row,
     capabilitySnapshot: row.capabilitySnapshot as unknown,
   }));
-  return fixedProviderStates(
-    CAMPUS_ROLES.map((role) =>
-      campusState(
-        role,
-        environment,
-        projectRows,
-        connectionRows.filter((row) => row.provider === "campus_gateway"),
-        true,
+  return [
+    ...fixedProviderStates(
+      CAMPUS_ROLES.map((role) =>
+        campusState(
+          role,
+          environment,
+          projectRows,
+          connectionRows.filter((row) => row.provider === "campus_gateway"),
+          true,
+        ),
       ),
+      codexState(projectRows, connectionRows, codexRuntime),
+      connectionRows.filter((row) => row.provider === "claude_cli"),
     ),
-    codexState(projectRows, connectionRows, codexRuntime),
-  );
+    claudeCliTargetState(projectRows, connectionRows),
+  ];
 }
 
 function unavailableProviderStates(
@@ -716,6 +842,8 @@ async function saveCodexReceipt(
   db: Database,
   projectIds: string[],
   values: {
+    provider?: "codex_app_server" | "claude_cli";
+    endpointLabel?: string;
     requestedModel: string;
     responseModel: string | null;
     status: "verified" | "configured_unverified";
@@ -727,7 +855,7 @@ async function saveCodexReceipt(
     for (const projectId of projectIds) {
       const conditions = and(
         eq(schema.providerConnections.projectId, projectId),
-        eq(schema.providerConnections.provider, "codex_app_server"),
+        eq(schema.providerConnections.provider, values.provider ?? "codex_app_server"),
         eq(schema.providerConnections.role, "target"),
       );
       const existing = await transaction
@@ -735,11 +863,11 @@ async function saveCodexReceipt(
         .from(schema.providerConnections)
         .where(conditions);
       const connectionValues = {
-        provider: "codex_app_server" as const,
+        provider: values.provider ?? ("codex_app_server" as const),
         role: "target" as const,
         authKind: "official_cli",
         secretRef: null,
-        endpointLabel: "Codex CLI · app-server stdio",
+        endpointLabel: values.endpointLabel ?? "Codex CLI · app-server stdio",
         requestedModel: values.requestedModel,
         responseModel: values.responseModel,
         connectionStatus: values.status,
@@ -884,17 +1012,52 @@ async function recordCodexLedgerOutcome(
   }
 }
 
-function failureCode(
-  error: unknown,
-):
-  | "AUTH_REQUIRED"
-  | "PROVIDER_HTTP_ERROR"
-  | "PROVIDER_TRANSPORT_ERROR"
-  | "PROVIDER_RESPONSE_INVALID"
-  | "PROVIDER_TIMEOUT"
-  | "PROVIDER_ABORTED"
-  | "PROVIDER_ERROR" {
+type ProviderFailureCode =
+  | Exclude<Parameters<typeof campusVerificationFailureMessage>[0], null>
+  | "PROVIDER_REQUEST_LIMIT"
+  | "PROVIDER_RESPONSE_TOO_LARGE"
+  | "PROVIDER_CAPACITY_EXCEEDED";
+
+function failureCode(error: unknown): ProviderFailureCode {
   return error instanceof ProviderRequestError ? error.code : "PROVIDER_ERROR";
+}
+
+function providerFailureMessage(code: ProviderFailureCode): string {
+  switch (code) {
+    case "PROVIDER_REQUEST_LIMIT":
+      return "Request kampus melebihi batas aman yang dikonfigurasi. Kurangi konteks atau output lalu verifikasi kembali.";
+    case "PROVIDER_RESPONSE_TOO_LARGE":
+      return "Gateway kampus mengembalikan respons yang melebihi batas aman. Tidak ada retry otomatis.";
+    case "PROVIDER_CAPACITY_EXCEEDED":
+      return "Kapasitas inference kampus sedang penuh atau tidak tersedia. Coba verifikasi lagi nanti; tidak ada retry otomatis.";
+    default:
+      return campusVerificationFailureMessage(code);
+  }
+}
+
+function providerFailureStatus(code: ProviderFailureCode): number {
+  switch (code) {
+    case "PROVIDER_REQUEST_LIMIT":
+      return 400;
+    case "PROVIDER_CAPACITY_EXCEEDED":
+      return 503;
+    case "PROVIDER_RESPONSE_TOO_LARGE":
+    default:
+      return 502;
+  }
+}
+
+function receiptFailureCode(
+  code: ProviderFailureCode,
+): Exclude<Parameters<typeof campusVerificationFailureMessage>[0], null> {
+  switch (code) {
+    case "PROVIDER_REQUEST_LIMIT":
+    case "PROVIDER_RESPONSE_TOO_LARGE":
+    case "PROVIDER_CAPACITY_EXCEEDED":
+      return "PROVIDER_ERROR";
+    default:
+      return code;
+  }
 }
 
 function capabilityEvidence(
@@ -1959,9 +2122,26 @@ async function runCodexCapabilityCampaign(
   }
 }
 
+async function mainTargetProviderFor(
+  db: Database,
+  projectId: string | null,
+): Promise<"codex_app_server" | "claude_cli"> {
+  if (!projectId) return "codex_app_server";
+  const [project] = await db
+    .select({ targetProvider: schema.projects.targetProvider })
+    .from(schema.projects)
+    .where(eq(schema.projects.id, projectId))
+    .limit(1)
+    .catch(() => []);
+  return project?.targetProvider === "claude_cli"
+    ? "claude_cli"
+    : "codex_app_server";
+}
+
 export async function GET(request: Request) {
   const environment = campusEnvironment();
   const codexRuntime = await inspectCodexRuntime();
+  const claudeAccount = await claudeCliAccount();
   const database = databaseOrUnavailable();
   const requestedProjectId = new URL(request.url).searchParams.get("projectId");
   const projectId = requestedProjectId?.trim() ?? null;
@@ -1978,6 +2158,9 @@ export async function GET(request: Request) {
     return noStoreJson({
       providers: unavailableProviderStates(environment),
       codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
+      claudeModels: claudeCliTargetModels(),
+      mainTargetProvider: "codex_app_server",
+      claudeAccount,
       projectPrerequisite: "unknown" satisfies ProjectPrerequisite,
     });
   }
@@ -2016,15 +2199,219 @@ export async function GET(request: Request) {
         projects,
       ),
       codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
+      claudeModels: claudeCliTargetModels(),
+      mainTargetProvider: await mainTargetProviderFor(database.db, projectId),
+      claudeAccount,
       projectPrerequisite,
     });
   } catch {
     return noStoreJson({
       providers: unavailableProviderStates(environment),
       codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
+      claudeModels: claudeCliTargetModels(),
+      mainTargetProvider: "codex_app_server",
+      claudeAccount,
       projectPrerequisite,
     });
   }
+}
+
+/** One small Claude Code call that unlocks Claude as the main model. */
+async function claudeTargetVerifyAction(
+  request: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  if (!isSameOriginMutationRequest(request)) {
+    return noStoreJson(
+      { outcome: "invalid_request", message: "Permintaan lintas origin ditolak." },
+      { status: 403 },
+    );
+  }
+  if (
+    Object.keys(body).length !== 2 ||
+    typeof body.model !== "string" ||
+    !body.model.trim() ||
+    body.model.length > 200
+  ) {
+    return noStoreJson(
+      { outcome: "invalid_request", message: "Model Claude Code tidak valid." },
+      { status: 400 },
+    );
+  }
+  const requestedModel = body.model.trim();
+  if (!claudeCliTargetModels().some((model) => model.id === requestedModel)) {
+    return noStoreJson(
+      {
+        outcome: "model_unavailable",
+        message:
+          "Model ini tidak diizinkan di server. Tidak ada inference yang dikirim.",
+      },
+      { status: 409 },
+    );
+  }
+  const fingerprint =
+    optimizerCredentialFingerprintFromEnvironment("claude_cli");
+  const cli = claudeCliProviderFromEnvironment();
+  if (!fingerprint || !cli) {
+    return noStoreJson(
+      {
+        outcome: "not_logged_in",
+        message:
+          "Login Claude Code terlebih dahulu. Tidak ada inference yang dikirim.",
+      },
+      { status: 409 },
+    );
+  }
+  const database = databaseOrUnavailable();
+  if ("response" in database) {
+    return noStoreJson(
+      {
+        outcome: "database_unavailable",
+        message: "Database tidak tersedia. Tidak ada inference yang dikirim.",
+      },
+      { status: 503 },
+    );
+  }
+  const projects = await database.db
+    .select({ id: schema.projects.id })
+    .from(schema.projects)
+    .where(isNull(schema.projects.deletedAt))
+    .catch(() => []);
+  if (!projects.length) {
+    return noStoreJson(
+      {
+        outcome: "no_active_projects",
+        message:
+          "Buat proyek terlebih dahulu. Tidak ada inference yang dikirim.",
+      },
+      { status: 409 },
+    );
+  }
+  try {
+    const completion = await cli.runTarget(
+      {
+        model: requestedModel,
+        reasoningEffort: "low",
+        text: "Reply with exactly this text: PROMPTLAB CLAUDE READY",
+        timeoutMs: 60_000,
+      },
+      {},
+    );
+    const checkedAt = new Date();
+    await saveCodexReceipt(
+      database.db,
+      projects.map((project) => project.id),
+      {
+        provider: "claude_cli",
+        endpointLabel: CLAUDE_CLI_ENDPOINT_LABEL,
+        requestedModel,
+        responseModel: completion.responseModel,
+        status: "verified",
+        checkedAt,
+        snapshot: claudeCliTargetVerificationSnapshot({
+          requestedModel,
+          responseModel: completion.responseModel,
+          credentialFingerprint: fingerprint,
+          checkedAt: checkedAt.toISOString(),
+          reasoningEffort: "low",
+        }),
+      },
+    );
+    const codexRuntime = await inspectCodexRuntime();
+    return noStoreJson({
+      outcome: "verified",
+      message:
+        "Verifikasi Claude Code berhasil. Model ini siap dipakai sebagai model utama.",
+      providers: await providerStates(
+        database.db,
+        campusEnvironment(),
+        codexRuntime,
+      ),
+      codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
+      claudeModels: claudeCliTargetModels(),
+    });
+  } catch {
+    return noStoreJson(
+      {
+        outcome: "verification_failed",
+        message:
+          "Verifikasi Claude Code gagal. Periksa login lalu coba lagi. Otomatis retry tidak dilakukan.",
+      },
+      { status: 502 },
+    );
+  }
+}
+
+/** Subscription login for Claude Code; the login lives in a server volume. */
+async function claudeLoginAction(
+  request: Request,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  if (!isSameOriginMutationRequest(request)) {
+    return noStoreJson(
+      {
+        outcome: "invalid_request",
+        message: "Permintaan lintas origin ditolak.",
+      },
+      { status: 403 },
+    );
+  }
+  try {
+    if (
+      body.action === "claude-login-start" &&
+      Object.keys(body).length === 1
+    ) {
+      const login = await startClaudeCliLogin();
+      return noStoreJson({
+        outcome: "login_started",
+        message:
+          "Buka halaman login Claude, masuk dengan akun berlangganan, lalu salin kode yang muncul.",
+        claudeLogin: login,
+      });
+    }
+    if (
+      body.action === "claude-login-submit" &&
+      Object.keys(body).length === 3 &&
+      typeof body.loginId === "string" &&
+      typeof body.code === "string" &&
+      body.code.length <= 4096
+    ) {
+      const account = await submitClaudeCliLoginCode(body.loginId, body.code);
+      return noStoreJson({
+        outcome:
+          account.source === "login" ? "login_succeeded" : "login_failed",
+        message:
+          account.source === "login"
+            ? "Login Claude Code berhasil."
+            : "Login selesai tetapi akun belum terbaca. Coba login lagi.",
+        claudeAccount: account,
+      });
+    }
+    if (body.action === "claude-logout" && Object.keys(body).length === 1) {
+      const account = await logoutClaudeCliAccount();
+      return noStoreJson({
+        outcome: "logged_out",
+        message: "Claude Code sudah logout dari server ini.",
+        claudeAccount: account,
+      });
+    }
+  } catch (error) {
+    return noStoreJson(
+      {
+        // A malformed code can be corrected; every other failure ends the flow.
+        outcome:
+          error instanceof ClaudeCliLoginError && error.code === "INVALID_CODE"
+            ? "login_code_invalid"
+            : "login_failed",
+        message: claudeCliLoginFailureMessage(error),
+      },
+      { status: 409 },
+    );
+  }
+  return noStoreJson(
+    { outcome: "invalid_request", message: "Permintaan login tidak valid." },
+    { status: 400 },
+  );
 }
 
 async function codexAction(
@@ -2039,16 +2426,11 @@ async function codexAction(
         login,
       });
     } catch (error) {
-      const reason =
-        error instanceof CodexProviderError
-          ? error.code === "codex_cli_unavailable"
-            ? "Codex CLI tidak ditemukan di server lokal."
-            : error.code === "codex_cli_version_unsupported"
-              ? "Versi Codex CLI belum didukung adapter yang diverifikasi."
-              : "Alur login resmi Codex belum dapat dimulai."
-          : "Alur login resmi Codex belum dapat dimulai.";
       return noStoreJson(
-        { outcome: "login_unavailable", message: reason },
+        {
+          outcome: "login_unavailable",
+          message: codexLoginStartFailureReason(error),
+        },
         { status: 503 },
       );
     }
@@ -2340,6 +2722,15 @@ export async function POST(request: Request) {
     return runCampusCapabilityCampaign(body);
   if (body.action === "codex-capability-campaign")
     return runCodexCapabilityCampaign(body);
+  if (body.action === "claude-target-verify")
+    return claudeTargetVerifyAction(request, body);
+  if (
+    body.action === "claude-login-start" ||
+    body.action === "claude-login-submit" ||
+    body.action === "claude-logout"
+  ) {
+    return claudeLoginAction(request, body);
+  }
   if (typeof body.action === "string") {
     const result = await codexAction(body);
     if (result) return result;
@@ -2472,12 +2863,19 @@ export async function POST(request: Request) {
       requestedModel: environment.requestedModel,
       capabilitiesObserved: [`single request failed (${code})`],
     });
-    const snapshot = createCampusFailureSnapshot({
+    const baseSnapshot = createCampusFailureSnapshot({
       apiKey: environment.apiKey,
       requestedModel: environment.requestedModel,
       checkedAt: checkedAt.toISOString(),
-      failureCode: code,
+      failureCode: receiptFailureCode(code),
     });
+    const snapshot = {
+      ...baseSnapshot,
+      verification: {
+        ...baseSnapshot.verification,
+        failureCode: code,
+      },
+    };
     try {
       await saveCampusReceipt(
         database.db,
@@ -2496,12 +2894,12 @@ export async function POST(request: Request) {
     return noStoreJson(
       {
         outcome: "failed",
-        message: campusVerificationFailureMessage(code),
+        message: providerFailureMessage(code),
         providers: await providerStates(database.db, environment).catch(() =>
           unavailableProviderStates(environment),
         ),
       },
-      { status: 502 },
+      { status: providerFailureStatus(code) },
     );
   }
 

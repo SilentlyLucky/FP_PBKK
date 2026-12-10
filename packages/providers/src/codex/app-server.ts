@@ -21,10 +21,21 @@ import {
   isAllowedCodexNonToolItemType,
   unconfirmedCodexToolControls,
 } from "./restrictions.ts";
+import {
+  CodexRunnerConnectionError,
+  connectCodexHostRunner,
+} from "./runner-client.ts";
+import {
+  CODEX_APP_SERVER_ARGS,
+  CODEX_CLI_VERSION,
+} from "./app-server-contract.ts";
 
 export { CODEX_ISOLATION_POLICY_VERSION };
+export {
+  CODEX_APP_SERVER_ARGS,
+  CODEX_CLI_VERSION,
+} from "./app-server-contract.ts";
 
-export const CODEX_CLI_VERSION = "0.160.1";
 export const CODEX_PROTOCOL_VERSION = `v${CODEX_CLI_VERSION}`;
 export const CODEX_ADAPTER_VERSION = "promptlab-codex-app-server-v3";
 export const CODEX_TARGET_POLICY_VERSION = "codex-bounded-native-target-v3";
@@ -34,29 +45,6 @@ const DEFAULT_TURN_TIMEOUT_MS = 150_000;
 const MAX_PROTOCOL_LINE_BYTES = 1_000_000;
 const CODEX_BOUNDED_NATIVE_POLICY_DESCRIPTION =
   "Codex executes with bounded native capabilities inside bubblewrap. PromptLab refuses tool and approval requests, confirms the documented feature disables and project_doc_max_bytes=0, and does not claim native tools are impossible. Project-document instructions are disabled while PromptLab's explicit thread developer instructions remain in force. Filesystem access is limited to the readonly runtime, dedicated Codex home, and per-run scratch; provider egress is restricted to the official HTTPS allowlist.";
-export const CODEX_APP_SERVER_ARGS = [
-  "app-server",
-  "--stdio",
-  "--disable",
-  "shell_tool",
-  "--disable",
-  "unified_exec",
-  "--disable",
-  "multi_agent",
-  "--disable",
-  "apps",
-  "-c",
-  'web_search="disabled"',
-  "-c",
-  "mcp_servers={}",
-  "-c",
-  'approval_policy="never"',
-  "-c",
-  'sandbox_mode="read-only"',
-  "-c",
-  "project_doc_max_bytes=0",
-] as const;
-
 export type CodexProviderErrorCode =
   | "codex_cli_unavailable"
   | "codex_cli_version_unsupported"
@@ -107,6 +95,8 @@ export interface CodexUsageObservation {
   cachedInputTokens?: number;
   cacheWriteInputTokens?: number;
   totalTokens?: number;
+  /** Reporting source; Claude CLI usage is normalized to include cache tokens in input. */
+  source?: "codex_app_server" | "claude_cli";
 }
 
 export interface CodexTurnResult {
@@ -398,6 +388,41 @@ export async function connectCodexAppServer(
   codexHomeFingerprint: string;
   isolationPolicyVersion: typeof CODEX_ISOLATION_POLICY_VERSION;
 }> {
+  const runnerSocket = (options.env ?? process.env)
+    .PROMPTLAB_CODEX_RUNNER_SOCKET;
+  if (runnerSocket) {
+    let runnerConnection;
+    try {
+      runnerConnection = await connectCodexHostRunner(runnerSocket, {
+        expectedVersion: options.expectedVersion ?? CODEX_CLI_VERSION,
+      });
+    } catch (error) {
+      if (error instanceof CodexRunnerConnectionError) {
+        const code: CodexProviderErrorCode =
+          error.code === "codex_cli_version_unsupported"
+            ? "codex_cli_version_unsupported"
+            : error.code === "app_server_unavailable"
+              ? "app_server_unavailable"
+              : "codex_isolation_unavailable";
+        throw new CodexProviderError(code, error.message);
+      }
+      throw error;
+    }
+    const session = new CodexAppServerSession(runnerConnection.child);
+    try {
+      await initializeConnectedSession(session);
+      return {
+        session,
+        cliVersion: runnerConnection.cliVersion,
+        codexHomeFingerprint: runnerConnection.codexHomeFingerprint,
+        isolationPolicyVersion: CODEX_ISOLATION_POLICY_VERSION,
+      };
+    } catch (error) {
+      await session.close();
+      throw error;
+    }
+  }
+
   let runtime: CodexIsolationRuntime | null = null;
   try {
     runtime = await createCodexIsolationRuntime(
@@ -448,28 +473,7 @@ export async function connectCodexAppServer(
   }
   const session = new CodexAppServerSession(child, () => runtime!.close());
   try {
-    const initialize = await session.request<Record<string, unknown>>(
-      "initialize",
-      {
-        clientInfo: {
-          name: "promptlab",
-          title: "PromptLab",
-          version: CODEX_ADAPTER_VERSION,
-        },
-        capabilities: { experimentalApi: false },
-      },
-      APP_SERVER_TIMEOUT_MS,
-    );
-    if (
-      typeof initialize.userAgent !== "string" ||
-      initialize.codexHome !== CODEX_SANDBOX_CODEX_HOME
-    ) {
-      throw new CodexProviderError(
-        "app_server_protocol_error",
-        "Codex app-server initialize response did not match the verified schema.",
-      );
-    }
-    session.notify("initialized");
+    await initializeConnectedSession(session);
     return {
       session,
       cliVersion,
@@ -480,6 +484,33 @@ export async function connectCodexAppServer(
     await session.close();
     throw error;
   }
+}
+
+async function initializeConnectedSession(
+  session: CodexAppServerSession,
+): Promise<void> {
+  const initialize = await session.request<Record<string, unknown>>(
+    "initialize",
+    {
+      clientInfo: {
+        name: "promptlab",
+        title: "PromptLab",
+        version: CODEX_ADAPTER_VERSION,
+      },
+      capabilities: { experimentalApi: false },
+    },
+    APP_SERVER_TIMEOUT_MS,
+  );
+  if (
+    typeof initialize.userAgent !== "string" ||
+    initialize.codexHome !== CODEX_SANDBOX_CODEX_HOME
+  ) {
+    throw new CodexProviderError(
+      "app_server_protocol_error",
+      "Codex app-server initialize response did not match the verified schema.",
+    );
+  }
+  session.notify("initialized");
 }
 
 export async function readCodexAccount(
@@ -1195,18 +1226,26 @@ export function codexUsageSnapshot(
   responseId: string | null,
   observedAt: string,
 ) {
-  const reported = (value: number | undefined, method: string) =>
+  const claude = usage?.source === "claude_cli";
+  const reported = (value: number | undefined, codexMethod: string) =>
     value === undefined
       ? {
           status: "unknown" as const,
           value: null,
-          reason: "Codex app-server did not report this metric.",
+          reason: claude
+            ? "Claude CLI did not report this metric."
+            : "Codex app-server did not report this metric.",
         }
       : {
           status: "reported" as const,
           value,
           observedAt,
-          method,
+          method: claude
+            ? codexMethod.replace(
+                "app-server thread/tokenUsage/updated last.",
+                "claude-cli result.usage normalized ",
+              )
+            : codexMethod,
         };
   const inputTokens = reported(
     usage?.inputTokens,
@@ -1314,7 +1353,7 @@ function parseCodexStructuredAnswer(text: string): {
 function parseUsageObservation(
   value: Record<string, unknown>,
 ): CodexUsageObservation | null {
-  const fields: Array<keyof CodexUsageObservation> = [
+  const fields: Array<Exclude<keyof CodexUsageObservation, "source">> = [
     "inputTokens",
     "outputTokens",
     "cachedInputTokens",

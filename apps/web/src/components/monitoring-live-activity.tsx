@@ -226,7 +226,7 @@ export function MonitoringLiveActivity({
             event.runId ? (
               <a
                 className={styles.runLink}
-                href={`/monitoring?run=${encodeURIComponent(event.runId)}`}
+                href={`/monitoring?run=${encodeURIComponent(event.runId)}&project=${encodeURIComponent(projectId)}`}
                 aria-label={`Buka event run ${event.runId}`}
               >
                 Run {event.runId.slice(0, 8)}

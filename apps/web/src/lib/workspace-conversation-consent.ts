@@ -1,3 +1,5 @@
+import { MAX_WORKSPACE_SELECTED_SOURCE_IDS } from "@promptlab/contracts";
+
 export interface ConversationSourcePermission {
   id: string;
   displayName: string;
@@ -20,6 +22,8 @@ export interface SourceSelectionValidation {
   issues: SelectedSourceIssue[];
 }
 
+export const WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE = `Maksimum ${MAX_WORKSPACE_SELECTED_SOURCE_IDS} sumber dapat dipilih. Hapus pilihan sumber sebelum mengirim pesan.`;
+
 export function validateConversationSourceSelection(
   selectedSourceIds: string[],
   sources: readonly ConversationSourcePermission[],
@@ -29,6 +33,14 @@ export function validateConversationSourceSelection(
   const allowedSourceIds: string[] = [];
   const issues: SelectedSourceIssue[] = [];
 
+  if (new Set(selectedSourceIds).size > MAX_WORKSPACE_SELECTED_SOURCE_IDS) {
+    issues.push({
+      id: "workspace-source-selection-limit",
+      displayName: "Pilihan sumber",
+      reason: WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
+    });
+  }
+
   for (const id of [...new Set(selectedSourceIds)]) {
     const source = byId.get(id);
     let reason: string | null = null;
@@ -36,9 +48,11 @@ export function validateConversationSourceSelection(
     if (snapshotState === "loading") {
       reason = "Daftar sumber masih dimuat.";
     } else if (snapshotState === "failed") {
-      reason = "Status sumber terbaru tidak dapat diperiksa.";
+      reason = "Izin berbagi terbaru tidak dapat diverifikasi.";
     } else if (!source) {
       reason = "Sumber tidak lagi tersedia atau telah dihapus.";
+    } else if (source.permission !== "campus_indexer_allowed") {
+      reason = "Izin berbagi sudah dicabut; sumber ini hanya untuk lokal.";
     } else if (source.deleted) {
       reason = "Sumber telah dihapus.";
     } else if (!source.eligible || !source.versionId) {

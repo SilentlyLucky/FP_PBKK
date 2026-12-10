@@ -18,6 +18,26 @@ import {
 } from "@promptlab/tools";
 import { z } from "zod";
 
+import {
+  clearedToolResultStub,
+  compactJsonToBytes,
+  serializedBytes,
+} from "./context-compaction.js";
+
+/** Read-only tools without side effects on candidate state or target calls. */
+const PARALLEL_SAFE_TOOLS: ReadonlySet<AgentToolCall["name"]> = new Set([
+  "analyze_history",
+  "search_knowledge",
+  "search_verified_memory",
+  "get_source",
+  "estimate_tokens",
+  "inspect_capabilities",
+  "search_graph_entities",
+  "traverse_graph",
+  "get_graph_evidence",
+  "get_graph_status",
+]);
+
 export const AgentCandidateSchema = z.strictObject({
   text: z.string().min(1).max(100_000),
   changeSummary: z.string().trim().min(1).max(500),
@@ -152,6 +172,14 @@ export interface RunBoundedAgentOptions {
   readonly scope: AgentScope;
   readonly handlers: ToolHandlers;
   readonly planner: (context: AgentPlannerContext) => Promise<unknown>;
+  /** Caps serialized tool observations retained for later planner turns. */
+  readonly maxPriorToolResultBytes?: number;
+  /** Projects a result into a compact, still-structured planner observation. */
+  readonly compactToolResultForPlanner?: (
+    name: AgentToolCall["name"],
+    result: unknown,
+    remainingBytes: number,
+  ) => unknown;
   /** Server-selected tools run before the first planner turn using the normal ledger and trace. */
   readonly initialToolCalls?: readonly AgentToolCall[];
   readonly budget?: AgentBudgetInput;
@@ -183,16 +211,81 @@ export async function runBoundedAgent(
 
   const toolResults: unknown[] = [];
   const toolNames: AgentToolCall["name"][] = [];
+  /** Serialized size of each retained planner observation, aligned with toolResults. */
+  const retainedBytesByIndex: number[] = [];
+  const clearedIndexes = new Set<number>();
+  let retainedToolResultBytes = 0;
   const toolSummaries: Array<{
     toolName: AgentToolCall["name"];
     resultSummary: Record<string, unknown>;
   }> = [];
   let candidate: AgentCandidate | null = null;
-  const executeToolCall = async (
+
+  /** Tool result clearing: replace the oldest raw observation with a small stub. */
+  const clearOldestToolResult = (): boolean => {
+    for (let index = 0; index < toolResults.length; index += 1) {
+      if (clearedIndexes.has(index)) continue;
+      const stub = clearedToolResultStub(
+        toolNames[index]!,
+        toolSummaries[index]!.resultSummary,
+        toolResults[index],
+      );
+      const stubBytes = serializedBytes(stub);
+      if (stubBytes >= retainedBytesByIndex[index]!) {
+        clearedIndexes.add(index);
+        continue;
+      }
+      retainedToolResultBytes += stubBytes - retainedBytesByIndex[index]!;
+      retainedBytesByIndex[index] = stubBytes;
+      toolResults[index] = stub;
+      clearedIndexes.add(index);
+      return true;
+    }
+    return false;
+  };
+
+  const projectForPlanner = (
+    name: AgentToolCall["name"],
+    output: unknown,
+  ): { result: unknown; bytes: number } => {
+    const maximum = options.maxPriorToolResultBytes;
+    if (maximum === undefined) return { result: output, bytes: 0 };
+    const compactTo = (budget: number): unknown | null =>
+      budget <= 0
+        ? null
+        : options.compactToolResultForPlanner
+          ? options.compactToolResultForPlanner(name, output, budget)
+          : compactJsonToBytes(output, budget);
+    // Prefer keeping the newest observation intact and clearing older ones.
+    let preferred: unknown = null;
+    try {
+      preferred = compactTo(maximum);
+    } catch {
+      preferred = null;
+    }
+    if (preferred !== null) {
+      const preferredBytes = serializedBytes(preferred);
+      while (preferredBytes > maximum - retainedToolResultBytes) {
+        if (!clearOldestToolResult()) break;
+      }
+      if (preferredBytes <= maximum - retainedToolResultBytes) {
+        return { result: preferred, bytes: preferredBytes };
+      }
+    }
+    const remainingBytes = maximum - retainedToolResultBytes;
+    const projected = compactTo(remainingBytes);
+    if (projected !== null) {
+      const bytes = serializedBytes(projected);
+      if (bytes <= remainingBytes) return { result: projected, bytes };
+    }
+    throw new Error("AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED");
+  };
+
+  const runToolCall = async (
     toolCall: AgentToolCall,
     turn: number,
     signal: AbortSignal,
-  ) => {
+  ): Promise<unknown> => {
     if (controller.signal.aborted)
       throw new Error("Agent execution was canceled");
     await options.onEvent?.({
@@ -202,9 +295,8 @@ export async function runBoundedAgent(
       argumentsSummary: summarizeToolArguments(toolCall),
       summary: `Menjalankan ${toolCall.name}`,
     });
-    let output: unknown;
     try {
-      output = await executor.execute(toolCall, {
+      return await executor.execute(toolCall, {
         scope: options.scope,
         signal,
       });
@@ -222,8 +314,18 @@ export async function runBoundedAgent(
       }
       throw error;
     }
+  };
+
+  const retainToolResult = async (
+    toolCall: AgentToolCall,
+    turn: number,
+    output: unknown,
+  ) => {
     const resultSummary = summarizeToolResult(toolCall.name, output);
-    toolResults.push(output);
+    const projected = projectForPlanner(toolCall.name, output);
+    retainedToolResultBytes += projected.bytes;
+    retainedBytesByIndex.push(projected.bytes);
+    toolResults.push(projected.result);
     toolNames.push(toolCall.name);
     toolSummaries.push({ toolName: toolCall.name, resultSummary });
     await options.onEvent?.({
@@ -233,6 +335,55 @@ export async function runBoundedAgent(
       resultSummary,
       summary: `Selesai ${toolCall.name}`,
     });
+  };
+
+  const executeToolCall = async (
+    toolCall: AgentToolCall,
+    turn: number,
+    signal: AbortSignal,
+  ) => {
+    const output = await runToolCall(toolCall, turn, signal);
+    await retainToolResult(toolCall, turn, output);
+  };
+
+  /**
+   * Consecutive read-only tool calls from one decision run concurrently; their
+   * observations are still retained in the order the planner requested them.
+   * Tools that change candidate state or call a model keep sequential order.
+   */
+  const executeToolCalls = async (
+    toolCalls: readonly AgentToolCall[],
+    turn: number,
+    signal: AbortSignal,
+  ) => {
+    let index = 0;
+    while (index < toolCalls.length) {
+      const first = toolCalls[index]!;
+      if (!PARALLEL_SAFE_TOOLS.has(first.name)) {
+        await executeToolCall(first, turn, signal);
+        index += 1;
+        continue;
+      }
+      const group: AgentToolCall[] = [];
+      while (
+        index < toolCalls.length &&
+        PARALLEL_SAFE_TOOLS.has(toolCalls[index]!.name)
+      ) {
+        group.push(toolCalls[index]!);
+        index += 1;
+      }
+      if (group.length === 1) {
+        await executeToolCall(group[0]!, turn, signal);
+        continue;
+      }
+      const settled = await Promise.allSettled(
+        group.map((toolCall) => runToolCall(toolCall, turn, signal)),
+      );
+      for (const [position, outcome] of settled.entries()) {
+        if (outcome.status === "rejected") throw outcome.reason;
+        await retainToolResult(group[position]!, turn, outcome.value);
+      }
+    }
   };
 
   try {
@@ -330,13 +481,11 @@ export async function runBoundedAgent(
         };
       }
 
-      for (const toolCall of decision.toolCalls) {
-        await executeToolCall(
-          toolCall,
-          turn,
-          AbortSignal.any([controller.signal, timeout]),
-        );
-      }
+      await executeToolCalls(
+        decision.toolCalls,
+        turn,
+        AbortSignal.any([controller.signal, timeout]),
+      );
 
       if (decision.candidate) {
         ledger.reserveCandidate(candidate !== null);
@@ -399,12 +548,14 @@ export {
 } from "./prompt-optimization-auto.js";
 
 export const WORKSPACE_CHAT_BUDGET = Object.freeze({
-  maxDecisionTurns: 5,
+  maxDecisionTurns: 7,
   maxToolCalls: 8,
   maxCandidates: 1,
   maxRevisions: 0,
   maxDurationMs: 180_000,
 });
+
+export const WORKSPACE_CHAT_MAX_SOURCE_READS = 4;
 
 export interface MandatoryWorkspaceOptimization {
   /** The exact prompt that should be sent to the target when Senopati chooses no-op. */
@@ -447,6 +598,7 @@ export async function runWorkspaceChatAgent(
   let verifiedMemorySearchCompleted = false;
   let knowledgeSearchCompleted = false;
   let knowledgeSearchTurn = 0;
+  let sourceReadCount = 0;
   let activeDecisionTurn = 0;
   if (mandatoryOptimization?.requireVerifiedMemorySearch) {
     if (!verifiedMemoryQuery) {
@@ -479,6 +631,26 @@ export async function runWorkspaceChatAgent(
       knowledgeSearchCompleted = true;
       knowledgeSearchTurn = activeDecisionTurn;
       return result;
+    };
+  }
+  const sourceReadHandler = handlers.get_source;
+  if (sourceReadHandler) {
+    handlers.get_source = async (args, context) => {
+      if (
+        !knowledgeSearchCompleted ||
+        activeDecisionTurn <= knowledgeSearchTurn
+      ) {
+        throw new AgentInterfaceError("INVALID_TOOL_CALL");
+      }
+      if (sourceReadCount >= WORKSPACE_CHAT_MAX_SOURCE_READS) {
+        return {
+          available: false,
+          reason: "source_read_budget_exhausted",
+          hasMore: true,
+        };
+      }
+      sourceReadCount += 1;
+      return sourceReadHandler(args, context);
     };
   }
   if (mandatoryOptimization?.requireGraphSearch) {
@@ -569,7 +741,7 @@ export async function runWorkspaceChatAgent(
     if (mandatoryOptimization && targetResult !== null) {
       const result = targetResult as Record<string, unknown>;
       return {
-        summary: "Codex menyelesaikan prompt yang telah dioptimasi.",
+        summary: "Model utama menyelesaikan prompt yang telah dioptimasi.",
         toolCalls: [],
         candidate: null,
         noChangeRecommended: false,
@@ -612,13 +784,11 @@ export async function runWorkspaceChatAgent(
       (toolCall) => toolCall.name === "get_source",
     );
     if (detailSourceToolCalls.length > 0) {
-      const detailTurn = 2;
       if (
         detailSourceToolCalls.length !== 1 ||
         decision.toolCalls.length !== 1 ||
-        context.turn !== detailTurn ||
+        context.turn <= knowledgeSearchTurn ||
         !knowledgeSearchCompleted ||
-        knowledgeSearchTurn !== context.turn - 1 ||
         decision.candidate !== null ||
         decision.noChangeRecommended ||
         decision.finalText !== null ||
@@ -730,6 +900,11 @@ export async function runWorkspaceChatAgent(
               arguments: { query: verifiedMemoryQuery, limit: 5 },
             },
           ],
+        }
+      : {}),
+    ...(mandatoryOptimization
+      ? {
+          maxPriorToolResultBytes: options.maxPriorToolResultBytes ?? 24_000,
         }
       : {}),
     budget: WORKSPACE_CHAT_BUDGET,

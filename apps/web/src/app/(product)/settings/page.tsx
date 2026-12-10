@@ -1,12 +1,8 @@
-import {
-  Database,
-  HardDrive,
-  ShieldCheck,
-  SlidersHorizontal,
-} from "lucide-react";
+import { HardDrive } from "lucide-react";
 
 import { PageHeading } from "@/components/page-heading";
 import { LocalWorkspaceStatus } from "@/components/local-workspace-status";
+import { OptimizerModelSettings } from "@/components/optimizer-model-picker";
 import { ProviderSettings } from "@/components/provider-settings";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -22,26 +18,22 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeading
-        eyebrow="Kontrol runtime lokal"
         title="Pengaturan"
-        description="Periksa koneksi provider dan batas runtime yang benar-benar digunakan. Status kemampuan mengikuti bukti, bukan nama model."
+        description="Pilih satu model optimasi dan satu model utama untuk proyek, lalu sambungkan akun."
       />
       <div className={styles.page}>
         <Card className={styles.providerSection}>
           <CardHeader className={styles.sectionHeader}>
-            <span className={styles.sectionIcon} aria-hidden="true">
-              <Database size={18} />
-            </span>
             <div className={styles.sectionHeadingCopy}>
-              <CardTitle>Provider & model</CardTitle>
+              <CardTitle>Model proyek</CardTitle>
               <CardDescription>
-                Status koneksi, model yang diminta, dan capability yang sudah
-                diamati.
+                Model optimasi memperbaiki prompt. Model utama menjawabnya.
               </CardDescription>
             </div>
             <Badge variant="muted">Status dari backend lokal</Badge>
           </CardHeader>
           <CardContent className={styles.providerBody}>
+            <OptimizerModelSettings />
             <ProviderSettings />
           </CardContent>
         </Card>
@@ -51,59 +43,51 @@ export default function SettingsPage() {
         <div className={styles.secondaryGrid}>
           <Card>
             <CardHeader className={styles.cardHeader}>
-              <span className={styles.sectionIcon} aria-hidden="true">
-                <SlidersHorizontal size={17} />
-              </span>
               <div>
-                <CardTitle>Batas runtime</CardTitle>
+                <CardTitle>Batas penggunaan</CardTitle>
                 <CardDescription>
-                  Batas ini diterapkan oleh kontrak run dan policy aplikasi.
+                  Batas ini berlaku untuk satu permintaan.
                 </CardDescription>
               </div>
             </CardHeader>
             <CardContent className={styles.factList}>
               <div>
-                <span>Tool calls per run</span>
+                <span>Pemanggilan alat per run</span>
                 <Badge variant="muted">Maks. 8 · default 8</Badge>
               </div>
               <div>
-                <span>Decision turns</span>
+                <span>Putaran keputusan</span>
                 <Badge variant="muted">Maks. 4 · default 4</Badge>
               </div>
               <div>
                 <span>Model judge otomatis</span>
                 <Badge variant="warning">Nonaktif</Badge>
               </div>
-              <p>
-                Nilai batas ini bukan estimasi performa atau kuota provider.
-              </p>
+              <p>Batas ini bukan perkiraan performa atau kuota penyedia.</p>
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader className={styles.cardHeader}>
-              <span className={styles.sectionIcon} aria-hidden="true">
-                <ShieldCheck size={17} />
-              </span>
               <div>
-                <CardTitle>Akses & data</CardTitle>
+                <CardTitle>Akses dan data</CardTitle>
                 <CardDescription>
-                  Batas kemampuan yang terlihat pada konfigurasi saat ini.
+                  Informasi yang tersedia pada pemasangan ini.
                 </CardDescription>
               </div>
             </CardHeader>
             <CardContent className={styles.factList}>
               <div>
-                <span>Credential provider</span>
-                <Badge variant="muted">Tidak ditampilkan di UI</Badge>
+                <span>Kunci model</span>
+                <Badge variant="muted">Disimpan di server</Badge>
               </div>
               <div>
-                <span>Verifikasi provider</span>
-                <Badge variant="muted">Aksi manual · tidak otomatis</Badge>
+                <span>Pemeriksaan koneksi</span>
+                <Badge variant="muted">Hanya saat dipilih</Badge>
               </div>
               <div>
-                <span>Kuota dan cache</span>
-                <Badge variant="muted">Hanya jika provider melaporkan</Badge>
+                <span>Kuota dan tembolok</span>
+                <Badge variant="muted">Jika penyedia memberi info</Badge>
               </div>
               <div>
                 <span>Root workspace</span>
@@ -118,12 +102,13 @@ export default function SettingsPage() {
           </Card>
         </div>
 
-        <aside className={styles.note} aria-label="Catatan capability">
+        <aside className={styles.note} aria-label="Catatan koneksi">
           <HardDrive size={16} aria-hidden="true" />
           <p>
-            Login atau verifikasi hanya berjalan setelah tombol provider
-            dipilih. Capability yang belum memiliki bukti tetap berstatus belum
-            diketahui.
+            Pemeriksaan koneksi hanya berjalan setelah Anda menekan tombol.
+            Kunci API hanya dibaca dari konfigurasi server dan tidak pernah
+            ditampilkan di halaman ini. Claude Code dapat dipakai sebagai model
+            optimasi maupun model utama setelah login.
           </p>
         </aside>
       </div>

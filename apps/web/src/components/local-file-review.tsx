@@ -1010,7 +1010,7 @@ function LocalFileReviewForProject({
       (!draftInputLocked && editedContent !== preview.content)
     ) {
       setError(
-        "Hasil Codex tidak sesuai dengan snapshot dan izin yang masih aktif. Teks editor belum diubah; muat ulang file untuk membuat draf baru.",
+        "Hasil model utama tidak sesuai dengan snapshot dan izin yang masih aktif. Teks editor belum diubah; muat ulang file untuk membuat draf baru.",
       );
       return false;
     }
@@ -1188,7 +1188,7 @@ function LocalFileReviewForProject({
 
               {!activeWriteGrant ? (
                 <p className={styles.agentUnavailable}>
-                  Pengusulan otomatis oleh Codex belum tersedia. Anda dapat
+                  Pengusulan otomatis oleh model utama belum tersedia. Anda dapat
                   mengedit teks sendiri setelah izin tulis diaktifkan.
                 </p>
               ) : null}
@@ -1670,8 +1670,8 @@ function LocalFileReviewForProject({
                           <h3>{preview.path}</h3>
                           <p>
                             {sharedDraftSnapshot === draftSnapshotKey
-                              ? "Teks snapshot ini sudah dikirim ke Codex dan disimpan dalam riwayat proyek."
-                              : "Pratinjau tetap lokal sampai Anda menyetujui pengiriman draf Codex."}
+                              ? "Teks snapshot ini sudah dikirim ke model utama dan disimpan dalam riwayat proyek."
+                              : "Pratinjau tetap lokal sampai Anda menyetujui pengiriman draf model utama."}
                           </p>
                         </div>
                         {!editing && activeWriteGrant ? (
@@ -1750,7 +1750,7 @@ function LocalFileReviewForProject({
                               <p className={styles.sessionLimit} role="status">
                                 Teks editor berbeda dari snapshot file. Buat
                                 atau batalkan usulan saat ini sebelum meminta
-                                draf Codex agar hasilnya tidak menimpa
+                                draf model utama agar hasilnya tidak menimpa
                                 suntingan.
                               </p>
                             )

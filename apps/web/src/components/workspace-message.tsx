@@ -324,7 +324,10 @@ function renderInline(value: string, keyPrefix: string): ReactNode[] {
   let cursor = 0;
   let match: RegExpExecArray | null;
   let tokenIndex = 0;
-  while ((match = inlinePattern.exec(value)) !== null) {
+  // A fresh regex per call: renderInline recurses for bold and italic, and a
+  // shared global regex would reset lastIndex and loop forever.
+  const pattern = new RegExp(inlinePattern.source, inlinePattern.flags);
+  while ((match = pattern.exec(value)) !== null) {
     if (match.index > cursor) nodes.push(value.slice(cursor, match.index));
     const token = match[0];
     const key = `${keyPrefix}-${tokenIndex++}`;

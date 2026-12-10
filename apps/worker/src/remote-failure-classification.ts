@@ -5,6 +5,9 @@ const uncertainRemoteFailureCodes = new Set([
   "codex_turn_timeout",
   "codex_turn_interrupted",
   "RUN_STATUS_WATCH_FAILED",
+  "API_MODEL_NETWORK_ERROR",
+  "API_MODEL_REQUEST_TIMEOUT",
+  "API_MODEL_REQUEST_ABORTED",
 ]);
 
 export function classifyRemoteOutcomeUnknown(input: {
@@ -23,7 +26,8 @@ export function classifyRemoteOutcomeUnknown(input: {
   }
 
   if (
-    input.code === "PROVIDER_HTTP_ERROR" &&
+    (input.code === "PROVIDER_HTTP_ERROR" ||
+      input.code === "API_MODEL_HTTP_ERROR") &&
     input.providerHttpStatus !== undefined &&
     input.providerHttpStatus !== null &&
     input.providerHttpStatus >= 500

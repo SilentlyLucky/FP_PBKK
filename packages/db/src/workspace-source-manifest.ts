@@ -27,13 +27,48 @@ export interface CurrentWorkspaceSourceVersion {
   permission: string;
 }
 
+type CampusWorkspaceSourceVersion = Omit<
+  CurrentWorkspaceSourceVersion,
+  "permission"
+> & { permission: "campus_indexer_allowed" };
+
 export interface CurrentWorkspaceSourceScope {
-  sources: CurrentWorkspaceSourceVersion[];
+  sources: CampusWorkspaceSourceVersion[];
   invalidSelection: boolean;
+  permissionDenied: boolean;
   clipped: boolean;
 }
 
 type SourceScopeDatabase = Pick<Database, "select">;
+
+function isCurrentEligibleWorkspaceSourceRow<
+  T extends {
+    deletedAt: Date | null;
+    activeVersionId: string | null;
+    documentVersionId: string | null;
+    documentVersion: number | null;
+    checksum: string | null;
+    eligible: boolean | null;
+  },
+>(
+  row: T,
+): row is T & {
+  deletedAt: null;
+  activeVersionId: string;
+  documentVersionId: string;
+  documentVersion: number;
+  checksum: string;
+  eligible: true;
+} {
+  return (
+    row.deletedAt === null &&
+    row.activeVersionId !== null &&
+    row.activeVersionId === row.documentVersionId &&
+    row.documentVersion !== null &&
+    row.checksum !== null &&
+    row.eligible === true
+  );
+}
 
 /**
  * Resolves only the currently active, eligible versions of explicitly selected
@@ -47,10 +82,20 @@ export async function loadCurrentWorkspaceSourceScope(
 ): Promise<CurrentWorkspaceSourceScope> {
   const selectedIds = [...new Set(requestedSourceIds)];
   if (selectedIds.length === 0) {
-    return { sources: [], invalidSelection: false, clipped: false };
+    return {
+      sources: [],
+      invalidSelection: false,
+      permissionDenied: false,
+      clipped: false,
+    };
   }
   if (selectedIds.length !== requestedSourceIds.length) {
-    return { sources: [], invalidSelection: true, clipped: false };
+    return {
+      sources: [],
+      invalidSelection: true,
+      permissionDenied: false,
+      clipped: false,
+    };
   }
 
   const rows = await db
@@ -80,15 +125,15 @@ export async function loadCurrentWorkspaceSourceScope(
       ),
     )
     .orderBy(asc(schema.documents.id))
+    .limit(selectedIds.length);
 
-  const sources = rows.flatMap((row) =>
-    !row.deletedAt &&
-    row.activeVersionId &&
-    row.activeVersionId === row.documentVersionId &&
-    row.documentVersion !== null &&
-    row.checksum !== null &&
-    row.eligible
-      ? [
+  const currentEligibleRows = rows.filter(isCurrentEligibleWorkspaceSourceRow);
+  const permissionDenied = currentEligibleRows.some(
+    (row) => row.permission !== "campus_indexer_allowed",
+  );
+  const sources = currentEligibleRows.flatMap((row) =>
+    row.permission === "campus_indexer_allowed"
+      ? ([
           {
             documentId: row.documentId,
             documentVersionId: row.documentVersionId,
@@ -96,13 +141,14 @@ export async function loadCurrentWorkspaceSourceScope(
             checksum: row.checksum,
             permission: row.permission,
           },
-        ]
+        ] satisfies CampusWorkspaceSourceVersion[])
       : [],
   );
 
   return {
     sources,
     invalidSelection: selectedIds.length !== sources.length,
+    permissionDenied,
     clipped: false,
   };
 }
@@ -115,10 +161,18 @@ export async function captureWorkspaceSourceManifest(
   | { ok: true; manifest: WorkspaceSourceManifest }
   | {
       ok: false;
-      reason: "source_selection_not_current_in_project";
+      reason:
+        | "source_selection_not_current_in_project"
+        | "source_permission_not_granted";
     }
 > {
   const scope = await loadCurrentWorkspaceSourceScope(db, projectId, sourceIds);
+  if (scope.permissionDenied) {
+    return {
+      ok: false,
+      reason: "source_permission_not_granted",
+    };
+  }
   if (scope.invalidSelection) {
     return {
       ok: false,
@@ -134,7 +188,7 @@ export async function captureWorkspaceSourceManifest(
         documentVersionId: source.documentVersionId,
         documentVersion: source.documentVersion,
         checksum: source.checksum,
-        sourcePermission: "campus_indexer_allowed",
+        sourcePermission: source.permission,
       })),
     },
   };
@@ -147,7 +201,11 @@ export function workspaceSourceManifestMatchesCurrent(
   const expectedIds = expected.map((source) => source.documentId);
   if (
     new Set(expectedIds).size !== expectedIds.length ||
-    expected.length !== current.length
+    expected.length !== current.length ||
+    current.some((source) => source.permission !== "campus_indexer_allowed") ||
+    expected.some(
+      (source) => source.sourcePermission !== "campus_indexer_allowed",
+    )
   ) {
     return false;
   }
@@ -163,6 +221,7 @@ export function workspaceSourceManifestMatchesCurrent(
           documentVersionId: source.documentVersionId,
           documentVersion: source.documentVersion,
           checksum: source.checksum,
+          sourcePermission: source.sourcePermission,
         })),
       ),
     ) ===
@@ -173,6 +232,7 @@ export function workspaceSourceManifestMatchesCurrent(
           documentVersionId: source.documentVersionId,
           documentVersion: source.documentVersion,
           checksum: source.checksum,
+          sourcePermission: source.permission,
         })),
       ),
     )

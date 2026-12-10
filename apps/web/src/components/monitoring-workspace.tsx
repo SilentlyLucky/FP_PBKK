@@ -145,7 +145,7 @@ function formatTime(value: string | null): string {
 function providerName(provider: string): string {
   if (provider === "campus_gateway") return "Gateway kampus";
   if (provider === "codex_app_server") return "Codex app-server";
-  if (provider === "claude_cli") return "Claude CLI";
+  if (provider === "claude_cli") return "Claude Code";
   return provider;
 }
 
@@ -212,7 +212,11 @@ function MetricCard({
         </span>
         <span>{label}</span>
       </div>
-      <strong className={styles.metricValue}>{value}</strong>
+      <strong
+        className={`${styles.metricValue}${value === "Tidak tersedia" ? " " + styles.metricUnavailable : ""}`}
+      >
+        {value}
+      </strong>
       <span className={styles.metricDetail}>{detail}</span>
     </article>
   );

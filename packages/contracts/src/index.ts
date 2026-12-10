@@ -46,10 +46,38 @@ export const RunStatusSchema = z.enum([
 
 export const ProviderIdSchema = z.enum([
   "campus_gateway",
+  "openai_api",
+  "anthropic_api",
+  "gemini_api",
+  "deepseek_api",
   "codex_app_server",
   "claude_cli",
   "fixture",
 ]);
+
+export const OptimizerProviderIdSchema = z.enum([
+  "campus_gateway",
+  "openai_api",
+  "anthropic_api",
+  "gemini_api",
+  "deepseek_api",
+  "claude_cli",
+]);
+
+/** Providers that can run prompts as the main (target) model. */
+export const TargetProviderIdSchema = z.enum(["codex_app_server", "claude_cli"]);
+
+export const ApiModelProviderIdSchema = z.enum([
+  "openai_api",
+  "anthropic_api",
+  "gemini_api",
+  "deepseek_api",
+]);
+
+export const OptimizerSelectionSchema = z.strictObject({
+  provider: OptimizerProviderIdSchema,
+  model: z.string().trim().min(1).max(200),
+});
 
 export const UsageMetricSchema = z.discriminatedUnion("status", [
   z.strictObject({
@@ -178,6 +206,10 @@ export const WorkspaceRetrievalStrategySchema = z.enum([
   "full_context",
 ]);
 
+export const MAX_WORKSPACE_SELECTED_SOURCE_IDS = 256;
+export const WORKSPACE_SOURCE_READ_DEFAULT_BYTES = 4_096;
+export const WORKSPACE_SOURCE_READ_MAX_BYTES = 8_192;
+
 export const RunRetrievalSelectionSchema = z.strictObject({
   strategy: RetrievalStrategySchema,
   // An empty selection means no sources; it never expands to every project source.
@@ -190,7 +222,10 @@ export const RunRetrievalSelectionSchema = z.strictObject({
 export const WorkspaceRunRetrievalSelectionSchema = z.strictObject({
   strategy: WorkspaceRetrievalStrategySchema,
   // An empty selection means no sources; it never expands to every project source.
-  sourceIds: z.array(IdSchema).default([]),
+  sourceIds: z
+    .array(IdSchema)
+    .max(MAX_WORKSPACE_SELECTED_SOURCE_IDS)
+    .default([]),
   // The server may freeze a compatible graph snapshot for Auto at enqueue.
   // Clients may select this only for explicit GraphRAG.
   snapshotId: IdSchema.nullable().optional(),
@@ -207,7 +242,7 @@ export const EvaluationSourceVersionSchema = z.strictObject({
 
 export const WorkspaceSourceManifestEntrySchema =
   EvaluationSourceVersionSchema.extend({
-    sourcePermission: z.enum(["local_only", "campus_indexer_allowed"]),
+    sourcePermission: z.literal("campus_indexer_allowed"),
   });
 
 export type WorkspaceSourceManifestEntry = z.infer<
@@ -216,7 +251,9 @@ export type WorkspaceSourceManifestEntry = z.infer<
 
 export const WorkspaceSourceManifestSchema = z.strictObject({
   format: z.literal("promptlab-workspace-source-manifest-v1"),
-  sources: z.array(WorkspaceSourceManifestEntrySchema),
+  sources: z
+    .array(WorkspaceSourceManifestEntrySchema)
+    .max(MAX_WORKSPACE_SELECTED_SOURCE_IDS),
 });
 
 export type WorkspaceSourceManifest = z.infer<
@@ -481,7 +518,7 @@ export const ControlledEvaluationCaseSchema = z.strictObject({
 
 export const ControlledEvaluationArmSchema = z.strictObject({
   arm: z.enum(["original", "rag", "graphrag"]),
-  provider: z.literal("codex_app_server"),
+  provider: TargetProviderIdSchema,
   requestedModel: z.string().trim().min(1).max(200),
   reasoningEffort: z.string().trim().min(1).max(32).nullable(),
   retrieval: RunRetrievalSelectionSchema,
@@ -555,7 +592,7 @@ export const ControlledEvaluationAnswerSchema = z.strictObject({
   answerHash: Sha256Schema.nullable(),
   responseId: z.string().max(300).nullable(),
   responseModel: z.string().max(200).nullable(),
-  provider: z.literal("codex_app_server"),
+  provider: TargetProviderIdSchema,
   text: z.string().max(100_000).nullable(),
   usage: UsageSnapshotSchema.nullable(),
   latencyMs: z.number().int().nonnegative().nullable(),
@@ -687,6 +724,8 @@ export const WorkspaceChatRequestSchema = z
     format: z.literal("promptlab-workspace-chat-v1"),
     target: z
       .strictObject({
+        // Omission keeps historical runs on Codex.
+        provider: TargetProviderIdSchema.optional(),
         requestedModel: z.string().trim().min(1).max(200),
         reasoningEffort: z
           .string()
@@ -757,7 +796,7 @@ export const RunIntentConfigurationSchema = z
             !hasOptimization &&
             !hasControlledEvaluation &&
             !hasWorkspaceFileDraft &&
-            config.provider === "campus_gateway" &&
+            OptimizerProviderIdSchema.safeParse(config.provider).success &&
             config.purpose === "optimizer"
           );
         case "prompt_optimization":
@@ -766,7 +805,7 @@ export const RunIntentConfigurationSchema = z
             hasOptimization &&
             !hasControlledEvaluation &&
             !hasWorkspaceFileDraft &&
-            config.provider === "codex_app_server" &&
+            TargetProviderIdSchema.safeParse(config.provider).success &&
             config.purpose === "target"
           );
         case "controlled_evaluation":
@@ -775,7 +814,7 @@ export const RunIntentConfigurationSchema = z
             !hasOptimization &&
             hasControlledEvaluation &&
             !hasWorkspaceFileDraft &&
-            config.provider === "codex_app_server" &&
+            TargetProviderIdSchema.safeParse(config.provider).success &&
             config.purpose === "target"
           );
         case "workspace_file_draft":
@@ -784,7 +823,7 @@ export const RunIntentConfigurationSchema = z
             !hasOptimization &&
             !hasControlledEvaluation &&
             hasWorkspaceFileDraft &&
-            config.provider === "codex_app_server" &&
+            TargetProviderIdSchema.safeParse(config.provider).success &&
             config.purpose === "target"
           );
       }
@@ -934,19 +973,23 @@ export const RunCreateSchema = z
     }
     if (
       run.workspaceChat &&
-      (run.provider !== "campus_gateway" || run.purpose !== "optimizer")
+      (!OptimizerProviderIdSchema.safeParse(run.provider).success ||
+        run.purpose !== "optimizer")
     ) {
       context.addIssue({
         code: "custom",
-        message: "Workspace chat requires the verified Senopati connection.",
+        message: "Workspace chat requires a configured optimizer provider.",
         path: ["workspaceChat"],
       });
     }
     if (run.controlledEvaluation) {
-      if (run.provider !== "codex_app_server" || run.purpose !== "target") {
+      if (
+        !TargetProviderIdSchema.safeParse(run.provider).success ||
+        run.purpose !== "target"
+      ) {
         context.addIssue({
           code: "custom",
-          message: "Controlled evaluation requires a Codex target run.",
+          message: "Controlled evaluation requires a main-model target run.",
           path: ["controlledEvaluation"],
         });
       }
@@ -1157,7 +1200,7 @@ export const GraphAssertionReviewRequestSchema = z.strictObject({
 });
 
 export const AgentBudgetSchema = z.strictObject({
-  maxDecisionTurns: z.number().int().min(1).max(5).default(4),
+  maxDecisionTurns: z.number().int().min(1).max(7).default(4),
   maxToolCalls: z.number().int().min(1).max(8).default(8),
   maxCandidates: z.number().int().min(0).max(2).default(2),
   maxRevisions: z.number().int().min(0).max(1).default(1),
@@ -1173,6 +1216,9 @@ export const AgentBudgetSchema = z.strictObject({
   }),
 });
 
+export const KNOWLEDGE_SEARCH_DEFAULT_LIMIT = 5;
+export const KNOWLEDGE_SEARCH_MAX_LIMIT = 20;
+
 const ToolBase = {
   analyze_history: z.strictObject({
     messageIds: z.array(IdSchema).max(100),
@@ -1180,14 +1226,32 @@ const ToolBase = {
   }),
   search_knowledge: z.strictObject({
     query: z.string().trim().min(1).max(2_000),
-    sourceIds: z.array(IdSchema).optional(),
-    limit: z.number().int().min(1).max(20).default(5),
+    sourceIds: z
+      .array(IdSchema)
+      .max(MAX_WORKSPACE_SELECTED_SOURCE_IDS)
+      .optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(KNOWLEDGE_SEARCH_MAX_LIMIT)
+      .default(KNOWLEDGE_SEARCH_DEFAULT_LIMIT),
   }),
   search_verified_memory: z.strictObject({
     query: z.string().trim().min(1).max(2_000),
     limit: z.number().int().min(1).max(20).default(5),
   }),
-  get_source: z.strictObject({ chunkId: IdSchema }),
+  get_source: z.strictObject({
+    chunkId: IdSchema,
+    cursor: z.string().min(16).max(128).nullable().optional(),
+    neighbor: z.enum(["previous", "next"]).optional(),
+    maxBytes: z
+      .number()
+      .int()
+      .min(128)
+      .max(WORKSPACE_SOURCE_READ_MAX_BYTES)
+      .optional(),
+  }),
   estimate_tokens: z.strictObject({ text: z.string().max(100_000) }),
   inspect_capabilities: z.strictObject({ provider: ProviderIdSchema }),
   validate_candidate: z.strictObject({
@@ -1327,6 +1391,10 @@ export type KnowledgeSourcePermission = z.infer<
 >;
 export type ProviderCapability = z.infer<typeof ProviderCapabilitySchema>;
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
+export type OptimizerProviderId = z.infer<typeof OptimizerProviderIdSchema>;
+export type ApiModelProviderId = z.infer<typeof ApiModelProviderIdSchema>;
+export type TargetProviderId = z.infer<typeof TargetProviderIdSchema>;
+export type OptimizerSelection = z.infer<typeof OptimizerSelectionSchema>;
 export type RunPurpose = z.infer<typeof RunPurposeSchema>;
 export type ProjectCreate = z.infer<typeof ProjectCreateSchema>;
 export type RunCreate = z.infer<typeof RunCreateSchema>;

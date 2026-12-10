@@ -56,7 +56,10 @@ function runMatchesMetadata(
     | z.infer<typeof ExperimentPilotMetadataSchema>
     | z.infer<typeof ControlledEvaluationRequestSchema>,
 ): boolean {
-  if (run.provider !== "codex_app_server" || run.purpose !== "target") {
+  if (
+    (run.provider !== "codex_app_server" && run.provider !== "claude_cli") ||
+    run.purpose !== "target"
+  ) {
     return false;
   }
   if ("mode" in metadata) {

@@ -6,6 +6,10 @@ import {
   type KnowledgeSourceInput,
   type SourcePermission,
 } from "@promptlab/db";
+import {
+  documentFormatFor,
+  extractDocument,
+} from "./document-extract/index.ts";
 import { extractPdfKnowledgePages } from "./pdf-knowledge.ts";
 
 const MAX_MULTIPART_BYTES = MAX_KNOWLEDGE_PDF_FILE_BYTES + 32_768;
@@ -28,7 +32,7 @@ export async function parseKnowledgeSourceForm(
   if (!contentType.toLowerCase().startsWith("multipart/form-data;")) {
     throw new KnowledgeOperationError(
       "SOURCE_CONTENT_INVALID",
-      "Gunakan formulir teks, Markdown, atau PDF.",
+      "Gunakan formulir teks atau unggahan dokumen.",
     );
   }
   const declaredLength = Number(request.headers.get("content-length"));
@@ -65,19 +69,14 @@ export async function parseKnowledgeSourceForm(
       bodyParts.push(result.value);
     }
   }
-  const bytes = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const part of bodyParts) {
-    bytes.set(part, offset);
-    offset += part.byteLength;
-  }
 
   let fields: FormData;
   try {
     const parserRequest = new Request(request.url, {
       method: "POST",
       headers: { "content-type": contentType },
-      body: new Blob([bytes]),
+      // Blob joins the streamed parts without an extra full-size copy.
+      body: new Blob(bodyParts as BlobPart[]),
     });
     fields = await parserRequest.formData();
   } catch {
@@ -89,16 +88,24 @@ export async function parseKnowledgeSourceForm(
 
   const file = fields.get("file");
   const sourceKind = fields.get("sourceKind");
-  // All uploaded knowledge sources are indexed through the configured Campus
-  // Gateway. Ignore the legacy multipart field so old clients cannot silently
-  // keep new uploads out of embeddings and GraphRAG.
-  const permission: SourcePermission = "campus_indexer_allowed";
+  const rawPermission = fields.get("permission");
+  if (
+    rawPermission !== "local_only" &&
+    rawPermission !== "campus_indexer_allowed"
+  ) {
+    throw new KnowledgeOperationError(
+      "SOURCE_PERMISSION_REQUIRED",
+      "Pilih izin penggunaan untuk sumber knowledge.",
+    );
+  }
+  const permission: SourcePermission = rawPermission;
   let displayName = "";
   let content = "";
   let sourceContentType: "text/plain" | "text/markdown" | "application/pdf";
   let kind: "upload" | "paste";
   let pages: Awaited<ReturnType<typeof extractPdfKnowledgePages>> | undefined;
   let rawBytes: Uint8Array | undefined;
+  let sourceMetadata: Record<string, unknown> | undefined;
 
   if (file instanceof File && file.size > 0) {
     displayName = file.name;
@@ -126,6 +133,28 @@ export async function parseKnowledgeSourceForm(
       pages = await extractPdfKnowledgePages(new Uint8Array(rawBytes));
       content = pages.map((page) => page.content).join("\n\n");
       sourceContentType = "application/pdf";
+    } else if (documentFormatFor(displayName, file.type)) {
+      // Spreadsheets, Office/OpenDocument files, EPUB, HTML, RTF and JSON are
+      // converted to text server-side; the original bytes stay in the snapshot.
+      if (file.size > MAX_KNOWLEDGE_PDF_FILE_BYTES) {
+        throw new KnowledgeOperationError(
+          "SOURCE_TOO_LARGE",
+          `File dokumen dibatasi ${MAX_KNOWLEDGE_PDF_FILE_BYTES} byte.`,
+          {
+            limitBytes: MAX_KNOWLEDGE_PDF_FILE_BYTES,
+            actualBytes: file.size,
+          },
+        );
+      }
+      rawBytes = new Uint8Array(await file.arrayBuffer());
+      const extracted = extractDocument({
+        name: displayName,
+        format: documentFormatFor(displayName, file.type)!,
+        bytes: rawBytes,
+      });
+      content = extracted.content;
+      sourceMetadata = { documentExtraction: extracted.metadata };
+      sourceContentType = "text/plain";
     } else {
       if (file.size > MAX_KNOWLEDGE_SOURCE_BYTES) {
         throw new KnowledgeOperationError(
@@ -139,9 +168,7 @@ export async function parseKnowledgeSourceForm(
       }
       try {
         rawBytes = new Uint8Array(await file.arrayBuffer());
-        content = new TextDecoder("utf-8", { fatal: true }).decode(
-          rawBytes,
-        );
+        content = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
       } catch {
         throw new KnowledgeOperationError(
           "SOURCE_CONTENT_INVALID",
@@ -212,6 +239,7 @@ export async function parseKnowledgeSourceForm(
     ...(sourceRef === undefined ? {} : { sourceRef }),
     ...(vaultLocator === undefined ? {} : { vaultLocator }),
     ...(pages ? { pages } : {}),
+    ...(sourceMetadata ? { sourceMetadata } : {}),
     ...(rawBytes ? { rawBytes } : {}),
   };
 }

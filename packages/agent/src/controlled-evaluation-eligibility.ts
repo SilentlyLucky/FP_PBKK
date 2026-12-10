@@ -56,7 +56,8 @@ export function hasControlledEvaluationAcceptanceEvidence(input: {
   if (
     input.run.status !== "succeeded" ||
     input.run.id !== input.experimentId ||
-    input.run.provider !== "codex_app_server" ||
+    (input.run.provider !== "codex_app_server" &&
+      input.run.provider !== "claude_cli") ||
     input.run.purpose !== "target" ||
     !metadata ||
     !configured ||

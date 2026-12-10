@@ -94,6 +94,33 @@ test("Workspace optimizes every message before Codex runs", async ({
     }
 
     if (
+      pathname === `/api/projects/${projectId}/optimizer` &&
+      method === "GET"
+    ) {
+      await respond(route, {
+        selection: { provider: "campus_gateway", model: optimizerModel },
+        providers: [
+          {
+            provider: "campus_gateway",
+            label: "Senopati · Campus Gateway",
+            configured: true,
+            modelListConfigured: false,
+            models: [optimizerModel],
+            defaultModel: optimizerModel,
+          },
+        ],
+        connection: {
+          id: "11111111-1111-4111-8111-111111111111",
+          provider: "campus_gateway",
+          requestedModel: optimizerModel,
+          connectionStatus: "verified",
+          checkedAt: "2026-10-18T00:00:00.000Z",
+        },
+      });
+      return;
+    }
+
+    if (
       pathname === `/api/projects/${projectId}/workspace` &&
       method === "GET"
     ) {
@@ -105,6 +132,25 @@ test("Workspace optimizes every message before Codex runs", async ({
         writeAvailable: false,
         writeGrantDurationSeconds: null,
       });
+      return;
+    }
+
+    if (
+      pathname === `/api/projects/${projectId}/workspace/conversations` &&
+      method === "GET"
+    ) {
+      await respond(route, { conversations: [] });
+      return;
+    }
+
+    if (
+      (pathname === `/api/projects/${projectId}/workspace/conversations` ||
+        pathname.startsWith(
+          `/api/projects/${projectId}/workspace/conversations/`,
+        )) &&
+      method === "PUT"
+    ) {
+      await respond(route, { ok: true });
       return;
     }
 
@@ -123,6 +169,14 @@ test("Workspace optimizes every message before Codex runs", async ({
 
     if (
       pathname === `/api/projects/${projectId}/knowledge` &&
+      method === "GET"
+    ) {
+      await respond(route, { sources: [] });
+      return;
+    }
+
+    if (
+      pathname === `/api/projects/${projectId}/knowledge/sources` &&
       method === "GET"
     ) {
       await respond(route, { sources: [] });
@@ -226,12 +280,8 @@ test("Workspace optimizes every message before Codex runs", async ({
   await page.goto("/workspace");
   await expect(page.getByRole("heading", { name: "Workspace" })).toBeVisible();
   await expect(
-    page.getByText(
-      "Setiap pesan dioptimasi Senopati lalu otomatis dijalankan Codex. Versi prompt tersimpan tidak diaktifkan otomatis.",
-      { exact: true },
-    ),
+    page.getByText("Gateway kampus siap", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("Senopati siap", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("button", { name: /Minta rekomendasi prompt/i }),
   ).toHaveCount(0);
@@ -249,7 +299,7 @@ test("Workspace optimizes every message before Codex runs", async ({
     ),
   ).toBeVisible();
   await expect(
-    page.getByText("Aktivitas tersimpan", { exact: true }),
+    page.getByRole("link", { name: "Lihat aktivitas lengkap" }),
   ).toBeVisible();
   await expect(
     page.getByText("Senopati mengoptimasi prompt sebelum Codex berjalan.", {
@@ -268,7 +318,7 @@ test("Workspace optimizes every message before Codex runs", async ({
     requestedModel: optimizerModel,
     purpose: "optimizer",
     intent: "workspace_chat",
-    retrieval: { strategy: "lexical", sourceIds: [] },
+    retrieval: { strategy: "auto", sourceIds: [] },
     workspaceChat: {
       format: "promptlab-workspace-chat-v1",
       target: {

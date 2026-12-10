@@ -9,8 +9,10 @@ import {
 } from "@promptlab/contracts";
 
 import { RunActivityDescription } from "@/components/run-activity";
+import { RunTokenBreakdown } from "@/components/run-token-breakdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { createBrowserUuid } from "@/lib/browser-uuid";
 import {
   Card,
   CardContent,
@@ -143,7 +145,8 @@ function statusLabel(status: string): string {
   return "Menunggu pembaruan";
 }
 
-const providerTimeoutMessage = "Senopati belum menjawab dalam batas waktu.";
+const providerTimeoutMessage =
+  "Model optimasi belum menjawab dalam batas waktu.";
 const providerTimeoutNextAction =
   "Untuk mencoba lagi, jalankan Run secara manual dari workspace.";
 
@@ -159,52 +162,52 @@ function optimizationStatusLabel(
 function optimizationFailureMessage(errorCode: string | null): string {
   const messages: Record<string, string> = {
     AUTH_REQUIRED:
-      "Koneksi Senopati ditolak. Periksa status koneksi Senopati di Pengaturan, lalu coba lagi.",
+      "Penyedia model optimasi menolak permintaan. Periksa statusnya di Pengaturan, lalu coba lagi.",
     PROVIDER_HTTP_ERROR:
-      "Senopati tidak dapat dihubungi. Periksa koneksi dan status provider, lalu coba lagi.",
+      "Model optimasi tidak dapat dihubungi. Periksa koneksi dan statusnya, lalu coba lagi.",
     PROVIDER_TRANSPORT_ERROR:
-      "Koneksi ke Senopati terputus sebelum respons HTTP diterima. Periksa status Run sebelum mengirim ulang.",
+      "Koneksi ke model optimasi terputus sebelum jawaban diterima. Periksa status run sebelum mengirim ulang.",
     PROVIDER_RESPONSE_INVALID:
-      "Balasan Senopati tidak dapat dibaca. Coba lagi; jika berulang, periksa model Senopati di Pengaturan.",
+      "Jawaban model optimasi tidak dapat dibaca. Coba lagi; jika berulang, periksa model di Pengaturan.",
     PROVIDER_TIMEOUT: providerTimeoutMessage,
     PROVIDER_ABORTED:
-      "Permintaan ke Senopati terhenti. Periksa status Run sebelum mencoba lagi.",
+      "Permintaan model optimasi terhenti. Periksa status run sebelum mencoba lagi.",
     codex_not_logged_in:
-      "Codex belum terhubung. Login Codex di Pengaturan, lalu coba lagi.",
+      "Model utama belum terhubung. Login model utama di Pengaturan, lalu coba lagi.",
     codex_subscription_required:
-      "Akun Codex belum memiliki akses yang diperlukan. Periksa akun di Pengaturan.",
+      "Akun model utama belum memiliki akses yang diperlukan. Periksa akun di Pengaturan.",
     codex_model_unavailable:
-      "Model Codex yang dipilih tidak tersedia. Pilih model lain di Pengaturan.",
+      "Model utama yang dipilih tidak tersedia. Pilih model lain di Pengaturan.",
     codex_reasoning_effort_unavailable:
       "Kedalaman berpikir yang dipilih tidak tersedia untuk model ini. Ubah pilihannya lalu coba lagi.",
     codex_turn_timeout:
-      "Codex melewati batas waktu saat mencoba prompt. Periksa status Run sebelum mencoba lagi.",
+      "Model utama melewati batas waktu saat mencoba prompt. Periksa status Run sebelum mencoba lagi.",
     codex_turn_interrupted:
-      "Koneksi Codex terputus saat mencoba prompt. Periksa status Run sebelum mencoba lagi.",
+      "Koneksi model utama terputus saat mencoba prompt. Periksa status Run sebelum mencoba lagi.",
     codex_turn_failed:
-      "Codex tidak dapat menyelesaikan pengujian prompt. Periksa status Codex di Pengaturan, lalu coba lagi.",
+      "Model utama tidak dapat menyelesaikan pengujian prompt. Periksa status model utama di Pengaturan, lalu coba lagi.",
     codex_output_invalid:
-      "Jawaban Codex tidak dapat dibaca. Periksa model Codex di Pengaturan, lalu coba lagi.",
+      "Jawaban model utama tidak dapat dibaca. Periksa model utama di Pengaturan, lalu coba lagi.",
     codex_cli_unavailable:
-      "Codex tidak tersedia. Periksa instalasi dan koneksi Codex di Pengaturan.",
+      "Model utama tidak tersedia. Periksa instalasi dan koneksi model utama di Pengaturan.",
     app_server_unavailable:
-      "Layanan Codex tidak tersedia. Periksa koneksi Codex di Pengaturan, lalu coba lagi.",
+      "Layanan model utama tidak tersedia. Periksa koneksi model utama di Pengaturan, lalu coba lagi.",
     codex_isolation_unavailable:
-      "Lingkungan aman Codex tidak tersedia. Periksa konfigurasi Codex di Pengaturan.",
+      "Lingkungan aman model utama tidak tersedia. Periksa konfigurasi model utama di Pengaturan.",
     codex_policy_unverified:
-      "Konfigurasi keamanan Codex belum terverifikasi. Verifikasi Codex di Pengaturan sebelum mencoba lagi.",
+      "Konfigurasi keamanan model utama belum terverifikasi. Verifikasi model utama di Pengaturan sebelum mencoba lagi.",
     OPTIMIZER_OUTPUT_INVALID:
-      "Jawaban Senopati tidak sesuai format yang dapat diproses. Coba lagi; jika berulang, pilih model Senopati lain di Pengaturan.",
+      "Jawaban model optimasi tidak sesuai format yang dapat diproses. Coba lagi; jika berulang, pilih model lain di Pengaturan.",
     OPTIMIZER_TOOL_NOT_ALLOWED:
-      "Senopati meminta langkah yang tidak tersedia. Coba lagi; jika berulang, pilih model Senopati lain di Pengaturan.",
+      "Model optimasi meminta langkah yang tidak tersedia. Coba lagi; jika berulang, pilih model lain di Pengaturan.",
     OPTIMIZATION_TOOL_FAILED:
-      "Salah satu langkah optimasi tidak dapat diselesaikan. Periksa koneksi Senopati, lalu coba Run lagi.",
+      "Salah satu langkah optimasi tidak dapat diselesaikan. Periksa koneksi model, lalu coba lagi.",
     OPTIMIZATION_LIMIT_REACHED:
       "Proses mencapai batas aman untuk jumlah langkah. Coba lagi dengan contoh atau arahan yang lebih singkat.",
     CODEX_SESSION_UNAVAILABLE:
-      "Sesi Codex terhenti. Periksa status Codex di Pengaturan, lalu coba lagi.",
+      "Sesi model utama terhenti. Periksa status model utama di Pengaturan, lalu coba lagi.",
     SENOPATI_CONNECTION_UNAVAILABLE:
-      "Koneksi Senopati belum tersedia. Periksa status provider di Pengaturan, lalu coba lagi.",
+      "Koneksi model optimasi belum tersedia. Periksa statusnya di Pengaturan, lalu coba lagi.",
     GRAPH_RETRIEVAL_FAILED:
       "Pencarian sumber gagal. Periksa sumber knowledge yang dipilih, lalu coba lagi.",
     RUN_STATUS_WATCH_FAILED:
@@ -212,26 +215,26 @@ function optimizationFailureMessage(errorCode: string | null): string {
     PROMPT_OPTIMIZATION_CONFIG_INVALID:
       "Konfigurasi perbaikan prompt tidak valid. Muat ulang workspace, periksa pilihan model, lalu coba lagi.",
     PROMPT_OPTIMIZATION_FAILED:
-      "Perbaikan prompt tidak dapat diselesaikan. Periksa koneksi Senopati dan Codex di Pengaturan, lalu coba lagi.",
+      "Perbaikan prompt tidak dapat diselesaikan. Periksa model optimasi dan model utama di Pengaturan, lalu coba lagi.",
     optimizer_auth_required:
-      "Login Senopati belum tersedia. Hubungkan provider kampus di Pengaturan sebelum mencoba lagi.",
+      "Penyedia model belum siap. Periksa konfigurasi server di Pengaturan sebelum mencoba lagi.",
     optimizer_model_required:
-      "Model Senopati belum dikonfigurasi. Pilih model optimizer di Pengaturan sebelum mencoba lagi.",
+      "Model optimasi belum dipilih. Pilih model di Pengaturan sebelum mencoba lagi.",
     optimizer_unverified:
-      "Koneksi Senopati belum terverifikasi. Verifikasi koneksi dan model Senopati di Pengaturan sebelum mencoba lagi.",
+      "Koneksi model optimasi belum diperiksa. Periksa koneksi model di Pengaturan sebelum mencoba lagi.",
     provider_auth_required:
-      "Koneksi Codex belum tersedia. Login Codex di Pengaturan sebelum mencoba lagi.",
+      "Koneksi model utama belum tersedia. Login model utama di Pengaturan sebelum mencoba lagi.",
     provider_model_mismatch:
-      "Model Codex tidak sesuai dengan koneksi tersimpan. Pilih ulang model di Pengaturan.",
+      "Model utama tidak sesuai dengan koneksi tersimpan. Pilih ulang model di Pengaturan.",
     provider_unverified:
-      "Koneksi Codex belum terverifikasi. Verifikasi provider di Pengaturan sebelum mencoba lagi.",
+      "Koneksi model utama belum terverifikasi. Verifikasi provider di Pengaturan sebelum mencoba lagi.",
   };
 
   if (errorCode && Object.hasOwn(messages, errorCode)) {
     const message = messages[errorCode];
     if (message) return message;
   }
-  return "Perbaikan prompt gagal. Periksa koneksi Senopati dan Codex di Pengaturan, lalu coba lagi.";
+  return "Perbaikan prompt gagal. Periksa model optimasi dan model utama di Pengaturan, lalu coba lagi.";
 }
 
 function shortId(value: string): string {
@@ -252,7 +255,9 @@ function answerLabel(answer: OptimizationAnswer) {
     Number.isInteger(index) && index > 0
       ? `Contoh ${index}`
       : `Contoh ${shortId(answer.caseId)}`;
-  return answer.source === "generated" ? `${label} · dibuat Senopati` : label;
+  return answer.source === "generated"
+    ? `${label} · dibuat model optimasi`
+    : label;
 }
 
 function formatTokens(metric: UsageMetric): string {
@@ -341,6 +346,7 @@ export function WorkspacePromptOptimization({
   promptText,
   modelId,
   modelName,
+  targetProvider,
   reasoningEffort,
   defaultReasoningEffort,
   optimizerModel,
@@ -359,6 +365,7 @@ export function WorkspacePromptOptimization({
   promptText: string;
   modelId: string;
   modelName: string | null;
+  targetProvider?: "codex_app_server" | "claude_cli";
   reasoningEffort: string | null;
   defaultReasoningEffort: string | null;
   optimizerModel: string | null;
@@ -570,11 +577,12 @@ export function WorkspacePromptOptimization({
           buildPromptOptimizationRunRequest({
             projectId,
             promptVersionId,
+            ...(targetProvider ? { provider: targetProvider } : {}),
             requestedModel: modelId,
             reasoningEffort,
             modelSelection,
             effortSelection,
-            idempotencyKey: crypto.randomUUID(),
+            idempotencyKey: createBrowserUuid(),
             retrievalStrategy,
             knowledgeSourceIds,
             objective: direction,
@@ -624,8 +632,8 @@ export function WorkspacePromptOptimization({
           <div>
             <CardTitle>Perbaiki prompt</CardTitle>
             <CardDescription>
-              Senopati menelaah prompt. Codex mencoba prompt lama dan hasil
-              perbaikannya; Anda yang menilai jawabannya.
+              Model optimasi menelaah prompt. Model utama mencoba prompt lama
+              dan hasil perbaikannya; Anda yang menilai jawabannya.
             </CardDescription>
           </div>
         </div>
@@ -648,11 +656,11 @@ export function WorkspacePromptOptimization({
           aria-label="Model yang dipakai"
         >
           <p>
-            <strong>Perbaikan:</strong> Senopati
+            <strong>Perbaikan:</strong> Model optimasi
             {optimizerModel ? ` · ${optimizerModel}` : ""}
           </p>
           <p>
-            <strong>Model jawaban:</strong> {modelName ?? "Pilih model Codex"}
+            <strong>Model jawaban:</strong> {modelName ?? "Pilih model utama"}
           </p>
           <p>
             <strong>Kedalaman berpikir:</strong>{" "}
@@ -698,14 +706,14 @@ export function WorkspacePromptOptimization({
                   disabled={busy || starting || !recoveryReady}
                 />
                 <p className="helper">
-                  Jika dikosongkan, Senopati akan membuat contoh uji dan
+                  Jika dikosongkan, model optimasi akan membuat contoh uji dan
                   menandainya di hasil.
                 </p>
               </div>
               <div className="optimization-target-options">
                 <div className="field">
                   <label htmlFor="optimization-model-selection">
-                    Pemilihan model Codex
+                    Pemilihan model utama
                   </label>
                   <select
                     id="optimization-model-selection"
@@ -1636,7 +1644,7 @@ function OptimizationRunMonitor({
     const idempotencyKey =
       previous?.clarificationId === question.id && previous.answer === answer
         ? previous.idempotencyKey
-        : crypto.randomUUID();
+        : createBrowserUuid();
     clarificationSubmission.current = {
       clarificationId: question.id,
       answer,
@@ -1786,7 +1794,7 @@ function OptimizationRunMonitor({
                     ? "Mencoba menyambungkan kembali. Aktivitas akan muncul saat tersambung."
                     : current?.connection === "closed"
                       ? "Tidak ada aktivitas yang diterima sebelum koneksi berakhir."
-                      : "Senopati akan mulai membaca prompt dan konteks."}
+                      : "Model optimasi akan mulai membaca prompt dan konteks."}
               </p>
             </div>
           </li>
@@ -1996,6 +2004,7 @@ function OptimizationRunMonitor({
           Run selesai. Menunggu ringkasan hasil optimasi…
         </p>
       ) : null}
+      <RunTokenBreakdown projectId={projectId} runId={runId} ready={terminal} />
     </section>
   );
 }
@@ -2168,7 +2177,7 @@ function TargetSelectionReport({
         <h4 id="optimization-target-title">Model dan kemampuan yang dipakai</h4>
         <p className="helper">
           {evidence.selectionReason ??
-            "Pilihan ditentukan dari bukti katalog Codex aktif saat Run dimulai."}
+            "Pilihan ditentukan dari bukti katalog model utama aktif saat Run dimulai."}
         </p>
       </div>
       <dl className="optimization-target-facts">
@@ -2649,12 +2658,12 @@ function OptimizationResults({
           <h4>Waktu dan token untuk perbaikan</h4>
           <p className="helper">
             Total waktu perbaikan di luar waktu untuk mencoba jawaban. Waktu
-            panggilan Senopati ditampilkan terpisah.
+            permintaan model optimasi ditampilkan terpisah.
           </p>
         </div>
         <div className="optimization-usage-row">
           <span>
-            Senopati
+            Model optimasi
             {result.optimizer.model ? ` · ${result.optimizer.model}` : ""}
           </span>
           <span>Token masuk: {formatTokens(result.optimizer.usage.input)}</span>
@@ -2665,7 +2674,7 @@ function OptimizationResults({
             Waktu perbaikan: {formatLatency(result.optimizationOverheadMs)}
           </span>
           <span>
-            Waktu panggilan Senopati:{" "}
+            Waktu permintaan model optimasi:{" "}
             {formatLatency(result.optimizer.elapsedMs)}
           </span>
           {result.optimizer.calls !== null ? (

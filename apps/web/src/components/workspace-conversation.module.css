@@ -64,7 +64,7 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
-  box-shadow: 0 2px 8px rgb(15 23 42 / 0.025);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.025);
 }
 
 .historyPanel {
@@ -115,7 +115,7 @@
   gap: 4px;
   overflow-y: auto;
   padding: 10px;
-  scrollbar-color: #cbd5e1 transparent;
+  scrollbar-color: var(--border-strong) transparent;
   scrollbar-width: thin;
 }
 
@@ -137,7 +137,7 @@
   border-radius: 9px;
   background: transparent;
   padding: 10px;
-  color: #475569;
+  color: var(--foreground);
   text-align: left;
   transition:
     background-color 140ms ease,
@@ -151,24 +151,24 @@
 }
 
 .historyDeleteButton:hover {
-  background: #fef2f2;
-  color: #991b1b;
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 .historyItem:hover {
-  background: #f8fafc;
+  background: var(--surface-muted);
   color: var(--foreground);
 }
 
 .historyItemActive {
-  border-color: #dbeafe;
-  background: #eff6ff;
-  color: #1d4ed8;
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--foreground);
 }
 
 .historyItemActive:hover {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: var(--surface-muted);
+  color: var(--foreground);
 }
 
 .historyItem > svg {
@@ -195,13 +195,13 @@
 }
 
 .historyItemCopy small {
-  color: #64748b;
+  color: var(--muted-foreground);
   font-size: 11px;
   line-height: 1.4;
 }
 
 .historyItemActive .historyItemCopy small {
-  color: #475569;
+  color: var(--muted-foreground);
 }
 
 .historyEmpty,
@@ -218,17 +218,17 @@
   justify-items: start;
   gap: 8px;
   border-radius: 8px;
-  background: #fff7ed;
+  background: var(--warning-soft);
   padding: 10px;
-  color: #7c2d12;
+  color: var(--warning-text);
 }
 
 .historyActionError {
   margin: 8px;
   border-radius: 8px;
-  background: #fff7ed;
+  background: var(--warning-soft);
   padding: 10px;
-  color: #7c2d12;
+  color: var(--warning-text);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -296,7 +296,7 @@
   overflow: auto;
   padding: 28px max(24px, 4vw);
   overscroll-behavior: contain;
-  scrollbar-color: #cbd5e1 transparent;
+  scrollbar-color: var(--border-strong) transparent;
   scrollbar-width: thin;
 }
 
@@ -316,9 +316,9 @@
   width: 44px;
   height: 44px;
   place-items: center;
-  border: 1px solid #dbeafe;
+  border: 1px solid var(--border);
   border-radius: 13px;
-  background: #eff6ff;
+  background: var(--surface-muted);
   color: var(--primary);
 }
 
@@ -339,7 +339,7 @@
 }
 
 .unavailableText {
-  color: #7c2d12 !important;
+  color: var(--warning-text) !important;
 }
 
 .exchange {
@@ -354,15 +354,15 @@
   max-width: min(88%, 720px);
   justify-self: end;
   gap: 6px;
-  border: 1px solid #dbeafe;
+  border: 1px solid var(--border);
   border-radius: 13px 4px 13px 13px;
-  background: #eff6ff;
+  background: var(--surface-muted);
   padding: 12px 16px;
 }
 
 .messageLabel {
   margin: 0;
-  color: #475569;
+  color: var(--muted-foreground);
   font-size: 11px;
   font-weight: 650;
   letter-spacing: 0.03em;
@@ -377,7 +377,7 @@
 }
 
 .userMessage time {
-  color: #64748b;
+  color: var(--muted-foreground);
   font-size: 11px;
 }
 
@@ -392,11 +392,11 @@
 }
 
 .messageError {
-  border: 1px solid #fecaca;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
   border-radius: 8px;
-  background: #fef2f2;
+  background: var(--danger-soft);
   padding: 12px;
-  color: #991b1b;
+  color: var(--danger-text);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -420,7 +420,7 @@
   gap: 12px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: #fbfdff;
+  background: var(--surface-muted);
   padding: 16px;
 }
 
@@ -452,7 +452,7 @@
 }
 
 .recoveryNotice {
-  border-left: 3px solid #93c5fd;
+  border-left: 3px solid var(--accent-border);
   padding: 4px 0 4px 10px;
 }
 
@@ -464,7 +464,7 @@
   gap: 8px;
   border-top: 1px solid var(--border);
   padding: 12px 20px;
-  color: #7c2d12;
+  color: var(--warning-text);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -483,7 +483,7 @@
   min-height: 44px;
   align-items: center;
   gap: 4px;
-  color: #1d4ed8;
+  color: var(--foreground);
   font-weight: 600;
   text-decoration: none;
 }
@@ -500,7 +500,7 @@
   justify-content: space-between;
   gap: 10px 16px;
   border-bottom: 1px solid var(--border);
-  background: #eff6ff;
+  background: var(--surface-muted);
   padding: 12px 20px;
 }
 
@@ -508,9 +508,13 @@
   min-width: 0;
   flex: 1;
   margin: 0;
-  color: #1e40af;
+  color: var(--foreground);
   font-size: 12px;
   line-height: 1.55;
+}
+
+.runGate :global(.workspace-result-link) {
+  color: var(--foreground);
 }
 
 .composer {
@@ -541,11 +545,11 @@
   padding: 16px;
   color: var(--foreground);
   line-height: 1.55;
-  box-shadow: 0 2px 10px rgb(15 23 42 / 0.06);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.06);
 }
 
 .composer textarea::placeholder {
-  color: #64748b;
+  color: var(--muted-foreground);
   opacity: 1;
 }
 
@@ -672,7 +676,7 @@
 }
 
 .contextPicker summary:hover {
-  background: #f8fafc;
+  background: var(--surface-muted);
 }
 
 .contextOptions {
@@ -689,7 +693,7 @@
   border-radius: 10px;
   background: var(--surface);
   padding: 12px;
-  box-shadow: 0 12px 30px rgb(15 23 42 / 0.14);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 0.14);
 }
 
 .contextOptions > p {
@@ -785,11 +789,11 @@
   display: grid;
   min-width: 0;
   gap: 8px;
-  border: 1px solid #fed7aa;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
   border-radius: 8px;
-  background: #fff7ed;
+  background: var(--warning-soft);
   padding: 10px;
-  color: #7c2d12;
+  color: var(--warning-text);
 }
 
 .sourceIssues > p {
@@ -826,7 +830,7 @@
 }
 
 .sourceOption:hover {
-  background: #f8fafc;
+  background: var(--surface-muted);
 }
 
 .sourceOption input {
@@ -862,11 +866,11 @@
 
 .composerError {
   margin: 0;
-  border: 1px solid #fecaca;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
   border-radius: 8px;
-  background: #fef2f2;
+  background: var(--danger-soft);
   padding: 9px 12px;
-  color: #991b1b;
+  color: var(--danger-text);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -1238,8 +1242,8 @@
 }
 
 .historyItemActive {
-  border-color: #dbeafe;
-  background: #eff6ff;
+  border-color: var(--border);
+  background: var(--surface-muted);
   box-shadow: inset 2px 0 0 var(--primary);
   color: var(--foreground);
 }
@@ -1296,7 +1300,7 @@
 
 .historyActions > summary:hover,
 .historyActions[open] > summary {
-  background: #e8eef8;
+  background: var(--surface-muted);
   color: var(--foreground);
 }
 
@@ -1309,7 +1313,7 @@
   border-radius: 9px;
   background: var(--surface);
   padding: 4px;
-  box-shadow: 0 10px 24px rgb(15 23 42 / 0.12);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 0.12);
 }
 
 .historyActions button {
@@ -1322,13 +1326,13 @@
   border-radius: 6px;
   background: transparent;
   padding: 0 8px;
-  color: #991b1b;
+  color: var(--danger-text);
   font-size: 12px;
   text-align: left;
 }
 
 .historyActions button:hover {
-  background: #fef2f2;
+  background: var(--danger-soft);
 }
 
 .historyFootnote {
@@ -1414,7 +1418,7 @@
   border-radius: 15px;
   background: var(--surface);
   padding: 10px 12px 8px;
-  box-shadow: 0 2px 9px rgb(15 23 42 / 0.045);
+  box-shadow: 0 2px 9px rgb(0 0 0 / 0.045);
 }
 
 .composer textarea {
@@ -1475,7 +1479,7 @@
   flex-direction: column;
   overflow: hidden;
   border-left: 1px solid var(--border);
-  background: #fff;
+  background: var(--surface);
 }
 
 .layout.contextVisible .contextPanel {
@@ -1522,7 +1526,7 @@
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-color: #cbd5e1 transparent;
+  scrollbar-color: var(--border-strong) transparent;
   scrollbar-width: thin;
 }
 
@@ -1656,9 +1660,9 @@
   grid-template-columns: 10px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  border: 1px solid #e8edf5;
+  border: 1px solid var(--border);
   border-radius: 9px;
-  background: #f8faff;
+  background: var(--surface-muted);
   padding: 8px;
 }
 
@@ -1714,7 +1718,7 @@
     display: none;
     width: min(340px, calc(100vw - 96px));
     border-left: 1px solid var(--border);
-    box-shadow: 0 12px 28px rgb(15 23 42 / 0.14);
+    box-shadow: 0 12px 28px rgb(0 0 0 / 0.14);
   }
 
   .layout.contextVisible .contextPanel {
@@ -1759,7 +1763,7 @@
     width: min(310px, calc(100vw - 40px));
     border-right: 1px solid var(--border);
     background: var(--surface);
-    box-shadow: 12px 0 28px rgb(15 23 42 / 0.12);
+    box-shadow: 12px 0 28px rgb(0 0 0 / 0.12);
   }
 
   .layout.historyVisible .historyPanel {
@@ -1824,6 +1828,24 @@
   .composer textarea {
     min-height: 52px;
     padding-inline: 4px;
+  }
+
+  .inlineUnavailable {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .inlineUnavailable > span {
+    grid-column: 2;
+  }
+
+  .inlineUnavailable > a {
+    width: 100%;
+    grid-column: 1 / -1;
+    justify-content: center;
   }
 
   .composerFooter {

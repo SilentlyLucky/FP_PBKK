@@ -1,9 +1,9 @@
 "use client";
 
 import { CheckCircle2, CircleHelp, Shield } from "lucide-react";
-import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useProjectScope } from "@/components/project-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { notifyProviderStatusRefresh } from "@/lib/provider-status-refresh";
@@ -21,33 +21,28 @@ import {
   type ProjectPrerequisite,
 } from "@/lib/provider-settings-guards";
 import type { ProviderConnectionState } from "@promptlab/contracts";
+import {
+  findMainTarget,
+  mainTargetLabel,
+  type MainTargetProvider,
+} from "@/lib/main-target";
+import pick from "./optimizer-model-picker.module.css";
 
 const labels: Record<string, string> = {
-  streamText: "Teks streaming",
-  reportedUsage: "Usage provider",
-  cacheReadReporting: "Cache read",
-  cacheWriteReporting: "Cache write",
-  cancellation: "Batal lokal",
-  remoteCancellation: "Batal remote",
-  structuredOutput: "Structured output",
-  toolCalls: "Tool calls provider",
+  streamText: "Teks bertahap",
+  reportedUsage: "Pemakaian model",
+  cacheReadReporting: "Baca tembolok",
+  cacheWriteReporting: "Tulis tembolok",
+  cancellation: "Pembatalan lokal",
+  remoteCancellation: "Pembatalan jarak jauh",
+  structuredOutput: "Jawaban terstruktur",
+  toolCalls: "Pemanggilan alat",
   quotaReporting: "Laporan kuota",
 };
 
 const CODEX_LOGIN_POLL_INTERVAL_MS = 2_000;
 const CODEX_LOGIN_MAX_POLL_FAILURES = 3;
 const PROVIDER_STATUS_TIMEOUT_MS = 10_000;
-const CAMPUS_VERIFICATION_TIMEOUT_MS = 40_000;
-
-type CampaignProvider = "campus_gateway" | "codex_app_server";
-interface CapabilityCampaignResult {
-  provider: CampaignProvider;
-  status: "completed" | "partial" | "blocked";
-  plannedInferenceCalls: number;
-  attemptedInferenceCalls: number;
-  reason: string;
-  capabilities: ProviderConnectionState["capabilities"];
-}
 
 function capabilityLabel(status: string): string {
   if (status === "supported") return "Teramati";
@@ -55,7 +50,7 @@ function capabilityLabel(status: string): string {
   if (status === "policy_restricted") return "Dibatasi kebijakan";
   if (status === "not_observed") return "Tidak teramati";
   if (status === "not_exposed") return "Tidak diekspos";
-  if (status === "failed") return "Probe gagal";
+  if (status === "failed") return "Pemeriksaan gagal";
   if (status === "blocked") return "Terblokir";
   return "Belum diketahui";
 }
@@ -78,7 +73,7 @@ function statusLabel(status: ProviderConnectionState["status"]): string {
 function roleLabel(role: ProviderConnectionState["role"]): string {
   switch (role) {
     case "optimizer":
-      return "Optimizer";
+      return "Optimasi";
     case "target":
       return "Model target";
     case "evaluator":
@@ -91,28 +86,115 @@ function roleLabel(role: ProviderConnectionState["role"]): string {
 interface ProviderApiResult {
   providers?: ProviderConnectionState[];
   codexModels?: Array<{ id: string; displayName: string }>;
+  claudeModels?: Array<{ id: string; displayName: string }>;
+  mainTargetProvider?: string;
   projectPrerequisite?: ProjectPrerequisite;
   message?: string;
   outcome?: string;
-  campaign?: CapabilityCampaignResult;
   login?: {
     loginId: string;
     verificationUrl: string;
     userCode: string;
     status: "pending" | "succeeded" | "failed" | "expired";
   };
+  claudeAccount?: ClaudeAccount;
+  claudeLogin?: { loginId: string; authorizeUrl: string; expiresAt: string };
+}
+
+interface ClaudeAccount {
+  loginAvailable: boolean;
+  source: "login" | "token" | null;
+  email: string | null;
+  subscriptionType: string | null;
+}
+
+function claudePlanLabel(subscriptionType: string | null): string | null {
+  if (!subscriptionType) return null;
+  const known: Record<string, string> = {
+    pro: "Pro",
+    max: "Max",
+    team: "Team",
+    enterprise: "Enterprise",
+  };
+  return known[subscriptionType] ?? subscriptionType;
+}
+
+function CapabilitySummary({
+  capabilities,
+}: {
+  capabilities: Record<
+    string,
+    { status: string; reason?: string | null | undefined }
+  >;
+}) {
+  const entries = Object.entries(capabilities);
+  const observed = entries.filter(
+    ([, evidence]) => evidence.status !== "unknown",
+  );
+  return (
+    <details className="capability-details">
+      <summary>
+        {observed.length}/{entries.length} kemampuan tercatat
+      </summary>
+      <ul className="capability-chips">
+        {entries.map(([name, evidence]) => (
+          <li
+            key={name}
+            className="capability-chip"
+            data-status={evidence.status}
+            title={evidence.reason ?? undefined}
+          >
+            {evidence.status === "policy_restricted" ||
+            evidence.status === "not_exposed" ? (
+              <Shield size={14} aria-hidden="true" />
+            ) : evidence.status === "supported" ? (
+              <CheckCircle2 size={14} aria-hidden="true" />
+            ) : (
+              <CircleHelp size={14} aria-hidden="true" />
+            )}
+            <span>{labels[name] ?? name}</span>
+            {evidence.status !== "unknown" ? (
+              <Badge
+                variant={
+                  evidence.status === "supported"
+                    ? "success"
+                    : evidence.status === "policy_restricted" ||
+                        evidence.status === "not_exposed"
+                      ? "warning"
+                      : evidence.status === "unsupported" ||
+                          evidence.status === "failed"
+                        ? "danger"
+                        : "muted"
+                }
+              >
+                {capabilityLabel(
+                  evidence.status as Parameters<typeof capabilityLabel>[0],
+                )}
+              </Badge>
+            ) : null}
+            {evidence.status !== "unknown" && evidence.reason ? (
+              <span className="capability-reason">{evidence.reason}</span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 export function ProviderSettings() {
+  const { activeProjectId } = useProjectScope();
   const [providers, setProviders] = useState<ProviderConnectionState[]>([]);
+  const [mainTarget, setMainTarget] =
+    useState<MainTargetProvider>("codex_app_server");
+  const [savingMain, setSavingMain] = useState(false);
+  const [claudeModels, setClaudeModels] = useState<
+    Array<{ id: string; displayName: string }>
+  >([]);
   const [projectPrerequisite, setProjectPrerequisite] =
     useState<NonNullable<ProviderApiResult["projectPrerequisite"]>>("unknown");
   const [error, setError] = useState<string | null>(null);
-  const [verificationMessage, setVerificationMessage] = useState<string | null>(
-    null,
-  );
-  const [verificationFailed, setVerificationFailed] = useState(false);
-  const [verifying, setVerifying] = useState(false);
+  const [retryingProviders, setRetryingProviders] = useState(false);
   const [codexModels, setCodexModels] = useState<
     Array<{ id: string; displayName: string }>
   >([]);
@@ -124,72 +206,136 @@ export function ProviderSettings() {
   );
   const [codexMessage, setCodexMessage] = useState<string | null>(null);
   const [codexMessageFailed, setCodexMessageFailed] = useState(false);
-  const [capabilityCampaigns, setCapabilityCampaigns] = useState<
-    Partial<Record<CampaignProvider, CapabilityCampaignResult>>
-  >({});
-  const [campaignAction, setCampaignAction] =
-    useState<CampaignProvider | null>(null);
-  const [campaignMessage, setCampaignMessage] = useState<{
-    provider: CampaignProvider;
-    text: string;
-    failed: boolean;
-  } | null>(null);
+  const [claudeAccount, setClaudeAccount] = useState<ClaudeAccount | null>(
+    null,
+  );
+  const [claudeLogin, setClaudeLogin] =
+    useState<ProviderApiResult["claudeLogin"]>(undefined);
+  const [claudeCode, setClaudeCode] = useState("");
+  const [claudeAction, setClaudeAction] = useState<
+    "login" | "submit" | "logout" | null
+  >(null);
+  const [claudeMessage, setClaudeMessage] = useState<string | null>(null);
+  const [claudeMessageFailed, setClaudeMessageFailed] = useState(false);
 
   const applyProviderResult = useCallback((result: ProviderApiResult) => {
-    setProviders(result.providers ?? []);
+    if (result.providers) setProviders(result.providers);
+    if (result.claudeAccount) setClaudeAccount(result.claudeAccount);
     if (result.projectPrerequisite)
       setProjectPrerequisite(result.projectPrerequisite);
-    const models = result.codexModels ?? [];
-    setCodexModels(models);
-    setSelectedCodexModel((current) => {
-      if (models.some((model) => model.id === current)) return current;
-      const verifiedModel = result.providers?.find(
-        (provider) => provider.provider === "codex_app_server",
-      )?.requestedModel;
-      return models.some((model) => model.id === verifiedModel)
-        ? (verifiedModel ?? "")
-        : (models[0]?.id ?? "");
-    });
+    if (result.mainTargetProvider)
+      setMainTarget(
+        result.mainTargetProvider === "claude_cli"
+          ? "claude_cli"
+          : "codex_app_server",
+      );
+    if (result.codexModels) setCodexModels(result.codexModels);
+    if (result.claudeModels) setClaudeModels(result.claudeModels);
   }, []);
 
+  const latestLoad = useRef(0);
   const loadProviders = useCallback(async () => {
-    const response = await fetch("/api/providers", {
+    const requestId = ++latestLoad.current;
+    const url = activeProjectId
+      ? `/api/providers?projectId=${encodeURIComponent(activeProjectId)}`
+      : "/api/providers";
+    const response = await fetch(url, {
       cache: "no-store",
       signal: AbortSignal.timeout(PROVIDER_STATUS_TIMEOUT_MS),
     });
     const result = (await response.json()) as ProviderApiResult;
     if (!response.ok) throw new Error("Status provider tidak tersedia.");
+    // A slower answer for an older project must not overwrite a newer one.
+    if (requestId !== latestLoad.current) return;
     applyProviderResult(result);
-  }, [applyProviderResult]);
+  }, [applyProviderResult, activeProjectId]);
 
-  const codexTarget = providers.find(
-    (provider) =>
-      provider.provider === "codex_app_server" && provider.role === "target",
-  );
+  async function retryProviderLoad() {
+    setRetryingProviders(true);
+    setError(null);
+    try {
+      await loadProviders();
+    } catch {
+      setError("Status provider tidak tersedia.");
+    } finally {
+      setRetryingProviders(false);
+    }
+  }
+
+  const mainName = mainTargetLabel(mainTarget);
+  const mainTargetState = findMainTarget(providers, mainTarget);
+  const mainModels = mainTarget === "claude_cli" ? claudeModels : codexModels;
+  const selectedMainModel = mainModels.some(
+    (model) => model.id === selectedCodexModel,
+  )
+    ? selectedCodexModel
+    : mainModels.some((model) => model.id === mainTargetState?.requestedModel)
+      ? (mainTargetState?.requestedModel ?? "")
+      : (mainModels[0]?.id ?? "");
   const selectedCodexModelVerified = isSelectedCodexModelVerified(
-    codexTarget,
-    selectedCodexModel,
+    mainTargetState,
+    selectedMainModel,
+    mainTarget,
   );
   const codexVerificationAvailable =
     !selectedCodexModelVerified &&
     canVerifyCodex({
       projectPrerequisite,
-      loginPending: codexLogin?.status === "pending",
-      selectedModelId: selectedCodexModel,
-      availableModelIds: codexModels.map((model) => model.id),
-      providerAvailable: providers.some(
-        (provider) =>
-          provider.provider === "codex_app_server" &&
-          provider.status !== "unavailable",
+      loginPending:
+        mainTarget === "codex_app_server" && codexLogin?.status === "pending",
+      selectedModelId: selectedMainModel,
+      availableModelIds: mainModels.map((model) => model.id),
+      providerAvailable: Boolean(
+        mainTargetState && mainTargetState.status !== "unavailable",
       ),
     });
+  const otherProviders = providers.filter(
+    (provider) =>
+      provider.role !== "target" && provider.provider !== "claude_cli",
+  );
+  const codexAccountReady = codexModels.length > 0;
+  const claudeAccountReady = Boolean(claudeAccount?.source);
+
+  async function selectMainTarget(next: MainTargetProvider) {
+    if (!activeProjectId || next === mainTarget) return;
+    const previous = mainTarget;
+    setMainTarget(next);
+    setSelectedCodexModel("");
+    setCodexMessage(null);
+    setSavingMain(true);
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(activeProjectId)}/target`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ provider: next }),
+        },
+      );
+      if (!response.ok) throw new Error("Pilihan model utama gagal disimpan.");
+      setCodexMessage(
+        `${mainTargetLabel(next)} dipilih sebagai model utama proyek ini.`,
+      );
+      setCodexMessageFailed(false);
+    } catch (cause) {
+      setMainTarget(previous);
+      setCodexMessage(
+        cause instanceof Error
+          ? cause.message
+          : "Pilihan model utama gagal disimpan.",
+      );
+      setCodexMessageFailed(true);
+    } finally {
+      setSavingMain(false);
+      notifyProviderStatusRefresh();
+    }
+  }
 
   useEffect(() => {
     let active = true;
-    loadProviders()
-      .catch(() => {
-        if (active) setError("Status provider tidak tersedia.");
-      });
+    loadProviders().catch(() => {
+      if (active) setError("Status provider tidak tersedia.");
+    });
     return () => {
       active = false;
     };
@@ -370,6 +516,97 @@ export function ProviderSettings() {
     }
   }
 
+  async function claudeRequest(
+    body: Record<string, string>,
+  ): Promise<ProviderApiResult> {
+    const response = await fetch("/api/providers", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const result = (await response.json()) as ProviderApiResult;
+    if (!response.ok) {
+      throw Object.assign(
+        new Error(result.message ?? "Permintaan login Claude Code gagal."),
+        { outcome: result.outcome },
+      );
+    }
+    return result;
+  }
+
+  async function beginClaudeLogin() {
+    setClaudeAction("login");
+    setClaudeMessage(null);
+    setClaudeMessageFailed(false);
+    setClaudeCode("");
+    try {
+      const result = await claudeRequest({ action: "claude-login-start" });
+      if (!result.claudeLogin) throw new Error("Login Claude Code gagal dimulai.");
+      setClaudeLogin(result.claudeLogin);
+    } catch (cause) {
+      setClaudeLogin(undefined);
+      setClaudeMessage(
+        cause instanceof Error ? cause.message : "Login Claude Code gagal dimulai.",
+      );
+      setClaudeMessageFailed(true);
+    } finally {
+      setClaudeAction(null);
+    }
+  }
+
+  async function submitClaudeCode() {
+    if (!claudeLogin || !claudeCode.trim()) return;
+    setClaudeAction("submit");
+    setClaudeMessage(null);
+    setClaudeMessageFailed(false);
+    try {
+      const result = await claudeRequest({
+        action: "claude-login-submit",
+        loginId: claudeLogin.loginId,
+        code: claudeCode.trim(),
+      });
+      if (result.claudeAccount) setClaudeAccount(result.claudeAccount);
+      setClaudeLogin(undefined);
+      setClaudeCode("");
+      setClaudeMessage(result.message ?? "Login Claude Code berhasil.");
+      setClaudeMessageFailed(result.outcome !== "login_succeeded");
+      await loadProviders();
+    } catch (cause) {
+      // The server closes the login unless only the code format was wrong.
+      if ((cause as { outcome?: string }).outcome !== "login_code_invalid") {
+        setClaudeLogin(undefined);
+        setClaudeCode("");
+      }
+      setClaudeMessage(
+        cause instanceof Error ? cause.message : "Login Claude Code gagal.",
+      );
+      setClaudeMessageFailed(true);
+    } finally {
+      setClaudeAction(null);
+      notifyProviderStatusRefresh();
+    }
+  }
+
+  async function logoutClaude() {
+    setClaudeAction("logout");
+    setClaudeMessage(null);
+    setClaudeMessageFailed(false);
+    try {
+      const result = await claudeRequest({ action: "claude-logout" });
+      if (result.claudeAccount) setClaudeAccount(result.claudeAccount);
+      setClaudeMessage(result.message ?? null);
+      await loadProviders();
+    } catch (cause) {
+      setClaudeMessage(
+        cause instanceof Error ? cause.message : "Logout Claude Code gagal.",
+      );
+      setClaudeMessageFailed(true);
+    } finally {
+      setClaudeAction(null);
+      notifyProviderStatusRefresh();
+    }
+  }
+
   async function verifyCodexTarget() {
     if (selectedCodexModelVerified) {
       setCodexMessage(
@@ -380,11 +617,6 @@ export function ProviderSettings() {
     }
     if (!codexVerificationAvailable) return;
     setCodexAction("verify");
-    setCapabilityCampaigns((current) => {
-      const next = { ...current };
-      delete next.codex_app_server;
-      return next;
-    });
     setCodexMessage(null);
     setCodexMessageFailed(false);
     try {
@@ -392,8 +624,9 @@ export function ProviderSettings() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          action: "codex-verify",
-          model: selectedCodexModel,
+          action:
+            mainTarget === "claude_cli" ? "claude-target-verify" : "codex-verify",
+          model: selectedMainModel,
         }),
       });
       const result = (await response.json()) as ProviderApiResult;
@@ -403,8 +636,8 @@ export function ProviderSettings() {
       setCodexMessage(
         result.message ??
           (response.ok
-            ? "Verifikasi Codex selesai."
-            : "Verifikasi Codex tidak berhasil."),
+            ? `Verifikasi ${mainName} selesai.`
+            : `Verifikasi ${mainName} tidak berhasil.`),
       );
       setCodexMessageFailed(!response.ok || result.outcome !== "verified");
       if (!result.providers) await loadProviders();
@@ -412,7 +645,7 @@ export function ProviderSettings() {
       setCodexMessage(
         cause instanceof Error
           ? cause.message
-          : "Verifikasi Codex tidak dapat dihubungi.",
+          : `Verifikasi ${mainName} tidak dapat dihubungi.`,
       );
       setCodexMessageFailed(true);
     } finally {
@@ -421,440 +654,398 @@ export function ProviderSettings() {
     }
   }
 
-  async function verifyCampusConnection() {
-    if (projectPrerequisite !== "satisfied") return;
-    setVerifying(true);
-    setCapabilityCampaigns((current) => {
-      const next = { ...current };
-      delete next.campus_gateway;
-      return next;
-    });
-    setVerificationMessage(
-      "Mengirim satu request kecil ke Gateway Kampus…",
-    );
-    setVerificationFailed(false);
-    try {
-      const response = await fetch("/api/providers", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(CAMPUS_VERIFICATION_TIMEOUT_MS),
-      });
-      const result = (await response.json()) as ProviderApiResult;
-      if (result.providers) setProviders(result.providers);
-      if (result.outcome === "no_active_projects")
-        setProjectPrerequisite("missing");
-      setVerificationFailed(!response.ok || result.outcome !== "verified");
-      setVerificationMessage(
-        result.message ??
-          (response.ok
-            ? "Verifikasi selesai."
-            : "Verifikasi tidak berhasil. Detail sensitif tidak ditampilkan."),
-      );
-      if (!result.providers) await loadProviders();
-    } catch (cause) {
-      setVerificationFailed(true);
-      setVerificationMessage(
-        cause instanceof DOMException && cause.name === "TimeoutError"
-          ? "Verifikasi melewati batas waktu. Status mungkin sudah tersimpan; periksa status sebelum mencoba lagi."
-          : "Verifikasi tidak dapat dihubungi. Detail server tidak ditampilkan.",
-      );
-      void loadProviders().catch(() => undefined);
-    } finally {
-      setVerifying(false);
-      notifyProviderStatusRefresh();
-    }
-  }
-
-  async function runCapabilityCampaign(provider: CampaignProvider) {
-    setCampaignAction(provider);
-    setCampaignMessage(null);
-    try {
-      const body =
-        provider === "campus_gateway"
-          ? { action: "campus-capability-campaign" }
-          : {
-              action: "codex-capability-campaign",
-              model: selectedCodexModel,
-            };
-      const response = await fetch("/api/providers", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const result = (await response.json()) as ProviderApiResult;
-      if (result.providers) applyProviderResult(result);
-      if (result.campaign) {
-        setCapabilityCampaigns((current) => ({
-          ...current,
-          [provider]: result.campaign,
-        }));
-        setCampaignMessage({
-          provider,
-          text: `${result.message ?? result.campaign.reason} (${result.campaign.attemptedInferenceCalls}/${result.campaign.plannedInferenceCalls} panggilan dicoba.)`,
-          failed: !response.ok || result.campaign.status !== "completed",
-        });
-      } else {
-        setCampaignMessage({
-          provider,
-          text: result.message ?? "Receipt kampanye tidak tersedia.",
-          failed: true,
-        });
-      }
-      if (!result.providers) await loadProviders();
-    } catch (cause) {
-      setCampaignMessage({
-        provider,
-        text:
-          cause instanceof Error
-            ? cause.message
-            : "Kampanye tidak dapat dihubungi.",
-        failed: true,
-      });
-      try {
-        await loadProviders();
-      } catch {
-        // Keep the last provider state visible if the refresh also fails.
-      }
-    } finally {
-      setCampaignAction(null);
-      notifyProviderStatusRefresh();
-    }
-  }
-
   if (error)
     return (
-      <p className="error-message" role="alert">
-        {error}
-      </p>
-    );
-
-  const campusConfigured = providers.some(
-    (provider) =>
-      provider.provider === "campus_gateway" &&
-      provider.status !== "unavailable",
-  );
-  const codexCampaignAvailable =
-    projectPrerequisite === "satisfied" &&
-    Boolean(selectedCodexModel) &&
-    codexModels.some((model) => model.id === selectedCodexModel) &&
-    providers.some(
-      (provider) =>
-        provider.provider === "codex_app_server" &&
-        provider.status !== "unavailable",
-    ) &&
-    codexLogin?.status !== "pending";
-
-  return (
-    <section aria-label="Status provider">
-      <div>
+      <div className="stack">
+        <p className="error-message provider-error-callout" role="alert">
+          {error}
+        </p>
         <Button
           type="button"
-          onClick={verifyCampusConnection}
-          disabled={
-            verifying ||
-            campaignAction !== null ||
-            !campusConfigured ||
-            projectPrerequisite !== "satisfied"
-          }
-          aria-label="Verifikasi koneksi gateway kampus"
+          variant="secondary"
+          disabled={retryingProviders}
+          onClick={() => void retryProviderLoad()}
         >
-          {verifying ? "Memverifikasi…" : "Verifikasi koneksi kampus"}
+          {retryingProviders ? "Memuat status…" : "Coba lagi"}
         </Button>
-        {projectPrerequisite === "missing" ? (
-          <p className="helper" role="status">
-            Verifikasi provider memerlukan proyek aktif untuk menyimpan bukti.{" "}
-            <Link className="knowledge-link" href="/overview">
-              Buat proyek di Overview
-            </Link>
-            .
-          </p>
-        ) : projectPrerequisite === "unknown" ? (
-          <p className="helper" role="status">
-            Status proyek tidak tersedia. Verifikasi provider dinonaktifkan
-            sampai statusnya dapat diperiksa.
-          </p>
-        ) : null}
-        <p
-          className="helper"
-          role={
-            verificationMessage
-              ? verificationFailed
-                ? "alert"
-                : "status"
-              : undefined
-          }
-          aria-live="polite"
-        >
-          {verificationMessage ??
-            "Tindakan ini mengirim satu request chat kecil. Tidak ada retry otomatis."}
-        </p>
       </div>
-      <div className="provider-grid">
-        {providers.map((provider) => (
-          <Card key={`${provider.provider}:${provider.role}`}>
-            <CardHeader>
-              <div className="card-heading-row">
-                <div>
-                  <CardTitle>
-                    {provider.provider === "campus_gateway"
-                      ? "Gateway kampus"
-                      : provider.provider === "codex_app_server"
-                        ? "Codex app-server"
-                        : provider.provider}
-                  </CardTitle>
-                  <CardDescription>
-                    {provider.endpointLabel ?? "Endpoint tidak tersedia"}
-                  </CardDescription>
-                </div>
-                <Badge
-                  variant={
-                    provider.status === "verified"
-                      ? "success"
-                      : provider.status === "configured_unverified"
-                        ? "warning"
-                        : "muted"
-                  }
-                >
-                  {statusLabel(provider.status)}
-                </Badge>
+    );
+
+  const mainStatus = !activeProjectId
+    ? null
+    : selectedCodexModelVerified
+      ? "verified"
+      : (mainTargetState?.status ?? "unknown");
+
+  return (
+    <section aria-label="Model utama dan akun" className="provider-settings">
+      <Card className={pick.settingsCard}>
+        <CardHeader className={pick.settingsHeader}>
+          <div>
+            <CardTitle>Model utama</CardTitle>
+            <CardDescription>
+              Model yang menjawab prompt di Workspace, optimasi, eksperimen, dan
+              draf file.
+            </CardDescription>
+          </div>
+          {mainStatus ? (
+            <Badge
+              variant={
+                mainStatus === "verified"
+                  ? "success"
+                  : mainStatus === "configured_unverified"
+                    ? "warning"
+                    : "muted"
+              }
+            >
+              {statusLabel(mainStatus as ProviderConnectionState["status"])}
+            </Badge>
+          ) : null}
+        </CardHeader>
+        <CardContent className={pick.settingsBody}>
+          {!activeProjectId ? (
+            <p className={pick.inlineNote} role="status">
+              Pilih atau buat proyek untuk mengatur model utama.
+            </p>
+          ) : (
+            <>
+              <div className={pick.selectedModel}>
+                <span className={pick.selectedEyebrow}>Dipakai sekarang</span>
+                <span className={pick.selectedValue}>
+                  {mainName} <span aria-hidden="true">/</span>{" "}
+                  <code>
+                    {mainTargetState?.status === "verified"
+                      ? (mainTargetState.requestedModel ?? "Model belum dipilih")
+                      : "Belum terverifikasi"}
+                  </code>
+                </span>
               </div>
-            </CardHeader>
-            <CardContent>
-              <div className="provider-facts">
-                <div>
-                  <span>Peran</span>
-                  <span>{roleLabel(provider.role)}</span>
+              <div className={pick.settingsFields}>
+                <div className="field">
+                  <label htmlFor="main-target-provider">Penyedia</label>
+                  <select
+                    id="main-target-provider"
+                    className="input"
+                    value={mainTarget}
+                    onChange={(event) =>
+                      void selectMainTarget(
+                        event.target.value === "claude_cli"
+                          ? "claude_cli"
+                          : "codex_app_server",
+                      )
+                    }
+                    disabled={savingMain || codexAction !== null}
+                  >
+                    <option value="codex_app_server">
+                      Codex (akun ChatGPT)
+                    </option>
+                    <option value="claude_cli">Claude Code (akun Claude)</option>
+                  </select>
                 </div>
-                <div>
-                  <span>Model diminta</span>
-                  <span className="mono">
-                    {provider.requestedModel ?? "Tidak dikonfigurasi"}
+                <div className="field">
+                  <label htmlFor="main-target-model">Model</label>
+                  <select
+                    id="main-target-model"
+                    className="input"
+                    value={selectedMainModel}
+                    onChange={(event) => {
+                      setSelectedCodexModel(event.target.value);
+                      setCodexMessage(null);
+                    }}
+                    disabled={
+                      savingMain || codexAction !== null || !mainModels.length
+                    }
+                  >
+                    {mainModels.length ? (
+                      mainModels.map((model) => (
+                        <option key={model.id} value={model.id}>
+                          {model.displayName === model.id
+                            ? model.id
+                            : `${model.displayName} (${model.id})`}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="">Login akun {mainName} dulu</option>
+                    )}
+                  </select>
+                </div>
+              </div>
+              <div className={pick.settingsActions}>
+                <div className={pick.actionCopy}>
+                  <span>
+                    {mainTargetState?.reason ??
+                      "Status model utama belum dimuat."}
                   </span>
                 </div>
-                <div>
-                  <span>Model respons terakhir</span>
-                  <span className="mono">
-                    {provider.responseModel ?? "Tidak tersedia"}
-                  </span>
-                </div>
-                <div>
-                  <span>Terakhir diperiksa</span>
-                  <span>{provider.checkedAt ?? "Belum diperiksa"}</span>
-                </div>
-              </div>
-              <p className="helper provider-reason">
-                {provider.reason ??
-                  "Capability tetap unknown sampai diuji dengan bukti runtime."}
-              </p>
-              {provider.provider === "codex_app_server" ? (
-                <div className="stack">
-                  {codexModels.length ? (
-                    <div className="field">
-                      <label htmlFor="codex-target-model">
-                        Model target Codex
-                      </label>
-                      <select
-                        id="codex-target-model"
-                        className="input"
-                        value={selectedCodexModel}
-                        onChange={(event) =>
-                          setSelectedCodexModel(event.target.value)
-                        }
-                        disabled={codexAction !== null}
-                      >
-                        {codexModels.map((model) => (
-                          <option key={model.id} value={model.id}>
-                            {model.displayName} ({model.id})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : null}
-                  {codexLogin?.status === "pending" ? (
-                    <div className="helper" role="status">
-                      <p>Buka login ChatGPT resmi, lalu masukkan kode ini:</p>
-                      <p className="mono" aria-label="Kode login Codex">
-                        {codexLogin.userCode}
-                      </p>
-                      <a
-                        className="knowledge-link"
-                        href={codexLogin.verificationUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Buka halaman login Codex
-                      </a>
-                    </div>
-                  ) : null}
-                  <div className="form-row">
+                <div className={pick.actionButtons}>
+                  {selectedCodexModelVerified ? (
+                    <Badge variant="success">Siap dipakai</Badge>
+                  ) : (
                     <Button
                       type="button"
-                      variant="secondary"
-                      onClick={beginCodexLogin}
+                      onClick={verifyCodexTarget}
                       disabled={
-                        codexAction !== null || codexLogin?.status === "pending"
+                        codexAction !== null ||
+                        savingMain ||
+                        !codexVerificationAvailable
                       }
                     >
-                      {codexAction === "login"
-                        ? "Menyiapkan login…"
-                        : "Login Codex"}
+                      {codexAction === "verify"
+                        ? "Memverifikasi…"
+                        : `Verifikasi ${mainName}`}
                     </Button>
-                    {selectedCodexModelVerified ? (
-                      <Badge variant="success">Codex terverifikasi</Badge>
-                    ) : (
-                      <Button
-                        type="button"
-                        onClick={verifyCodexTarget}
-                        disabled={
-                          codexAction !== null ||
-                          campaignAction !== null ||
-                          !codexVerificationAvailable ||
-                          provider.status === "unavailable"
-                        }
-                      >
-                        {codexAction === "verify"
-                          ? "Memverifikasi…"
-                          : "Verifikasi Codex"}
-                      </Button>
-                    )}
-                  </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() =>
-                      void runCapabilityCampaign("codex_app_server")
-                    }
-                    disabled={
-                      verifying ||
-                      codexAction !== null ||
-                      campaignAction !== null || !codexCampaignAvailable
-                    }
-                  >
-                    {campaignAction === "codex_app_server"
-                      ? "Menjalankan kampanye Codex…"
-                      : "Kampanye verifikasi lengkap Codex"}
-                  </Button>
-                  <p className="helper">
-                    3 turn maksimum: dua input terstruktur identik untuk
-                    streaming, usage, dan cache; satu turn untuk uji batal dan
-                    interrupt. Native tool tetap ditolak kebijakan PromptLab.
-                    Budget lengkap diperiksa sebelum turn pertama.
-                  </p>
-                  <p
-                    className="helper"
-                    role={
-                      codexMessage
-                        ? codexMessageFailed
-                          ? "alert"
-                          : "status"
-                        : undefined
-                    }
-                    aria-live="polite"
-                  >
-                    {codexMessage ??
-                      (selectedCodexModelVerified
-                        ? "Model terpilih sudah terverifikasi dan dapat digunakan tanpa verifikasi baru."
-                        : "Verifikasi mengirim satu panggilan kecil tanpa retry otomatis dan mencatat pemakaian budget campaign.")}
-                  </p>
+                  )}
                 </div>
-              ) : null}
-              {provider.provider === "campus_gateway" ? (
-                <div className="stack">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => void runCapabilityCampaign("campus_gateway")}
-                    disabled={
-                      verifying ||
-                      codexAction !== null ||
-                      campaignAction !== null ||
-                      !campusConfigured ||
-                      projectPrerequisite !== "satisfied"
-                    }
-                  >
-                    {campaignAction === "campus_gateway"
-                      ? "Menjalankan kampanye gateway…"
-                      : "Kampanye verifikasi lengkap gateway"}
-                  </Button>
-                  <p className="helper">
-                    4 panggilan maksimum: dua request streaming identik dengan
-                    schema, satu forced tool call yang tidak dijalankan, dan
-                    satu uji batal lokal. Gateway tidak menyediakan probe
-                    kuota atau pembatalan remote pada adapter ini. Budget
-                    lengkap diperiksa sebelum request pertama.
-                  </p>
-                </div>
-              ) : null}
-              {campaignMessage?.provider === provider.provider ? (
+              </div>
+              <p className={pick.usageNote}>
+                Verifikasi mengirim satu permintaan kecil memakai kuota akun{" "}
+                {mainTarget === "claude_cli" ? "Claude" : "ChatGPT"}. Model
+                effort dipilih per pesan di Workspace.
+              </p>
+              {codexMessage ? (
                 <p
-                  className="helper"
-                  role={campaignMessage.failed ? "alert" : "status"}
+                  className={
+                    codexMessageFailed ? pick.inlineError : pick.inlineNote
+                  }
+                  role={codexMessageFailed ? "alert" : "status"}
                   aria-live="polite"
                 >
-                  {campaignMessage.text}
+                  {codexMessage}
                 </p>
               ) : null}
-              <div className="capability-grid">
-                {Object.entries(
-                  capabilityCampaigns[
-                    provider.provider as CampaignProvider
-                  ]?.capabilities ?? provider.capabilities,
-                ).map(
-                  ([name, evidence]) => (
-                    <div key={name} className="capability-row">
-                      {evidence.status === "policy_restricted" ||
-                      evidence.status === "not_exposed" ? (
-                        <Shield size={15} aria-hidden="true" />
-                      ) : evidence.status === "supported" ? (
-                        <CheckCircle2 size={15} aria-hidden="true" />
-                      ) : (
-                        <CircleHelp size={15} aria-hidden="true" />
-                      )}
-                      <div className="capability-copy">
-                        <span>{labels[name] ?? name}</span>
-                        {evidence.reason ? (
-                          <span className="capability-reason">
-                            {evidence.reason}
-                          </span>
-                        ) : null}
-                      </div>
-                      <Badge
-                        variant={
-                          evidence.status === "supported"
-                            ? "success"
-                            : evidence.status === "policy_restricted"
-                              ? "warning"
-                              : evidence.status === "not_exposed"
-                                ? "warning"
-                                : evidence.status === "unsupported" ||
-                                    evidence.status === "failed"
-                                ? "danger"
-                                : "muted"
-                        }
-                      >
-                        {capabilityLabel(evidence.status)}
-                      </Badge>
-                    </div>
-                  ),
-                )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="account-card">
+        <CardHeader>
+          <CardTitle>Akun</CardTitle>
+          <CardDescription>
+            Login langganan untuk Codex dan Claude Code. Sesi disimpan di server
+            dan tidak ditampilkan di halaman ini.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="account-list">
+          <div className="account-row">
+            <div className="account-copy">
+              <strong>Codex</strong>
+              <span className="helper">
+                {codexAccountReady
+                  ? "Akun ChatGPT terhubung."
+                  : "Belum login. Login memakai akun ChatGPT, terpisah dari OpenAI API."}
+              </span>
+            </div>
+            <Badge variant={codexAccountReady ? "success" : "muted"}>
+              {codexAccountReady ? "Terhubung" : "Belum login"}
+            </Badge>
+            <div className="account-actions">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={beginCodexLogin}
+                disabled={
+                  codexAction !== null || codexLogin?.status === "pending"
+                }
+              >
+                {codexAction === "login"
+                  ? "Menyiapkan login…"
+                  : codexAccountReady
+                    ? "Login ulang"
+                    : "Login Codex"}
+              </Button>
+            </div>
+            {codexLogin?.status === "pending" ? (
+              <div className="account-flow helper" role="status">
+                <p>Buka login ChatGPT resmi, lalu masukkan kode ini:</p>
+                <p className="mono" aria-label="Kode login Codex">
+                  {codexLogin.userCode}
+                </p>
+                <Button asChild>
+                  <a
+                    href={codexLogin.verificationUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Buka halaman login Codex
+                  </a>
+                </Button>
               </div>
-            </CardContent>
-          </Card>
-        ))}
-        {providers.length === 0 ? (
-          <Card>
-            <CardHeader>
-              <CardTitle>Status provider belum dimuat</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="helper">
-                Periksa konfigurasi backend. Secret tidak ditampilkan pada UI.
-              </p>
-            </CardContent>
-          </Card>
-        ) : null}
-      </div>
+            ) : null}
+          </div>
+
+          <div className="account-row">
+            <div className="account-copy">
+              <strong>Claude Code</strong>
+              <span className="helper">
+                {claudeAccount?.source === "login" ? (
+                  <>
+                    Masuk sebagai{" "}
+                    <span className="mono">
+                      {claudeAccount.email ?? "akun Claude"}
+                    </span>
+                    {claudePlanLabel(claudeAccount.subscriptionType)
+                      ? ` (${claudePlanLabel(claudeAccount.subscriptionType)})`
+                      : ""}
+                  </>
+                ) : claudeAccount?.source === "token" ? (
+                  "Memakai token Claude Code dari konfigurasi server."
+                ) : (
+                  "Belum login. Login memakai langganan Claude (Pro atau Max), bukan API berbayar."
+                )}
+              </span>
+            </div>
+            <Badge variant={claudeAccountReady ? "success" : "muted"}>
+              {claudeAccountReady ? "Terhubung" : "Belum login"}
+            </Badge>
+            <div className="account-actions">
+              {claudeAccount?.source === "login" ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={logoutClaude}
+                  disabled={claudeAction !== null}
+                >
+                  {claudeAction === "logout" ? "Keluar…" : "Logout"}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={beginClaudeLogin}
+                  disabled={
+                    claudeAction !== null ||
+                    claudeAccount?.loginAvailable === false
+                  }
+                >
+                  {claudeAction === "login"
+                    ? "Menyiapkan login…"
+                    : claudeLogin
+                      ? "Ulangi login"
+                      : "Login Claude Code"}
+                </Button>
+              )}
+            </div>
+            {claudeLogin ? (
+              <div className="account-flow" role="status">
+                <div className="helper">
+                  <p>
+                    1. Buka halaman login Claude dan masuk dengan akun
+                    berlangganan.
+                  </p>
+                  <p>2. Salin kode yang muncul setelah login.</p>
+                  <p>3. Tempel kodenya di bawah, lalu kirim.</p>
+                </div>
+                <div className="form-row">
+                  <Button asChild>
+                    <a
+                      href={claudeLogin.authorizeUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Buka halaman login Claude
+                    </a>
+                  </Button>
+                </div>
+                <form
+                  className="field"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void submitClaudeCode();
+                  }}
+                >
+                  <label htmlFor="claude-login-code">
+                    Kode dari halaman Claude
+                  </label>
+                  <div className="form-row">
+                    <input
+                      id="claude-login-code"
+                      className="input mono"
+                      value={claudeCode}
+                      onChange={(event) => setClaudeCode(event.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={claudeAction !== null}
+                    />
+                    <Button
+                      type="submit"
+                      disabled={claudeAction !== null || !claudeCode.trim()}
+                    >
+                      {claudeAction === "submit"
+                        ? "Memeriksa kode…"
+                        : "Kirim kode"}
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            ) : null}
+          </div>
+          {claudeMessage ? (
+            <p
+              className="helper"
+              role={claudeMessageFailed ? "alert" : "status"}
+              aria-live="polite"
+            >
+              {claudeMessage}
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {otherProviders.length ? (
+        <details className="provider-diagnostics">
+          <summary>Detail koneksi layanan lain</summary>
+          <div className="provider-grid">
+            {otherProviders.map((provider) => (
+              <Card key={`${provider.provider}:${provider.role}`}>
+                <CardHeader>
+                  <div className="card-heading-row">
+                    <div>
+                      <CardTitle>
+                        {provider.provider === "campus_gateway"
+                          ? "Gateway kampus"
+                          : provider.provider}
+                      </CardTitle>
+                      <CardDescription>
+                        {roleLabel(provider.role)}
+                      </CardDescription>
+                    </div>
+                    <Badge
+                      variant={
+                        provider.status === "verified"
+                          ? "success"
+                          : provider.status === "configured_unverified"
+                            ? "warning"
+                            : "muted"
+                      }
+                    >
+                      {statusLabel(provider.status)}
+                    </Badge>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="provider-facts">
+                    <div>
+                      <span>Model</span>
+                      <span className="mono">
+                        {provider.requestedModel ?? "Tidak dikonfigurasi"}
+                      </span>
+                    </div>
+                    <div>
+                      <span>Terakhir diperiksa</span>
+                      <span>{provider.checkedAt ?? "Belum diperiksa"}</span>
+                    </div>
+                  </div>
+                  <p className="helper provider-reason">
+                    {provider.reason ?? "Kemampuan belum diperiksa."}
+                  </p>
+                  <CapabilitySummary capabilities={provider.capabilities} />
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </details>
+      ) : null}
     </section>
   );
 }

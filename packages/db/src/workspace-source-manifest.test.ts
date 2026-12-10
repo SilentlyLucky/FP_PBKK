@@ -56,11 +56,23 @@ describe("Workspace source manifest", () => {
     expect(
       parseWorkspaceSourceManifest({
         ...manifest,
-        sources: Array.from({ length: 21 }, () => manifest.sources[0]),
+        sources: Array.from({ length: 256 }, () => manifest.sources[0]),
+      }),
+    ).not.toBeNull();
+    expect(
+      parseWorkspaceSourceManifest({
+        ...manifest,
+        sources: Array.from({ length: 257 }, () => manifest.sources[0]),
       }),
     ).toBeNull();
     expect(
       parseWorkspaceSourceManifest({ ...manifest, format: "legacy" }),
+    ).toBeNull();
+    expect(
+      parseWorkspaceSourceManifest({
+        ...manifest,
+        sources: [{ ...manifest.sources[0], sourcePermission: "local_only" }],
+      }),
     ).toBeNull();
   });
 
@@ -174,6 +186,25 @@ describe("Workspace source manifest", () => {
         },
       ]),
     ).toBe(false);
+    expect(
+      workspaceSourceManifestMatchesCurrent(
+        [
+          {
+            ...expected[0],
+            sourcePermission: "local_only",
+          },
+        ] as unknown as typeof expected,
+        [
+          {
+            documentId: sourceA,
+            documentVersionId: versionA,
+            documentVersion: 4,
+            checksum: checksumA,
+            permission: "campus_indexer_allowed",
+          },
+        ],
+      ),
+    ).toBe(false);
     expect(workspaceSourceManifestMatchesCurrent(expected, [])).toBe(false);
   });
 
@@ -195,6 +226,13 @@ describe("Workspace source manifest", () => {
     await expect(
       isWorkspaceSourceManifestCurrent(
         databaseWithRows([sourceRow({ checksum: "c".repeat(64) })]),
+        "project-a",
+        captured.manifest,
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      isWorkspaceSourceManifestCurrent(
+        databaseWithRows([sourceRow({ permission: "local_only" })]),
         "project-a",
         captured.manifest,
       ),

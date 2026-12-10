@@ -43,6 +43,17 @@ vi.mock("@promptlab/providers/codex", async (importOriginal) => {
   };
 });
 
+vi.mock("@promptlab/providers/campus-verification", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@promptlab/providers/campus-verification")
+    >();
+  return {
+    ...actual,
+    campusVerificationMatchesConfiguration: () => true,
+  };
+});
+
 import { schema } from "@promptlab/db";
 import { POST } from "./route.js";
 
@@ -110,6 +121,8 @@ function createDatabase(state: FakeDatabaseState) {
             text: "Jelaskan kebijakan berdasarkan sumber.",
           },
         ];
+      if (table === schema.projects)
+        return [{ optimizerProvider: "campus_gateway", optimizerModel: null }];
       if (table === schema.documents)
         return [
           {
@@ -237,12 +250,15 @@ describe("Workspace run source-manifest persistence", () => {
   let state: FakeDatabaseState;
   let originalCampusKey: string | undefined;
   let originalCampusModel: string | undefined;
+  let originalCampusModels: string | undefined;
 
   beforeEach(() => {
     originalCampusKey = process.env.PROMPTLAB_CAMPUS_API_KEY;
     originalCampusModel = process.env.PROMPTLAB_CAMPUS_MODEL;
+    originalCampusModels = process.env.PROMPTLAB_CAMPUS_MODELS;
     process.env.PROMPTLAB_CAMPUS_API_KEY = "test-campus-key";
     process.env.PROMPTLAB_CAMPUS_MODEL = "campus-test-model";
+    process.env.PROMPTLAB_CAMPUS_MODELS = "";
     state = {
       captureResult: { ok: true, manifest: sourceManifest },
       insertedRunRows: [],
@@ -274,6 +290,12 @@ describe("Workspace run source-manifest persistence", () => {
         requestedModel: targetModel,
         reasoningEffort: "high",
         reasoningEffortMode: "selected",
+      },
+      optimizerSelection: {
+        provider: "campus_gateway",
+        model: "campus-test-model",
+        connectionId: "6d5a5412-7abe-4a48-b733-4e41508c9fc0",
+        credentialFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
       },
     });
     expect(state.runEvents).toHaveLength(1);
@@ -550,5 +572,8 @@ describe("Workspace run source-manifest persistence", () => {
     if (originalCampusModel === undefined)
       delete process.env.PROMPTLAB_CAMPUS_MODEL;
     else process.env.PROMPTLAB_CAMPUS_MODEL = originalCampusModel;
+    if (originalCampusModels === undefined)
+      delete process.env.PROMPTLAB_CAMPUS_MODELS;
+    else process.env.PROMPTLAB_CAMPUS_MODELS = originalCampusModels;
   });
 });

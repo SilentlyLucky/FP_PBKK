@@ -63,6 +63,26 @@ describe("remote failure outcome classification", () => {
         remoteRequestActive: true,
       }),
     ).toBe(false);
+    expect(
+      classifyRemoteOutcomeUnknown({
+        code: "API_MODEL_NETWORK_ERROR",
+        remoteRequestActive: true,
+      }),
+    ).toBe(true);
+    expect(
+      classifyRemoteOutcomeUnknown({
+        code: "API_MODEL_HTTP_ERROR",
+        providerHttpStatus: 503,
+        remoteRequestActive: true,
+      }),
+    ).toBe(true);
+    expect(
+      classifyRemoteOutcomeUnknown({
+        code: "API_MODEL_HTTP_ERROR",
+        providerHttpStatus: 429,
+        remoteRequestActive: true,
+      }),
+    ).toBe(false);
   });
 
   it("does not classify a local failure as an unknown remote outcome", () => {

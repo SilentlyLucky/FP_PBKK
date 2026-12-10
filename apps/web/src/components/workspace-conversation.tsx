@@ -1,6 +1,16 @@
 "use client";
 
-import type { ProviderConnectionState } from "@promptlab/contracts";
+import {
+  findMainTarget,
+  mainTargetLabel,
+  mainTargetModels,
+  mainTargetProviderOf,
+  type MainTargetProvider,
+} from "@/lib/main-target";
+import {
+  MAX_WORKSPACE_SELECTED_SOURCE_IDS,
+  type ProviderConnectionState,
+} from "@promptlab/contracts";
 import {
   ArrowUpRight,
   BookOpenText,
@@ -20,17 +30,31 @@ import Link from "next/link";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 
 import { useProjectScope } from "@/components/project-scope";
+import {
+  fetchKnowledgeSourceSummariesByIds,
+  KnowledgeSourcePageControls,
+  type KnowledgeSourceSummary,
+  useKnowledgeSourcePage,
+} from "@/components/knowledge-source-page";
 import { LocalFileReview } from "@/components/local-file-review";
 import { LocalSourceBrowser } from "@/components/local-source-browser";
+import {
+  OptimizerModelQuickPicker,
+  optimizerProviderLabel,
+  useOptimizerSettings,
+} from "@/components/optimizer-model-picker";
 import { WorkspaceRunResult } from "@/components/workspace-run-result";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { createBrowserUuid } from "@/lib/browser-uuid";
+import { withWorkspaceSendLock } from "@/lib/workspace-send-lock";
 import {
   buildConversationPrompt,
   getActiveConversationSnapshot as readActiveConversationSnapshot,
@@ -51,12 +75,22 @@ import {
   type WorkspaceRunCreateRequest,
   type WorkspaceTurn,
 } from "@/lib/workspace-conversations";
-import { validateConversationSourceSelection } from "@/lib/workspace-conversation-consent";
+import {
+  validateConversationSourceSelection,
+  WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
+} from "@/lib/workspace-conversation-consent";
 
 import styles from "./workspace-conversation.module.css";
 
 interface ProviderPayload {
   providers?: ProviderConnectionState[];
+  mainTargetProvider?: string;
+  claudeModels?: Array<{
+    id: string;
+    displayName: string;
+    supportedReasoningEfforts?: string[];
+    defaultReasoningEffort?: string | null;
+  }>;
   codexModels?: Array<{
     id: string;
     displayName: string;
@@ -68,30 +102,20 @@ interface ProviderPayload {
 interface ProviderSnapshot {
   projectId: string;
   providers: ProviderConnectionState[];
+  mainTarget: MainTargetProvider;
   codexModels: NonNullable<ProviderPayload["codexModels"]>;
   error: string | null;
 }
 
-interface KnowledgeSource {
-  id: string;
-  displayName: string;
-  sourceKind: string;
-  permission: "local_only" | "campus_indexer_allowed";
-  deleted: boolean;
-  eligible: boolean;
-  version: number | null;
-  versionId: string | null;
-  extractStatus: string;
-  chunkCount: number;
-  semanticReadiness?: {
-    status: "ready" | "partial" | "stale" | "not_indexed" | "blocked";
-  } | null;
-}
+type KnowledgeSource = KnowledgeSourceSummary;
 
 interface SourceSnapshot {
   projectId: string;
+  sourceIdsKey: string;
+  lookupIdsKey: string | null;
   sources: KnowledgeSource[];
   error: string | null;
+  loading: boolean;
 }
 
 interface ConversationHistorySnapshot {
@@ -106,6 +130,35 @@ const emptyCodexModels: NonNullable<ProviderPayload["codexModels"]> = [];
 const emptyKnowledgeSources: KnowledgeSource[] = [];
 const getServerConversationsSnapshot = () => emptyWorkspaceConversations;
 const getServerActiveConversationSnapshot = () => null;
+
+function mergeKnowledgeSources(
+  ...sourceLists: KnowledgeSource[][]
+): KnowledgeSource[] {
+  const sourcesById = new Map<string, KnowledgeSource>();
+  for (const sources of sourceLists) {
+    for (const source of sources) sourcesById.set(source.id, source);
+  }
+  return [...sourcesById.values()];
+}
+
+function unavailableKnowledgeSource(id: string): KnowledgeSource {
+  return {
+    id,
+    displayName: "Sumber tidak tersedia",
+    sourceKind: "unknown",
+    permission: "local_only",
+    updatedAt: "",
+    deleted: true,
+    version: null,
+    versionId: null,
+    checksum: null,
+    eligible: false,
+    contentType: null,
+    wordCount: null,
+    extractStatus: "deleted",
+    chunkCount: 0,
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -173,7 +226,7 @@ function newConversation(
 ): WorkspaceConversation {
   const now = new Date().toISOString();
   return {
-    id: crypto.randomUUID(),
+    id: createBrowserUuid(),
     title: "Percakapan baru",
     updatedAt: now,
     preference,
@@ -248,6 +301,9 @@ function statusText(status: string): string {
 
 export function WorkspaceConversation() {
   const { activeProject, activeProjectId } = useProjectScope();
+  const optimizerSettingsState = useOptimizerSettings(activeProjectId);
+  const optimizerSettings = optimizerSettingsState.data;
+  const knowledgeSourcePage = useKnowledgeSourcePage(activeProjectId);
   const [providerSnapshot, setProviderSnapshot] =
     useState<ProviderSnapshot | null>(null);
   const [sourceSnapshot, setSourceSnapshot] = useState<SourceSnapshot | null>(
@@ -328,6 +384,9 @@ export function WorkspaceConversation() {
     null,
   );
   const [cancelingTurnId, setCancelingTurnId] = useState<string | null>(null);
+  const [retryingTurnId, setRetryingTurnId] = useState<string | null>(null);
+  const autoSubmitAfterRetryRef = useRef(false);
+  const autoRetriedTurnIdsRef = useRef(new Set<string>());
   const [conversationRunError, setConversationRunError] = useState<
     string | null
   >(null);
@@ -369,11 +428,12 @@ export function WorkspaceConversation() {
   const providers =
     currentProviderSnapshot?.providers ?? emptyProviderConnections;
   const codexModels = currentProviderSnapshot?.codexModels ?? emptyCodexModels;
-  const sources = currentSourceSnapshot?.sources ?? emptyKnowledgeSources;
+  const mainTarget: MainTargetProvider =
+    currentProviderSnapshot?.mainTarget ?? "codex_app_server";
+  const mainName = mainTargetLabel(mainTarget);
+  const pageSources = knowledgeSourcePage.sources;
   const providerError = currentProviderSnapshot?.error ?? null;
-  const sourceError = currentSourceSnapshot?.error ?? null;
   const providerLoading = Boolean(activeProjectId) && !currentProviderSnapshot;
-  const sourceLoading = Boolean(activeProjectId) && !currentSourceSnapshot;
   const conversationHistoryStatus = !activeProjectId
     ? "ready"
     : conversationHistorySnapshot?.projectId === activeProjectId
@@ -400,28 +460,146 @@ export function WorkspaceConversation() {
     activeConversation?.preference ?? pendingSettings.preference;
   const selectedSourceIds =
     activeConversation?.sourceIds ?? pendingSettings.sourceIds;
+  const selectedSourceIdsKey = JSON.stringify(
+    [...new Set(selectedSourceIds)].sort(),
+  );
+  const selectedSourceDetails = useMemo(() => {
+    const selectedIds = new Set(JSON.parse(selectedSourceIdsKey) as string[]);
+    return (
+      currentSourceSnapshot?.sources.filter((source) =>
+        selectedIds.has(source.id),
+      ) ?? emptyKnowledgeSources
+    );
+  }, [currentSourceSnapshot?.sources, selectedSourceIdsKey]);
+  const sources = mergeKnowledgeSources(selectedSourceDetails, pageSources);
+  const knownSourceIds = new Set([
+    ...pageSources.map((source) => source.id),
+    ...selectedSourceDetails.map((source) => source.id),
+  ]);
+  const unresolvedSelectedSourceIds = [...new Set(selectedSourceIds)].filter(
+    (id) => !knownSourceIds.has(id),
+  );
+  const unresolvedSelectedSourceIdsKey = JSON.stringify(
+    [...unresolvedSelectedSourceIds].sort(),
+  );
+  const sourceSnapshotMatchesSelection =
+    currentSourceSnapshot?.sourceIdsKey === selectedSourceIdsKey;
+  const selectedSourceErrorMatchesLookup =
+    currentSourceSnapshot?.lookupIdsKey === null ||
+    currentSourceSnapshot?.lookupIdsKey === unresolvedSelectedSourceIdsKey;
+  const sourceError =
+    knowledgeSourcePage.error ??
+    (sourceSnapshotMatchesSelection && selectedSourceErrorMatchesLookup
+      ? (currentSourceSnapshot?.error ?? null)
+      : null);
+  const sourceLoading =
+    !sourceError &&
+    (knowledgeSourcePage.loading ||
+      (sourceSnapshotMatchesSelection &&
+        Boolean(currentSourceSnapshot?.loading)) ||
+      (Boolean(activeProjectId) &&
+        !knowledgeSourcePage.loading &&
+        unresolvedSelectedSourceIds.length > 0));
   const selectedRetrievalStrategy =
     activeConversation?.retrievalStrategy ?? pendingSettings.retrievalStrategy;
-  const sourceSnapshotState = sourceLoading
-    ? "loading"
-    : sourceError
-      ? "failed"
+  const sourceSnapshotState = sourceError
+    ? "failed"
+    : sourceLoading
+      ? "loading"
       : "ready";
   const selectedSourceValidation = validateConversationSourceSelection(
     selectedSourceIds,
     sources,
     sourceSnapshotState,
   );
+  const sourceSelectionLimitExceeded =
+    new Set(selectedSourceIds).size > MAX_WORKSPACE_SELECTED_SOURCE_IDS;
+
+  useEffect(() => {
+    if (
+      !activeProjectId ||
+      knowledgeSourcePage.loading ||
+      knowledgeSourcePage.error
+    )
+      return;
+    const selectedIds = [...new Set(selectedSourceIds)];
+    if (!selectedIds.length) return;
+    const selectedIdsSet = new Set(selectedIds);
+    const knownIds = new Set([
+      ...pageSources.map((source) => source.id),
+      ...selectedSourceDetails.map((source) => source.id),
+    ]);
+    const unresolvedIds = selectedIds.filter((id) => !knownIds.has(id));
+    if (!unresolvedIds.length) {
+      return;
+    }
+
+    const projectId = activeProjectId;
+    const controller = new AbortController();
+    void fetchKnowledgeSourceSummariesByIds(
+      projectId,
+      unresolvedIds,
+      controller.signal,
+    )
+      .then(({ sources: resolvedSources, missingIds }) => {
+        if (controller.signal.aborted) return;
+        const unavailableSources = missingIds.map(unavailableKnowledgeSource);
+        setSourceSnapshot((previous) => ({
+          projectId,
+          sourceIdsKey: selectedSourceIdsKey,
+          lookupIdsKey: null,
+          sources: mergeKnowledgeSources(
+            previous?.projectId === projectId
+              ? previous.sources.filter((source) =>
+                  selectedIdsSet.has(source.id),
+                )
+              : [],
+            resolvedSources,
+            unavailableSources,
+          ),
+          error: null,
+          loading: false,
+        }));
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        setSourceSnapshot((previous) => ({
+          projectId,
+          sourceIdsKey: selectedSourceIdsKey,
+          lookupIdsKey: JSON.stringify([...unresolvedIds].sort()),
+          sources:
+            previous?.projectId === projectId
+              ? previous.sources.filter((source) =>
+                  selectedIdsSet.has(source.id),
+                )
+              : [],
+          error:
+            cause instanceof Error
+              ? cause.message
+              : "Daftar sumber tidak tersedia.",
+          loading: false,
+        }));
+      });
+    return () => controller.abort();
+  }, [
+    activeProjectId,
+    knowledgeSourcePage.error,
+    knowledgeSourcePage.loading,
+    pageSources,
+    selectedSourceDetails,
+    selectedSourceIdsKey,
+    selectedSourceIds,
+  ]);
   const blockingTurn =
     activeConversation?.turns.find((turn) =>
-      isConversationTurnBlocking(turn.status),
+      isConversationTurnBlocking(turn.status, turn.followUpWithoutResult),
     ) ?? null;
   const selectedProviderModel = codexModels.find(
     (model) =>
       model.id ===
       providers.find(
         (provider) =>
-          provider.provider === "codex_app_server" &&
+          provider.provider === mainTarget &&
           provider.role === "target" &&
           provider.status === "verified",
       )?.requestedModel,
@@ -451,33 +629,36 @@ export function WorkspaceConversation() {
     )
       ? selectedProviderModel.defaultReasoningEffort
       : undefined;
-  const codexTarget = providers.find(
-    (provider) =>
-      provider.provider === "codex_app_server" && provider.role === "target",
-  );
-  const campusOptimizer = providers.find(
-    (provider) =>
-      provider.provider === "campus_gateway" && provider.role === "optimizer",
-  );
+  const codexTarget = findMainTarget(providers, mainTarget);
   const codexModel = codexModels.find(
     (model) => model.id === codexTarget?.requestedModel,
   );
-  const senopatiReady =
-    campusOptimizer?.status === "verified" &&
-    Boolean(campusOptimizer.requestedModel);
+  const optimizerSelection = optimizerSettings?.selection ?? null;
+  const optimizerConnection = optimizerSettings?.connection ?? null;
+  const optimizerReady = Boolean(
+    optimizerSelection &&
+    optimizerConnection?.provider === optimizerSelection.provider &&
+    optimizerConnection.requestedModel === optimizerSelection.model &&
+    optimizerConnection.connectionStatus === "verified",
+  );
   const codexTargetReady =
     codexTarget?.status === "verified" &&
     Boolean(codexTarget.requestedModel) &&
     Boolean(codexModel);
-  const activeSources = sources.filter(
+  const sourceById = new Map(sources.map((source) => [source.id, source]));
+  const activeSources = pageSources.filter(
     (source) => !source.deleted && source.eligible && source.versionId,
   );
+  const pageSourceIds = new Set(pageSources.map((source) => source.id));
+  const selectedSourcesOnOtherPages = selectedSourceIds.flatMap((id) => {
+    if (pageSourceIds.has(id)) return [];
+    const source = sourceById.get(id);
+    return source ? [source] : [];
+  });
   const hybridRetrievalReady =
     selectedSourceIds.length > 0 &&
     selectedSourceIds.every((sourceId) => {
-      const source = activeSources.find(
-        (candidate) => candidate.id === sourceId,
-      );
+      const source = sourceById.get(sourceId);
       return ["ready", "partial"].includes(
         source?.semanticReadiness?.status ?? "",
       );
@@ -502,7 +683,8 @@ export function WorkspaceConversation() {
         setProviderSnapshot({
           projectId,
           providers: data.providers ?? [],
-          codexModels: data.codexModels ?? [],
+          mainTarget: mainTargetProviderOf(data),
+          codexModels: mainTargetModels(data),
           error: null,
         });
       })
@@ -511,44 +693,12 @@ export function WorkspaceConversation() {
           setProviderSnapshot({
             projectId,
             providers: [],
+            mainTarget: "codex_app_server",
             codexModels: [],
             error:
               cause instanceof Error
                 ? cause.message
                 : "Status provider tidak tersedia.",
-          });
-        }
-      });
-
-    void fetch(`/api/projects/${activeProjectId}/knowledge`, {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        const payload = await readResponse(response);
-        if (!response.ok)
-          throw new Error(
-            responseError(payload, "Daftar sumber tidak tersedia."),
-          );
-        if (current) {
-          setSourceSnapshot({
-            projectId,
-            sources: Array.isArray(payload.sources)
-              ? (payload.sources as KnowledgeSource[])
-              : [],
-            error: null,
-          });
-        }
-      })
-      .catch((cause: unknown) => {
-        if (current && !controller.signal.aborted) {
-          setSourceSnapshot({
-            projectId,
-            sources: [],
-            error:
-              cause instanceof Error
-                ? cause.message
-                : "Daftar sumber tidak tersedia.",
           });
         }
       });
@@ -929,20 +1079,47 @@ export function WorkspaceConversation() {
     }
   }
 
-  function updateSources(sourceIds: string[]) {
+  function updateSources(sourceIds: string[], toggledSource?: KnowledgeSource) {
+    const uniqueSourceIds = [...new Set(sourceIds)];
     const validation = validateConversationSourceSelection(
-      [...new Set(sourceIds)],
+      uniqueSourceIds,
       sources,
       sourceSnapshotState,
     );
     if (validation.issues.length) {
+      const limitIssue = validation.issues.find(
+        (issue) => issue.reason === WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
+      );
       setSendError(
-        "Pilihan sumber yang belum siap tidak disimpan. Hapus pilihan bermasalah atau muat ulang daftar sumber.",
+        limitIssue?.reason ??
+          "Pilihan sumber yang belum siap tidak disimpan. Hapus pilihan bermasalah atau muat ulang daftar sumber.",
       );
       return;
     }
     const unique = validation.allowedSourceIds;
     setSendError(null);
+    if (activeProjectId) {
+      const selectedIds = new Set(unique);
+      setSourceSnapshot((previous) => {
+        const existing =
+          previous?.projectId === activeProjectId ? previous.sources : [];
+        const retained = existing.filter((source) =>
+          selectedIds.has(source.id),
+        );
+        const selectedRecord =
+          toggledSource && selectedIds.has(toggledSource.id)
+            ? [toggledSource]
+            : [];
+        return {
+          projectId: activeProjectId,
+          sourceIdsKey: JSON.stringify([...selectedIds].sort()),
+          lookupIdsKey: null,
+          sources: mergeKnowledgeSources(retained, selectedRecord),
+          error: null,
+          loading: false,
+        };
+      });
+    }
     if (activeConversation) {
       commitConversation({
         ...activeConversation,
@@ -1072,24 +1249,40 @@ export function WorkspaceConversation() {
     setHistoryActionError(null);
   }
 
-  async function refreshSourcesForSend(projectId: string) {
+  async function refreshSourcesForSend(
+    projectId: string,
+    sourceIds: readonly string[],
+  ) {
+    const uniqueSourceIds = [...new Set(sourceIds)];
+    const sourceIdsKey = JSON.stringify([...uniqueSourceIds].sort());
+    const selectedIds = new Set(uniqueSourceIds);
+    setSourceSnapshot((previous) => ({
+      projectId,
+      sourceIdsKey,
+      lookupIdsKey: null,
+      sources:
+        previous?.projectId === projectId
+          ? previous.sources.filter((source) => selectedIds.has(source.id))
+          : [],
+      error: null,
+      loading: true,
+    }));
     try {
-      const response = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/knowledge`,
-        { cache: "no-store" },
-      );
-      const payload = await readResponse(response);
-      if (!response.ok) {
-        throw new Error(
-          responseError(payload, "Daftar sumber tidak tersedia."),
-        );
-      }
-      if (!Array.isArray(payload.sources)) {
-        throw new Error("Daftar sumber tidak dapat diverifikasi.");
-      }
-      const latestSources = payload.sources as KnowledgeSource[];
-      setSourceSnapshot({ projectId, sources: latestSources, error: null });
-      return latestSources;
+      const { sources: latestSources, missingIds } =
+        await fetchKnowledgeSourceSummariesByIds(projectId, sourceIds);
+      const resolvedSources = [
+        ...latestSources,
+        ...missingIds.map(unavailableKnowledgeSource),
+      ];
+      setSourceSnapshot({
+        projectId,
+        sourceIdsKey,
+        lookupIdsKey: null,
+        sources: resolvedSources,
+        error: null,
+        loading: false,
+      });
+      return resolvedSources;
     } catch (cause) {
       const detail =
         cause instanceof Error
@@ -1097,8 +1290,14 @@ export function WorkspaceConversation() {
           : "Daftar sumber tidak dapat diverifikasi.";
       setSourceSnapshot((previous) => ({
         projectId,
-        sources: previous?.projectId === projectId ? previous.sources : [],
+        sourceIdsKey,
+        lookupIdsKey: null,
+        sources:
+          previous?.projectId === projectId
+            ? previous.sources.filter((source) => selectedIds.has(source.id))
+            : [],
         error: detail,
+        loading: false,
       }));
       throw new Error(
         `Status sumber terbaru tidak dapat diperiksa. Tidak ada sumber yang dikirim. ${detail}`,
@@ -1145,6 +1344,51 @@ export function WorkspaceConversation() {
     }
   }
 
+  async function retryPausedRun(conversationId: string, turn: WorkspaceTurn) {
+    if (
+      !activeProjectId ||
+      !turn.runId ||
+      !turn.status.startsWith("paused_") ||
+      retryingTurnId === turn.id
+    ) {
+      return;
+    }
+    const projectId = activeProjectId;
+    setRetryingTurnId(turn.id);
+    setConversationRunError(null);
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(turn.runId)}/retry`,
+        { method: "POST", cache: "no-store" },
+      );
+      const payload = await readResponse(response);
+      const status = typeof payload.status === "string" ? payload.status : null;
+      if (!response.ok || !status) {
+        throw new Error(
+          responseError(payload, "Run yang tertahan belum dapat dicoba lagi."),
+        );
+      }
+      await updateTurn(conversationId, turn.id, { status }, projectId);
+      if (isConversationTurnBlocking(status)) return;
+      updateDraft(turn.userText);
+      if (payload.verified === false) {
+        setConversationRunError(
+          "Koneksi optimizer masih gagal diverifikasi. Pesan dikembalikan ke kotak ketik. Periksa Pengaturan, lalu kirim lagi.",
+        );
+        return;
+      }
+      autoSubmitAfterRetryRef.current = true;
+    } catch (cause) {
+      setConversationRunError(
+        cause instanceof Error
+          ? cause.message
+          : "Run yang tertahan belum dapat dicoba lagi.",
+      );
+    } finally {
+      setRetryingTurnId((current) => (current === turn.id ? null : current));
+    }
+  }
+
   async function submitMessage(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const submittedDraftRevision = draftRevisionRef.current;
@@ -1152,7 +1396,7 @@ export function WorkspaceConversation() {
     if (
       !userText ||
       !activeProjectId ||
-      !senopatiReady ||
+      !optimizerReady ||
       !codexTargetReady ||
       sendingRef.current
     )
@@ -1190,23 +1434,10 @@ export function WorkspaceConversation() {
     let runCreationConfirmedAbsent = false;
 
     try {
-      if (!navigator.locks) {
-        setSendError(
-          "Browser ini tidak menyediakan kunci lintas-tab. Buka Workspace di browser yang mendukung Web Locks sebelum mengirim.",
-        );
-        return;
-      }
-      await navigator.locks.request(
-        "promptlab-workspace-send:" + activeProjectId,
-        { mode: "exclusive", ifAvailable: true },
+      const lockResult = await withWorkspaceSendLock(
+        activeProjectId,
         async (lock) => {
-          if (!lock) {
-            setSendError(
-              "Workspace sedang mengirim pesan di tab lain. Tunggu, lalu periksa riwayat percakapan.",
-            );
-            return;
-          }
-
+          await lock.assertHeld();
           const latestConversations = readConversations(
             window.localStorage,
             activeProjectId,
@@ -1219,7 +1450,7 @@ export function WorkspaceConversation() {
             ? latestConversations.find((item) => item.id === latestActiveId)
             : null;
           const latestBlockingTurn = latestConversation?.turns.find((turn) =>
-            isConversationTurnBlocking(turn.status),
+            isConversationTurnBlocking(turn.status, turn.followUpWithoutResult),
           );
           if (latestBlockingTurn) {
             setSendError(
@@ -1246,12 +1477,18 @@ export function WorkspaceConversation() {
           const sourceIdsForRun = [...current.sourceIds];
           if (selectedSourceValidation.issues.length) {
             setSendError(
-              "Pilihan sumber belum siap digunakan. Hapus pilihan bermasalah sebelum mengirim.",
+              sourceSelectionLimitExceeded
+                ? WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE
+                : "Pilihan sumber belum siap digunakan. Hapus pilihan bermasalah sebelum mengirim.",
             );
             return;
           }
           if (sourceIdsForRun.length) {
-            const latestSources = await refreshSourcesForSend(activeProjectId);
+            const latestSources = await refreshSourcesForSend(
+              activeProjectId,
+              sourceIdsForRun,
+            );
+            await lock.assertHeld();
             const latestValidation = validateConversationSourceSelection(
               sourceIdsForRun,
               latestSources,
@@ -1259,7 +1496,12 @@ export function WorkspaceConversation() {
             );
             if (latestValidation.issues.length) {
               setSendError(
-                "Status salah satu sumber berubah. Tidak ada run yang dibuat. Hapus pilihan bermasalah lalu coba lagi.",
+                latestValidation.issues.some(
+                  (issue) =>
+                    issue.reason === WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
+                )
+                  ? WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE
+                  : "Status salah satu sumber berubah. Tidak ada run yang dibuat. Hapus pilihan bermasalah lalu coba lagi.",
               );
               return;
             }
@@ -1277,7 +1519,7 @@ export function WorkspaceConversation() {
             currentMessage: userText,
           });
           const createdAt = new Date().toISOString();
-          turnId = crypto.randomUUID();
+          turnId = createBrowserUuid();
           const turn: WorkspaceTurn = {
             id: turnId,
             userText,
@@ -1287,8 +1529,8 @@ export function WorkspaceConversation() {
             promptId: null,
             promptVersionId: null,
             promptText,
-            provider: "campus_gateway",
-            requestedModel: campusOptimizer?.requestedModel ?? null,
+            provider: optimizerSelection?.provider ?? null,
+            requestedModel: optimizerSelection?.model ?? null,
             runCreateRequest: null,
             sourceIds: sourceIdsForRun,
             createdAt,
@@ -1306,6 +1548,7 @@ export function WorkspaceConversation() {
           };
           sendFailureContext.conversationWithTurn = conversationWithTurn;
           sendFailureContext.turnId = turnId;
+          await lock.assertHeld();
           if (!(await commitConversation(conversationWithTurn))) {
             throw new Error(
               "Pesan belum dikirim karena riwayat tidak dapat disimpan ke database.",
@@ -1315,6 +1558,7 @@ export function WorkspaceConversation() {
             updateDraft("");
           }
 
+          await lock.assertHeld();
           const promptResponse = await fetch(
             "/api/projects/" +
               encodeURIComponent(activeProjectId) +
@@ -1350,6 +1594,7 @@ export function WorkspaceConversation() {
               ),
             );
           }
+          await lock.assertHeld();
 
           const updatedTurn: WorkspaceTurn = {
             ...turn,
@@ -1379,11 +1624,11 @@ export function WorkspaceConversation() {
           pendingRunRequest = {
             projectId: activeProjectId,
             promptVersionId: savedPrompt.versionId,
-            provider: "campus_gateway",
-            requestedModel: campusOptimizer!.requestedModel!,
+            provider: optimizerSelection!.provider,
+            requestedModel: optimizerSelection!.model,
             purpose: "optimizer",
             intent: "workspace_chat",
-            idempotencyKey: crypto.randomUUID(),
+            idempotencyKey: createBrowserUuid(),
             retrieval: {
               strategy: current.retrievalStrategy ?? "auto",
               sourceIds: sourceIdsForRun,
@@ -1392,6 +1637,7 @@ export function WorkspaceConversation() {
               format: "promptlab-workspace-chat-v1",
               target: codexTargetReady
                 ? {
+                    provider: mainTarget,
                     requestedModel: codexTarget!.requestedModel!,
                     reasoningEffort: targetReasoningEffort,
                     reasoningEffortMode: selectedThinkingEffortMode,
@@ -1399,6 +1645,7 @@ export function WorkspaceConversation() {
                 : null,
             },
           };
+          await lock.assertHeld();
           if (
             !(await updateTurn(updatedConversation.id, turnId, {
               status: "run_creation_unconfirmed",
@@ -1409,6 +1656,7 @@ export function WorkspaceConversation() {
               "Run belum dibuat karena status percakapan gagal disimpan.",
             );
           }
+          await lock.assertHeld();
           runPostStarted = true;
           const runResponse = await fetch(
             "/api/projects/" + encodeURIComponent(activeProjectId) + "/runs",
@@ -1419,6 +1667,7 @@ export function WorkspaceConversation() {
             },
           );
           const runPayload = await readResponse(runResponse);
+          await lock.assertHeld();
           const createdRun = isRecord(runPayload.run) ? runPayload.run : null;
           if (!runResponse.ok || typeof createdRun?.id !== "string") {
             if (
@@ -1426,9 +1675,10 @@ export function WorkspaceConversation() {
               (runPayload.error === "RETRIEVAL_SOURCE_PERMISSION_REQUIRED" ||
                 runPayload.error === "RETRIEVAL_SOURCE_NOT_FOUND")
             ) {
-              await refreshSourcesForSend(activeProjectId).catch(
-                () => undefined,
-              );
+              await refreshSourcesForSend(
+                activeProjectId,
+                sourceIdsForRun,
+              ).catch(() => undefined);
             }
             if (
               !runResponse.ok &&
@@ -1458,6 +1708,13 @@ export function WorkspaceConversation() {
           }
         },
       );
+      if (!lockResult.acquired) {
+        setSendError(
+          lockResult.reason === "busy"
+            ? "Workspace sedang mengirim pesan di tab lain. Tunggu, lalu periksa riwayat percakapan."
+            : "Browser tidak dapat mengunci Workspace lintas-tab. Pastikan IndexedDB diizinkan atau buka PromptLab melalui HTTPS. Pesan belum dikirim.",
+        );
+      }
     } catch (cause) {
       if (
         sendFailureContext.conversationWithTurn &&
@@ -1552,17 +1809,73 @@ export function WorkspaceConversation() {
     }
   }
 
+  function continueWithoutRunResult(
+    conversationId: string,
+    turn: WorkspaceTurn,
+  ) {
+    if (
+      !activeProjectId ||
+      turn.status !== "interrupted_unknown" ||
+      turn.followUpWithoutResult
+    ) {
+      return;
+    }
+
+    const projectId = activeProjectId;
+    setConversationRunError(null);
+    const save = updateTurn(
+      conversationId,
+      turn.id,
+      { followUpWithoutResult: true },
+      projectId,
+    );
+    composerRef.current?.querySelector("textarea")?.focus();
+    void save.then((saved) => {
+      if (saved || activeProjectId !== projectId) return;
+      setConversationRunError(
+        "Pilihan melanjutkan sudah diterapkan di Workspace ini, tetapi riwayat belum tersinkron ke server. Periksa koneksi sebelum membuka percakapan di perangkat lain.",
+      );
+    });
+  }
+
   const blockingTurnMessage = !blockingTurn
     ? null
     : blockingTurn.status === "interrupted_unknown"
-      ? "Status remote belum dapat dipastikan. Periksa aktivitas run sebelum melanjutkan percakapan ini."
+      ? "Provider belum memastikan hasil run ini. Log hanya menampilkan aktivitas. Anda bisa melanjutkan tanpa jawaban; permintaan lama tidak akan dikirim ulang."
       : blockingTurn.status === "run_creation_unconfirmed"
         ? "Respons pembuatan run belum dapat dipastikan. Follow-up ditahan sampai run yang sama ditemukan atau statusnya dipastikan."
         : blockingTurn.status.startsWith("paused_")
-          ? "Run memerlukan tindakan sebelum percakapan dilanjutkan. Periksa status provider atau aktivitas run."
+          ? "Run tertahan karena koneksi provider perlu diverifikasi ulang. Pilih Verifikasi ulang dan kirim lagi, pesan yang sama akan dikirim ulang."
           : "Jawaban sebelumnya " +
             statusText(blockingTurn.status).toLowerCase() +
             ". Follow-up ditahan agar konteks percakapan tetap berurutan.";
+  useEffect(() => {
+    if (!autoSubmitAfterRetryRef.current || !draft.trim() || sending) return;
+    autoSubmitAfterRetryRef.current = false;
+    composerRef.current?.requestSubmit();
+  }, [draft, sending]);
+
+  // A run paused moments ago (for example right after a gateway change) is
+  // retried once automatically. Older paused runs wait for the button so an
+  // old message is never resent by surprise.
+  useEffect(() => {
+    if (
+      !activeConversation ||
+      !blockingTurn?.runId ||
+      !blockingTurn.status.startsWith("paused_") ||
+      autoRetriedTurnIdsRef.current.has(blockingTurn.id) ||
+      Date.now() -
+        Date.parse(blockingTurn.updatedAt ?? blockingTurn.createdAt) >
+        10 * 60_000
+    ) {
+      return;
+    }
+    autoRetriedTurnIdsRef.current.add(blockingTurn.id);
+    void retryPausedRun(activeConversation.id, blockingTurn);
+    // retryPausedRun reads current state; the turn id guards repeats.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConversation?.id, blockingTurn?.id, blockingTurn?.status]);
+
   const sortedConversations = [...conversations].sort((left, right) =>
     right.updatedAt.localeCompare(left.updatedAt),
   );
@@ -1601,15 +1914,18 @@ export function WorkspaceConversation() {
     conversationHistoryStatus !== "ready" ||
     sending ||
     Boolean(blockingTurn) ||
-    !senopatiReady ||
+    !optimizerReady ||
     !codexTargetReady ||
     selectedSourceValidation.issues.length > 0;
 
   async function onLocalSourceImported(sourceId?: string) {
     if (!activeProjectId) return;
-    const latestSources = await refreshSourcesForSend(activeProjectId);
-    if (!sourceId) return;
+    if (!sourceId) {
+      await refreshSourcesForSend(activeProjectId, selectedSourceIds);
+      return;
+    }
     const nextIds = [...new Set([...selectedSourceIds, sourceId])];
+    const latestSources = await refreshSourcesForSend(activeProjectId, nextIds);
     const validation = validateConversationSourceSelection(
       nextIds,
       latestSources,
@@ -1834,12 +2150,16 @@ export function WorkspaceConversation() {
                 Riwayat
               </Button>
               <span className={styles.chatHeaderStatus}>
-                {providerLoading ? (
-                  <Badge variant="muted">Memeriksa Senopati</Badge>
-                ) : senopatiReady ? (
-                  <Badge variant="success">Senopati siap</Badge>
+                {optimizerSettingsState.loading ? (
+                  <Badge variant="muted">Memuat model optimasi</Badge>
+                ) : optimizerReady && optimizerSelection ? (
+                  <Badge variant="success">
+                    {optimizerProviderLabel(optimizerSelection.provider)} siap
+                  </Badge>
                 ) : (
-                  <Badge variant="warning">Senopati tidak tersedia</Badge>
+                  <Badge variant="warning">
+                    Model optimasi perlu diperiksa
+                  </Badge>
                 )}
               </span>
               <Button
@@ -1911,7 +2231,7 @@ export function WorkspaceConversation() {
                     projectId={activeProjectId}
                     runId={turn.runId}
                     initialStatus={turn.status}
-                    providerLabel="Codex"
+                    providerLabel={mainName}
                     focusOnMount={false}
                     chatPresentation
                     userPrompt={turn.userText}
@@ -1923,11 +2243,15 @@ export function WorkspaceConversation() {
                       updateTurn(activeConversation.id, turn.id, {
                         assistantText,
                         status: "succeeded",
+                        followUpWithoutResult: false,
                       })
                     }
-                    onStatusChange={(status) =>
-                      updateTurn(activeConversation.id, turn.id, { status })
-                    }
+                    onStatusChange={(status) => {
+                      const update: Partial<WorkspaceTurn> = { status };
+                      if (["succeeded", "failed", "canceled"].includes(status))
+                        update.followUpWithoutResult = false;
+                      return updateTurn(activeConversation.id, turn.id, update);
+                    }}
                   />
                 ) : turn.runId && conversationHistoryStatus === "loading" ? (
                   <p
@@ -1962,6 +2286,12 @@ export function WorkspaceConversation() {
                     Run dibatalkan. Anda dapat melanjutkan percakapan.
                   </p>
                 ) : null}
+                {turn.followUpWithoutResult ? (
+                  <p className={styles.pendingMessage} role="status">
+                    Anda melanjutkan tanpa menunggu jawaban run ini. Status
+                    remote-nya tetap belum diketahui.
+                  </p>
+                ) : null}
               </article>
             ))}
           </div>
@@ -1981,20 +2311,20 @@ export function WorkspaceConversation() {
           {!providerError &&
           !providerLoading &&
           activeProjectId &&
-          (!senopatiReady || !codexTargetReady) ? (
+          (!optimizerReady || !codexTargetReady) ? (
             <div className={styles.inlineUnavailable} role="status">
               <ShieldAlert aria-hidden="true" size={17} />
               <span>
-                {!senopatiReady && !codexTargetReady
-                  ? "Hubungkan Senopati dan Codex untuk mulai."
-                  : !senopatiReady
-                    ? "Senopati perlu diverifikasi untuk mengoptimasi prompt."
-                    : "Codex perlu terverifikasi untuk menjawab pesan."}
+                {!optimizerReady && !codexTargetReady
+                  ? `Siapkan model optimasi dan ${mainName} untuk mulai.`
+                  : !optimizerReady
+                    ? "Periksa model optimasi di Pengaturan sebelum mengirim pesan."
+                    : `${mainName} perlu terverifikasi untuk menjawab pesan.`}
               </span>
-              {!senopatiReady ? (
+              {!optimizerReady ? (
                 <Button asChild variant="secondary" size="sm">
                   <Link href="/settings">
-                    Atur Senopati
+                    Atur model optimasi
                     <ArrowUpRight aria-hidden="true" size={14} />
                   </Link>
                 </Button>
@@ -2002,7 +2332,7 @@ export function WorkspaceConversation() {
               {!codexTargetReady ? (
                 <Button asChild variant="secondary" size="sm">
                   <Link href="/settings">
-                    Hubungkan Codex
+                    Hubungkan {mainName}
                     <ArrowUpRight aria-hidden="true" size={14} />
                   </Link>
                 </Button>
@@ -2032,6 +2362,21 @@ export function WorkspaceConversation() {
                 </Button>
               ) : null}
               {blockingTurn.runId &&
+              blockingTurn.status.startsWith("paused_") ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={retryingTurnId === blockingTurn.id}
+                  onClick={() =>
+                    void retryPausedRun(activeConversation!.id, blockingTurn)
+                  }
+                >
+                  {retryingTurnId === blockingTurn.id
+                    ? "Memverifikasi ulang…"
+                    : "Verifikasi ulang dan kirim lagi"}
+                </Button>
+              ) : null}
+              {blockingTurn.runId &&
               ["queued", "running", "cancel_requested"].includes(
                 blockingTurn.status,
               ) ? (
@@ -2052,10 +2397,29 @@ export function WorkspaceConversation() {
               blockingTurn.status === "interrupted_unknown" ? (
                 <Link
                   className="workspace-result-link"
-                  href={"/runs?run=" + encodeURIComponent(blockingTurn.runId)}
+                  href={
+                    "/runs?run=" +
+                    encodeURIComponent(blockingTurn.runId) +
+                    (activeProjectId
+                      ? "&project=" + encodeURIComponent(activeProjectId)
+                      : "")
+                  }
                 >
-                  Periksa aktivitas run
+                  Lihat log run
                 </Link>
+              ) : null}
+              {blockingTurn.status === "interrupted_unknown" ? (
+                <Button
+                  type="button"
+                  onClick={() =>
+                    continueWithoutRunResult(
+                      activeConversation!.id,
+                      blockingTurn,
+                    )
+                  }
+                >
+                  Lanjutkan tanpa jawaban
+                </Button>
               ) : null}
             </div>
           ) : null}
@@ -2094,7 +2458,7 @@ export function WorkspaceConversation() {
                 sending ||
                 !activeProjectId ||
                 conversationHistoryStatus !== "ready" ||
-                !senopatiReady ||
+                !optimizerReady ||
                 !codexTargetReady
               }
               aria-describedby="workspace-composer-help"
@@ -2112,6 +2476,7 @@ export function WorkspaceConversation() {
             ) : null}
             <div className={styles.composerFooter}>
               <div className={styles.composerActions}>
+                <OptimizerModelQuickPicker />
                 <Button
                   type="button"
                   variant="secondary"
@@ -2193,6 +2558,16 @@ export function WorkspaceConversation() {
                   <Link href="/sources">Kelola</Link>
                 </Button>
               </div>
+              <KnowledgeSourcePageControls
+                state={knowledgeSourcePage}
+                idPrefix="workspace-conversation-source"
+                disabled={sending}
+              />
+              {sourceSelectionLimitExceeded ? (
+                <p className={styles.contextNotice} role="alert">
+                  {WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE}
+                </p>
+              ) : null}
               {sourceLoading ? (
                 <p className={styles.contextNotice} role="status">
                   Memuat sumber proyek…
@@ -2223,7 +2598,8 @@ export function WorkspaceConversation() {
                           disabled={
                             sending ||
                             conversationHistoryStatus !== "ready" ||
-                            selectedSourceValidation.issues.length > 0
+                            (selectedSourceValidation.issues.length > 0 &&
+                              !selectedSourceIds.includes(source.id))
                           }
                           onChange={(change) =>
                             updateSources(
@@ -2232,6 +2608,7 @@ export function WorkspaceConversation() {
                                 : selectedSourceIds.filter(
                                     (id) => id !== source.id,
                                   ),
+                              source,
                             )
                           }
                         />
@@ -2241,6 +2618,11 @@ export function WorkspaceConversation() {
                             Versi {source.version ?? "tidak tersedia"} · siap
                             dipilih
                           </small>
+                          <small>
+                            {source.permission === "campus_indexer_allowed"
+                              ? `Izin Campus Gateway; target ${mainName} memiliki izin terpisah.`
+                              : "Hanya PromptLab; konten tidak dikirim ke model atau indexer kampus."}
+                          </small>
                         </span>
                       </label>
                     );
@@ -2248,7 +2630,13 @@ export function WorkspaceConversation() {
                 </div>
               ) : (
                 <div className={styles.sourceEmpty}>
-                  <p>Belum ada sumber yang siap dipilih.</p>
+                  <p>
+                    {knowledgeSourcePage.total === 0
+                      ? knowledgeSourcePage.search.trim()
+                        ? "Tidak ada sumber yang cocok dengan pencarian ini."
+                        : "Belum ada sumber yang siap dipilih."
+                      : "Tidak ada sumber siap pakai di halaman ini. Cari sumber atau buka halaman berikutnya."}
+                  </p>
                   <Button asChild variant="secondary" size="sm">
                     <Link href="/sources">
                       Tambah sumber
@@ -2257,6 +2645,48 @@ export function WorkspaceConversation() {
                   </Button>
                 </div>
               )}
+              {selectedSourcesOnOtherPages.length ? (
+                <div className={styles.contextSourceList}>
+                  {selectedSourcesOnOtherPages.map((source) => (
+                    <label
+                      key={source.id}
+                      className={styles.sourceOption}
+                      htmlFor={"workspace-selected-source-" + source.id}
+                    >
+                      <input
+                        id={"workspace-selected-source-" + source.id}
+                        type="checkbox"
+                        checked
+                        disabled={
+                          sending ||
+                          conversationHistoryStatus !== "ready" ||
+                          selectedSourceValidation.issues.length > 0
+                        }
+                        onChange={() =>
+                          updateSources(
+                            selectedSourceIds.filter((id) => id !== source.id),
+                          )
+                        }
+                      />
+                      <span>
+                        <strong>{source.displayName}</strong>
+                        <small>
+                          {source.deleted
+                            ? "Sumber tidak tersedia."
+                            : `Versi ${source.version ?? "tidak tersedia"} · dipilih dari halaman lain`}
+                        </small>
+                        <small>
+                          {source.deleted
+                            ? "Izin penggunaan tidak dapat diperiksa."
+                            : source.permission === "campus_indexer_allowed"
+                              ? `Izin Campus Gateway; target ${mainName} memiliki izin terpisah.`
+                              : "Hanya PromptLab; konten tidak dikirim ke model atau indexer kampus."}
+                        </small>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              ) : null}
               {unavailableSources.length ? (
                 <div className={styles.unavailableSources}>
                   <p>Belum siap</p>
@@ -2305,8 +2735,12 @@ export function WorkspaceConversation() {
                       disabled={
                         sending || conversationHistoryStatus !== "ready"
                       }
-                      onClick={() =>
-                        void refreshSourcesForSend(activeProjectId)
+                      onClick={() => {
+                        knowledgeSourcePage.refresh();
+                        void refreshSourcesForSend(
+                          activeProjectId,
+                          selectedSourceIds,
+                        )
                           .then(() => setSendError(null))
                           .catch((cause: unknown) =>
                             setSendError(
@@ -2314,8 +2748,8 @@ export function WorkspaceConversation() {
                                 ? cause.message
                                 : "Daftar sumber belum dapat dimuat ulang.",
                             ),
-                          )
-                      }
+                          );
+                      }}
                     >
                       Muat ulang daftar sumber
                     </Button>
@@ -2333,13 +2767,14 @@ export function WorkspaceConversation() {
                   disabled={
                     sending ||
                     conversationHistoryStatus !== "ready" ||
-                    activeSources.length === 0
+                    (activeSources.length === 0 &&
+                      selectedSourceValidation.allowedSourceIds.length === 0)
                   }
                   onChange={(event) =>
                     updateRetrievalStrategy(event.target.value)
                   }
                 >
-                  <option value="auto">Otomatis · Senopati memilih</option>
+                  <option value="auto">Otomatis</option>
                   <option value="lexical">Leksikal</option>
                   <option value="graph">GraphRAG</option>
                   {hybridRetrievalReady ||
@@ -2411,6 +2846,7 @@ export function WorkspaceConversation() {
                     <LocalFileReview
                       projectId={activeProjectId}
                       codexTarget={{
+                        provider: mainTarget,
                         state: providerLoading
                           ? "loading"
                           : codexTargetReady
@@ -2423,13 +2859,13 @@ export function WorkspaceConversation() {
                         message: providerError,
                       }}
                       codexOptimizer={{
-                        state: providerLoading
+                        state: optimizerSettingsState.loading
                           ? "loading"
-                          : senopatiReady
+                          : optimizerReady
                             ? "available"
                             : "unavailable",
-                        modelId: campusOptimizer?.requestedModel ?? null,
-                        message: providerError,
+                        modelId: optimizerSelection?.model ?? null,
+                        message: optimizerSettingsState.error,
                       }}
                     />
                   ) : null}
@@ -2442,7 +2878,9 @@ export function WorkspaceConversation() {
               <div className={styles.modelSummary}>
                 <span className={styles.statusDot} aria-hidden="true" />
                 <span>
-                  <strong>{codexModel?.displayName ?? "Codex target"}</strong>
+                  <strong>
+                    {codexModel?.displayName ?? `${mainName} target`}
+                  </strong>
                   <small>
                     {codexTargetReady
                       ? "Target tersedia di Pengaturan"
@@ -2478,7 +2916,7 @@ export function WorkspaceConversation() {
               (supportedThinkingEfforts.length > 0 ||
                 selectedThinkingEffortUnavailable) ? (
                 <label className={styles.retrievalControl}>
-                  <span>Reasoning effort Codex</span>
+                  <span>Reasoning effort {mainName}</span>
                   <select
                     id="workspace-thinking"
                     value={selectedThinkingValue}

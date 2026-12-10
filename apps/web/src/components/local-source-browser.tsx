@@ -104,7 +104,34 @@ interface ApiPayload {
   filesSkipped?: number;
   version?: number;
   sourceId?: string;
+  source?: { id?: string };
   updated?: boolean;
+}
+
+const DEVICE_IMPORT_TEXT_LIMIT = 98_304;
+const DEVICE_IMPORT_PDF_LIMIT = 5_242_880;
+const DEVICE_IMPORT_FILE_LIMIT = 50;
+
+/** Converted to text on the server; the raw file may exceed the text limit. */
+const DEVICE_IMPORT_DOCUMENT_PATTERN =
+  /\.(xlsx|xlsm|ods|tsv|docx|docm|pptx|odt|odp|epub|rtf)$/iu;
+
+function isDeviceImportable(file: File): boolean {
+  return (
+    /\.pdf$/iu.test(file.name) ||
+    DEVICE_IMPORT_DOCUMENT_PATTERN.test(file.name) ||
+    file.type.toLowerCase().startsWith("text/") ||
+    /\.(txt|md|markdown|log|csv|json|ya?ml|xml|toml|ini|rst|html?|css|js|tsx?|jsx?|py|sql|sh|conf)$/iu.test(
+      file.name,
+    )
+  );
+}
+
+function deviceImportLimit(file: File): number {
+  return /\.(pdf|csv|html?|json)$/iu.test(file.name) ||
+    DEVICE_IMPORT_DOCUMENT_PATTERN.test(file.name)
+    ? DEVICE_IMPORT_PDF_LIMIT
+    : DEVICE_IMPORT_TEXT_LIMIT;
 }
 
 async function responsePayload(response: Response): Promise<ApiPayload> {
@@ -187,6 +214,8 @@ function LocalSourceBrowserForProject({
   onImported: (sourceId?: string) => Promise<void>;
 }) {
   const projectIdRef = useRef<string | null>(activeProjectId);
+  const deviceFileInputRef = useRef<HTMLInputElement>(null);
+  const deviceFolderInputRef = useRef<HTMLInputElement>(null);
   const approvalRequestRef = useRef(0);
   const approvalInFlightRef = useRef(false);
   const [status, setStatus] = useState<WorkspaceStatus | null>(null);
@@ -230,6 +259,20 @@ function LocalSourceBrowserForProject({
   const [selectedFolderName, setSelectedFolderName] = useState<string | null>(
     null,
   );
+  const [deviceFiles, setDeviceFiles] = useState<File[]>([]);
+  const [deviceSkippedFileCount, setDeviceSkippedFileCount] = useState(0);
+  const [deviceImportBusy, setDeviceImportBusy] = useState(false);
+  const [deviceImportMessage, setDeviceImportMessage] = useState<string | null>(
+    null,
+  );
+  const [deviceImportError, setDeviceImportError] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    deviceFolderInputRef.current?.setAttribute("webkitdirectory", "");
+    deviceFolderInputRef.current?.setAttribute("directory", "");
+  }, []);
 
   const readRootCatalog = useCallback(async (projectId: string) => {
     const response = await fetch(
@@ -925,6 +968,102 @@ function LocalSourceBrowserForProject({
     }
   }
 
+  function selectDeviceFiles(fileList: FileList | null) {
+    const selected = Array.from(fileList ?? []);
+    const importable = selected.filter(isDeviceImportable);
+    setDeviceFiles(importable);
+    setDeviceSkippedFileCount(selected.length - importable.length);
+    setDeviceImportMessage(null);
+    setDeviceImportError(
+      importable.length > DEVICE_IMPORT_FILE_LIMIT
+        ? `Pilih maksimal ${DEVICE_IMPORT_FILE_LIMIT} file dalam satu kali impor.`
+        : importable.length === 0 && selected.length > 0
+          ? "Pilih file teks UTF-8, Markdown, atau PDF."
+          : null,
+    );
+  }
+
+  async function importDeviceFiles() {
+    if (!activeProjectId || deviceImportBusy || deviceFiles.length === 0)
+      return;
+    if (deviceFiles.length > DEVICE_IMPORT_FILE_LIMIT) {
+      setDeviceImportError(
+        `Pilih maksimal ${DEVICE_IMPORT_FILE_LIMIT} file dalam satu kali impor.`,
+      );
+      return;
+    }
+    const projectId = activeProjectId;
+    const oversized = deviceFiles.find(
+      (file) => file.size > deviceImportLimit(file),
+    );
+    if (oversized) {
+      const limit = deviceImportLimit(oversized);
+      setDeviceImportError(
+        `${oversized.name} melewati batas ${limit.toLocaleString("id-ID")} byte.`,
+      );
+      return;
+    }
+
+    setDeviceImportBusy(true);
+    setDeviceImportError(null);
+    setDeviceImportMessage(null);
+    let importedCount = 0;
+    let lastSourceId: string | undefined;
+
+    try {
+      for (const [index, file] of deviceFiles.entries()) {
+        if (projectIdRef.current !== projectId) return;
+        setDeviceImportMessage(
+          `Mengimpor ${index + 1} dari ${deviceFiles.length}: ${file.name}`,
+        );
+        const form = new FormData();
+        form.set("sourceKind", "upload");
+        form.set("permission", "campus_indexer_allowed");
+        form.set("file", file);
+
+        const response = await fetch(
+          "/api/projects/" + projectId + "/knowledge/sources",
+          { method: "POST", body: form },
+        );
+        const result = await responsePayload(response);
+        if (!response.ok) {
+          throw new Error(
+            `${file.name}: ${result.message ?? "File tidak dapat diimpor."}`,
+          );
+        }
+        importedCount += 1;
+        lastSourceId = result.source?.id ?? result.sourceId ?? lastSourceId;
+      }
+
+      setDeviceFiles([]);
+      setDeviceImportMessage(
+        `${importedCount} file berhasil diimpor sebagai sumber knowledge.`,
+      );
+      try {
+        await onImported(lastSourceId);
+      } catch {
+        setDeviceImportError(
+          "File berhasil diimpor, tetapi daftar sumber belum termuat ulang. Tekan Perbarui pada bagian sumber.",
+        );
+      }
+    } catch (cause) {
+      if (importedCount > 0) {
+        setDeviceFiles((current) => current.slice(importedCount));
+        setDeviceImportMessage(
+          `${importedCount} file berhasil diimpor. File berikutnya belum tersimpan.`,
+        );
+        await onImported(lastSourceId).catch(() => undefined);
+      }
+      setDeviceImportError(
+        cause instanceof Error
+          ? cause.message
+          : "File dari perangkat ini belum dapat diimpor.",
+      );
+    } finally {
+      setDeviceImportBusy(false);
+    }
+  }
+
   const projectConfigured = roots.some((root) => root.available);
   const grantDuration = status?.grantDurationSeconds ?? 15 * 60;
 
@@ -944,9 +1083,8 @@ function LocalSourceBrowserForProject({
                 Folder di komputer ini
               </CardTitle>
               <CardDescription>
-                Hubungkan folder untuk memberi akses baca selama{" "}
-                {Math.floor(grantDuration / 60)} menit. PromptLab tidak mengubah
-                file atau menjalankan perintah.
+                Hubungkan folder server secara read-only, atau pilih file dari
+                perangkat ini untuk mengimpornya sebagai sumber knowledge.
               </CardDescription>
             </div>
             <Badge
@@ -969,8 +1107,9 @@ function LocalSourceBrowserForProject({
                 <div>
                   <strong>Folder yang terhubung</strong>
                   <p>
-                    Pemilih hanya menampilkan nama folder. Isi file tidak dibaca
-                    sampai Anda mengizinkannya.
+                    Folder server hanya menampilkan nama sampai Anda memberi
+                    izin baca sementara. Untuk komputer yang membuka aplikasi
+                    lewat jaringan, gunakan impor perangkat di bawah.
                   </p>
                 </div>
                 <Button
@@ -1181,6 +1320,110 @@ function LocalSourceBrowserForProject({
                     </div>
                   ) : null}
                 </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {activeProjectId ? (
+            <div
+              className={styles.deviceImport}
+              role="group"
+              aria-label="Impor dari perangkat ini"
+            >
+              <div>
+                <strong>Impor dari perangkat ini</strong>
+                <p>
+                  Pilih file atau folder untuk diunggah ke proyek ini. Hanya
+                  file yang didukung yang diimpor; file asli di perangkat tidak
+                  diubah. Sumber akan masuk ke jalur indexing Campus yang
+                  dikonfigurasi.
+                </p>
+              </div>
+              <input
+                ref={deviceFileInputRef}
+                className={styles.hiddenInput}
+                type="file"
+                multiple
+                accept="text/*,application/pdf,.pdf,.xlsx,.xlsm,.ods,.tsv,.docx,.docm,.pptx,.odt,.odp,.epub,.rtf,.txt,.md,.markdown,.log,.csv,.json,.yaml,.yml,.xml,.toml,.ini,.rst,.html,.htm,.css,.js,.ts,.tsx,.jsx,.py,.sql,.sh,.conf"
+                aria-label="Pilih file dari perangkat ini"
+                onChange={(event) => {
+                  selectDeviceFiles(event.currentTarget.files);
+                  event.currentTarget.value = "";
+                }}
+              />
+              <input
+                ref={deviceFolderInputRef}
+                className={styles.hiddenInput}
+                type="file"
+                multiple
+                accept="text/*,application/pdf,.pdf,.xlsx,.xlsm,.ods,.tsv,.docx,.docm,.pptx,.odt,.odp,.epub,.rtf,.txt,.md,.markdown,.log,.csv,.json,.yaml,.yml,.xml,.toml,.ini,.rst,.html,.htm,.css,.js,.ts,.tsx,.jsx,.py,.sql,.sh,.conf"
+                aria-label="Pilih folder dari perangkat ini"
+                onChange={(event) => {
+                  selectDeviceFiles(event.currentTarget.files);
+                  event.currentTarget.value = "";
+                }}
+              />
+              <div className={styles.deviceImportActions}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={deviceImportBusy}
+                  onClick={() => deviceFileInputRef.current?.click()}
+                >
+                  <Upload aria-hidden="true" size={15} />
+                  Pilih file
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={deviceImportBusy}
+                  onClick={() => deviceFolderInputRef.current?.click()}
+                >
+                  <FolderOpen aria-hidden="true" size={15} />
+                  Pilih folder
+                </Button>
+                <Button
+                  type="button"
+                  disabled={
+                    deviceImportBusy ||
+                    deviceFiles.length === 0 ||
+                    deviceFiles.length > DEVICE_IMPORT_FILE_LIMIT
+                  }
+                  onClick={() => void importDeviceFiles()}
+                >
+                  {deviceImportBusy ? "Mengunggah…" : "Unggah file terpilih"}
+                </Button>
+              </div>
+              {deviceFiles.length > 0 ? (
+                <div className={styles.deviceSelection}>
+                  <strong>{deviceFiles.length} file siap diimpor</strong>
+                  {deviceSkippedFileCount > 0 ? (
+                    <span>
+                      {deviceSkippedFileCount} file lain dilewati karena format
+                      tidak didukung.
+                    </span>
+                  ) : null}
+                  <ul>
+                    {deviceFiles.slice(0, 8).map((file, index) => (
+                      <li key={`${file.name}-${index}`}>
+                        {file.webkitRelativePath || file.name}
+                      </li>
+                    ))}
+                    {deviceFiles.length > 8 ? (
+                      <li>dan {deviceFiles.length - 8} file lainnya</li>
+                    ) : null}
+                  </ul>
+                </div>
+              ) : null}
+              {deviceImportMessage ? (
+                <p className="success-message" role="status">
+                  {deviceImportMessage}
+                </p>
+              ) : null}
+              {deviceImportError ? (
+                <p className="error-message" role="alert">
+                  {deviceImportError}
+                </p>
               ) : null}
             </div>
           ) : null}

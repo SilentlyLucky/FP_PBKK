@@ -47,6 +47,9 @@ type CodexGlobal = typeof globalThis & {
   __promptLabCodexLoginFlows?: Map<string, LoginFlow>;
 };
 
+const CODEX_ISOLATION_UNAVAILABLE_REASON =
+  "Profil isolasi Bubblewrap PromptLab di host tidak tersedia; login belum dijalankan. Pastikan layanan promptlab-codex-runner aktif dan profil AppArmor serta konfigurasi namespace host mendukung Bubblewrap. Lihat docs/CONTAINER_INSTALL.md.";
+
 function loginFlows(): Map<string, LoginFlow> {
   const root = globalThis as CodexGlobal;
   root.__promptLabCodexLoginFlows ??= new Map();
@@ -138,7 +141,7 @@ function codexRuntimeFailureReason(
     case "codex_cli_version_unsupported":
       return "Versi Codex CLI berbeda dari protokol yang dipatok PromptLab.";
     case "codex_isolation_unavailable":
-      return "Profil bubblewrap bounded-native belum dapat disiapkan; account dan model probe tidak dijalankan.";
+      return CODEX_ISOLATION_UNAVAILABLE_REASON;
     case "app_server_unavailable":
       return stage === "connect"
         ? "Codex app-server gagal dijalankan atau tidak merespons saat handshake."
@@ -173,6 +176,26 @@ function codexRuntimeFailureReason(
       return "Konfigurasi effort Codex tidak tersedia pada runtime ini.";
     case "codex_output_invalid":
       return "Respons pemeriksaan Codex tidak memenuhi format yang didukung.";
+  }
+}
+
+export function codexLoginStartFailureReason(error: unknown): string {
+  if (!(error instanceof CodexProviderError))
+    return "Alur login resmi Codex belum dapat dimulai.";
+
+  switch (error.code) {
+    case "codex_cli_unavailable":
+      return "Codex CLI tidak ditemukan pada server yang menjalankan web. Pasang Codex CLI di runtime server lalu coba lagi.";
+    case "codex_cli_version_unsupported":
+      return "Versi Codex CLI di server belum didukung adapter PromptLab. Gunakan versi 0.160.1 atau adapter yang sudah diverifikasi.";
+    case "codex_isolation_unavailable":
+      return CODEX_ISOLATION_UNAVAILABLE_REASON;
+    case "app_server_unavailable":
+      return "Codex app-server tidak dapat dimulai atau tidak merespons. Periksa log web, instalasi Codex CLI, dan dukungan profil Bubblewrap.";
+    case "app_server_protocol_error":
+      return "Codex app-server tidak cocok dengan protokol login PromptLab. Periksa versi Codex CLI dan adapter yang terpasang.";
+    default:
+      return "Alur login resmi Codex belum dapat dimulai.";
   }
 }
 

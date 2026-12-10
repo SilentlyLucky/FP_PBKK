@@ -36,6 +36,7 @@ import {
   sha256Json,
   sha256Text,
 } from "./evidence-manifest.js";
+import { clipMiddle } from "./context-compaction.js";
 
 // Ignore harmless provider fields; tool actions are still checked against the strict agent contract before execution.
 const ClarificationPreflightSchema = z
@@ -58,7 +59,13 @@ const ClarificationPreflightSchema = z
       .nullable()
       .default(null),
     testCases: z
-      .array(z.object({ input: z.string().trim().min(1).max(10_000) }))
+      .array(
+        // Some optimizers answer with bare strings; treat them as inputs.
+        z.preprocess(
+          (item) => (typeof item === "string" ? { input: item } : item),
+          z.object({ input: z.string().trim().min(1).max(10_000) }),
+        ),
+      )
       .max(3)
       .default([]),
   })
@@ -707,7 +714,12 @@ export async function optimizePromptAutomatically(
   const invariantKey = canonicalInvariantKey(options.invariants);
   const validationByText = new Map<string, CandidateValidation>();
   let latestCandidateId: string | null = null;
-  const allowedChunkIds = new Set<string>();
+  // Evidence already frozen for the target may be read in full on demand.
+  const allowedChunkIds = new Set<string>(
+    evaluationEvidence.flatMap((pack) =>
+      pack.evidence.map((item) => item.chunkId),
+    ),
+  );
   const allowedGraphEntityIds = new Set<string>();
   const allowedGraphAssertionIds = new Set<string>();
   const baselineCaseResults = await evaluateCases(
@@ -821,7 +833,9 @@ export async function optimizePromptAutomatically(
     inspect_capabilities: async ({ provider }) => ({
       provider,
       status:
-        provider === "codex_app_server" || provider === "campus_gateway"
+        provider === "codex_app_server" ||
+        provider === "claude_cli" ||
+        provider === "campus_gateway"
           ? "verified_for_current_run"
           : "not_available_for_optimization",
       capabilities: ["bounded_prompt_edits", "reported_usage", "elapsed_time"],
@@ -982,6 +996,7 @@ export async function optimizePromptAutomatically(
     scope,
     handlers,
     budget,
+    maxPriorToolResultBytes: OPTIMIZER_MAX_RETAINED_TOOL_RESULT_BYTES,
     signal: options.signal,
     onEvent: async (event) => {
       if (event.type === "agent.action" && event.clarificationRequired) {
@@ -2203,7 +2218,7 @@ function buildClarificationPreflightRequest(input: {
     "Kamu adalah Senopati, asisten optimasi prompt untuk PromptLab.",
     "Sebelum pengujian apa pun, tentukan apakah ada satu hal penting yang belum diketahui dan jawabannya akan mengubah prompt atau cara menilainya. Tanyakan hanya jika benar-benar perlu. Jika tujuan sudah cukup jelas, jangan meminta preferensi tambahan dan lanjutkan.",
     "Jika perlu bertanya, buat tepat satu pertanyaan singkat dalam bahasa Indonesia. Pilih reasonCode dari objective_choice, audience, output_format, source_scope, evaluation_criteria, atau user_feedback. Pilihan jawaban boleh kosong. publicContext hanya satu kalimat aman yang menjelaskan keputusan yang perlu dibuat; jangan tampilkan penalaran privat, dugaan sebagai fakta, atau data rahasia.",
-    "Jika pengguna sudah memberikan input uji, keluarkan testCases sebagai array kosong. Jika belum, buat 2 atau 3 input perwakilan untuk menguji prompt setelah pengguna menjawab. Input buatan adalah probe, bukan fakta benar atau standar kualitas.",
+    'Jika pengguna sudah memberikan input uji, keluarkan testCases sebagai array kosong. Jika belum, buat 2 atau 3 input perwakilan untuk menguji prompt setelah pengguna menjawab. Setiap item testCases berbentuk objek {"input":"teks input"}, bukan string biasa. Input buatan adalah probe, bukan fakta benar atau standar kualitas.',
     "Jika model atau reasoningEffort bertanda auto dan belum ada pilihan yang dibekukan, berikan targetRecommendation opsional yang cocok untuk tugas ini. Pilih modelId hanya persis dari katalog Codex live di bawah, dan reasoningEffort hanya dari supportedReasoningEfforts pada model yang sama. Jangan mengisi field yang ditandai selected. Jika tidak ada pilihan yang cocok, gunakan null. Jangan menebak kemampuan yang tidak tercantum.",
     "Aturan Auto khusus: untuk model ber-ID berakhiran -luna, rekomendasikan max pada setiap tugas; jika max tidak tercantum sebagai kemampuan, keluarkan reasoningEffort null dan jangan mengarang dukungan. Untuk gpt-6.1-sol, rekomendasikan medium untuk pekerjaan teknis yang terbatas dan high untuk perencanaan atau debugging lintas-modul yang kompleks atau ambigu. Untuk gpt-6-astra, gunakan high untuk analisis sulit dan xhigh hanya untuk analisis paling berat. Aturan ini hanya berlaku jika effort berstatus auto; pilihan manual tidak boleh diubah.",
     "Jika target selection yang dibekukan tersedia, rekomendasi harus null; pertahankan profil tersebut. Sistem memvalidasi rekomendasi terhadap katalog dan mencatat alasan publik singkat tanpa memakai penalaran privat.",
@@ -2215,7 +2230,7 @@ function buildClarificationPreflightRequest(input: {
     `Jawaban klarifikasi sebelumnya: ${JSON.stringify(input.clarificationContext)}`,
     `Umpan balik kualitas eksplisit pengguna dari optimasi sebelumnya: ${JSON.stringify(input.history.map((item) => ({ runId: item.id, feedback: item.summary })))}`,
     `Pilihan target diminta: ${JSON.stringify({ selection: input.targetSelection, requestedModel: input.targetRequestedModel, requestedReasoningEffort: input.targetRequestedReasoningEffort })}`,
-    `Katalog kemampuan Codex live (hanya model text): ${JSON.stringify(input.targetCapabilities)}`,
+    `Katalog kemampuan model utama live (hanya model text): ${JSON.stringify(input.targetCapabilities)}`,
     `Profil target yang sudah dibekukan: ${JSON.stringify(input.frozenTargetSelection)}`,
   ].join("\n\n");
 }
@@ -2272,10 +2287,10 @@ function buildDecisionRequest(input: {
     `Arahan tambahan: ${JSON.stringify(input.objective)}`,
     `Prompt lama: ${JSON.stringify(input.originalPrompt)}`,
     `Aturan penting: ${JSON.stringify(input.invariants)}`,
-    `Contoh input/source: ${JSON.stringify(input.testCases)}`,
-    `Hasil prompt lama: ${JSON.stringify(input.baselineCaseResults)}`,
+    `Contoh input/source: ${JSON.stringify(compactTestCasesForOptimizer(input.testCases))}`,
+    `Hasil prompt lama: ${JSON.stringify(compactCaseRunsForOptimizer(input.baselineCaseResults))}`,
     `Pengukuran prompt lama: ${JSON.stringify(input.baselineMetrics)}`,
-    `Paket retrieval yang dibekukan dan juga diteruskan utuh ke target: ${JSON.stringify(input.evaluationEvidence)}`,
+    `Paket retrieval yang dibekukan (target menerima teks utuh, di sini hanya cuplikan; panggil get_source dengan chunkId bila perlu teks lengkap): ${JSON.stringify(compactEvidencePacksForOptimizer(input.evaluationEvidence))}`,
     `Sumber knowledge yang boleh dicari: ${JSON.stringify(input.sourceIds)}`,
     `Riwayat yang boleh dibaca: ${JSON.stringify(input.historyIds)}`,
     `Ringkasan jawaban dan umpan balik pengguna sebelumnya: ${JSON.stringify(input.historySummaries)}`,
@@ -2283,7 +2298,7 @@ function buildDecisionRequest(input: {
     `Slot ID kandidat: ${JSON.stringify(input.candidateIds)}`,
     `ID kandidat berikutnya: ${JSON.stringify(input.nextCandidateId)}`,
     `ID pengujian internal: ${JSON.stringify(input.internalCaseIds)}`,
-    `Kandidat dan hasil sebelumnya: ${JSON.stringify(input.candidates)}`,
+    `Kandidat dan hasil sebelumnya: ${JSON.stringify(compactCandidatesForOptimizer(input.candidates))}`,
     `Hasil tool sebelumnya: ${JSON.stringify(input.priorToolResults)}`,
   ].join("\n\n");
 }
@@ -2396,4 +2411,120 @@ function extractJsonObjects(text: string): string[] {
   }
 
   return objects;
+}
+
+/**
+ * Optimizer context budget. The optimizer sees the full prompt, candidates and
+ * rules, but only bounded previews of large inputs, answers and retrieval
+ * context. Older tool results are cleared to stubs once this budget fills.
+ */
+const OPTIMIZER_MAX_RETAINED_TOOL_RESULT_BYTES = 48 * 1024;
+const OPTIMIZER_TEST_INPUT_CHARS = 6_000;
+const OPTIMIZER_ANSWER_CHARS = 4_000;
+const OPTIMIZER_EVIDENCE_CONTEXT_CHARS = 6_000;
+const OPTIMIZER_EVIDENCE_QUOTE_CHARS = 400;
+const OPTIMIZER_EVIDENCE_ITEMS = 12;
+
+function compactTestCasesForOptimizer(
+  testCases: readonly OptimizationTestInput[],
+) {
+  return testCases.map((testCase) => ({
+    ...testCase,
+    input: clipMiddle(testCase.input, OPTIMIZER_TEST_INPUT_CHARS),
+    ...(testCase.input.length > OPTIMIZER_TEST_INPUT_CHARS
+      ? { inputCharacters: testCase.input.length }
+      : {}),
+  }));
+}
+
+/** Drops the repeated input and hashes; the answer is kept as head and tail. */
+export function compactCaseRunsForOptimizer(
+  runs: readonly OptimizationCaseRun[] | null,
+) {
+  if (!runs) return null;
+  return runs.map((run) => ({
+    id: run.id,
+    source: run.source,
+    answer:
+      run.answer === null
+        ? null
+        : clipMiddle(run.answer, OPTIMIZER_ANSWER_CHARS),
+    answerCharacters: run.answer?.length ?? 0,
+    usage: run.usage,
+    latencyMs: run.latencyMs,
+    verificationEvidence: run.verificationEvidence,
+  }));
+}
+
+function compactCandidatesForOptimizer(
+  candidates: readonly {
+    id: string;
+    candidate: AgentCandidate;
+    invariantStatus: "preserved" | "violated" | "not_configured";
+    caseResults: OptimizationCaseRun[] | null;
+    metrics: OptimizationRunMetrics | null;
+    draftVersionId: string | null;
+    validatedText?: string | null;
+    testedText?: string | null;
+  }[],
+) {
+  return candidates.map((candidate) => ({
+    id: candidate.id,
+    candidate: candidate.candidate,
+    invariantStatus: candidate.invariantStatus,
+    ...(candidate.validatedText !== undefined
+      ? {
+          validatedCurrentText:
+            candidate.validatedText === candidate.candidate.text,
+        }
+      : {}),
+    ...(candidate.testedText !== undefined
+      ? { testedCurrentText: candidate.testedText === candidate.candidate.text }
+      : {}),
+    caseResults: compactCaseRunsForOptimizer(candidate.caseResults),
+    metrics: candidate.metrics,
+    draftVersionId: candidate.draftVersionId,
+  }));
+}
+
+/** Identical retrieval packs are sent once with every case ID that used them. */
+export function compactEvidencePacksForOptimizer(
+  packs: readonly EvaluationEvidencePack[],
+) {
+  const byContext = new Map<
+    string,
+    { caseIds: string[]; pack: EvaluationEvidencePack }
+  >();
+  for (const pack of packs) {
+    const key = `${pack.contextHash}:${pack.strategyUsed}`;
+    const existing = byContext.get(key);
+    if (existing) existing.caseIds.push(pack.caseId);
+    else byContext.set(key, { caseIds: [pack.caseId], pack });
+  }
+  return [...byContext.values()].map(({ caseIds, pack }) => ({
+    caseIds,
+    requestedStrategy: pack.requestedStrategy,
+    strategyUsed: pack.strategyUsed,
+    fallbackReason: pack.fallbackReason,
+    sources: pack.sourceManifest,
+    estimatedContextTokens: pack.estimatedContextTokens,
+    contextCharacters: pack.contextText.length,
+    contextPreview: clipMiddle(
+      pack.contextText,
+      OPTIMIZER_EVIDENCE_CONTEXT_CHARS,
+    ),
+    evidence: pack.evidence.slice(0, OPTIMIZER_EVIDENCE_ITEMS).map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      documentName: item.documentName,
+      documentVersion: item.documentVersion,
+      chunkId: item.chunkId,
+      quote: clipMiddle(item.quote, OPTIMIZER_EVIDENCE_QUOTE_CHARS),
+    })),
+    omittedEvidenceCount: Math.max(
+      0,
+      pack.evidence.length - OPTIMIZER_EVIDENCE_ITEMS,
+    ),
+    graphPathCount: pack.graphPaths.length,
+  }));
 }

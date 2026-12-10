@@ -3,8 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatCompletionRequestInput,
   ProviderCompletion,
+  WorkspaceSourceManifest,
 } from "@promptlab/contracts";
 import { AgentDecisionSchema } from "@promptlab/agent";
+import {
+  CampusChatProvider,
+  type CampusRequestTelemetry,
+} from "@promptlab/providers";
 
 const { reserveInferenceCall } = vi.hoisted(() => ({
   reserveInferenceCall:
@@ -20,12 +25,19 @@ vi.mock("@promptlab/providers/provider-smoke-ledger", () => ({
 }));
 
 import {
+  assertWorkspacePromptRewritePreservesInvariants,
+  buildWorkspaceChatDecisionPrompt,
   completeWorkspaceChatDecision,
+  extractWorkspacePromptInvariants,
+  parseWorkspaceChatPlannerAction,
   parseWorkspaceChatDecision,
+  workspaceChatPlannerActionToAgentDecision,
   workspaceChatGenerationPolicyForPrompt,
   workspaceChatDecisionJsonSchema,
   workspaceChatDecisionOutputInstructions,
+  summarizeCampusRequestTelemetry,
 } from "./workspace-chat-decision.ts";
+import { assertWorkspaceSourceManifestCurrentForOptimizerEgress } from "./workspace-source-egress.ts";
 
 const decision = {
   summary: "Prompt asli sudah memadai.",
@@ -65,6 +77,7 @@ describe("Workspace chat decision adapter", () => {
       expect(workspaceChatGenerationPolicyForPrompt(prompt)).toEqual({
         disableThinking: true,
         maxOutputTokens: 256,
+        maxRewriteOutputTokens: 8_192,
       });
     },
   );
@@ -73,10 +86,11 @@ describe("Workspace chat decision adapter", () => {
     "buat email ke dosen minta tambahan waktu karena sakit",
     "jelaskan 2+2 dengan langkah-langkah",
     "analisis risiko perubahan database",
-  ])("keeps reasoning for substantive prompt %j", (prompt) => {
+  ])("keeps structured output mode for substantive prompt %j", (prompt) => {
     expect(workspaceChatGenerationPolicyForPrompt(prompt)).toEqual({
-      disableThinking: false,
-      maxOutputTokens: 2_048,
+      disableThinking: true,
+      maxOutputTokens: 768,
+      maxRewriteOutputTokens: 8_192,
     });
   });
 
@@ -133,55 +147,243 @@ describe("Workspace chat decision adapter", () => {
     ).toMatchObject(clarificationDecision);
   });
 
-  it("generates a strict per-turn schema and shows valid decision examples", () => {
-    const schema = workspaceChatDecisionJsonSchema(["search_knowledge"]);
-    const properties = schema.properties as Record<string, unknown>;
-    const toolCalls = properties.toolCalls as Record<string, unknown>;
-    const items = toolCalls.items as Record<string, unknown>;
-    const variants = items.oneOf as Array<Record<string, unknown>>;
-    const toolNames = variants.map((variant) => {
+  it("generates small action-specific schemas and omits source IDs", () => {
+    const schema = workspaceChatDecisionJsonSchema(["search_knowledge"], true);
+    const variants = schema.oneOf as Array<Record<string, unknown>>;
+    const actions = variants.map((variant) => {
       const variantProperties = variant.properties as Record<string, unknown>;
-      return (variantProperties.name as Record<string, unknown>).const;
+      return (variantProperties.action as Record<string, unknown>).const;
     });
-    const clarification = properties.clarification as Record<string, unknown>;
-    const clarificationVariants = clarification.anyOf as Array<
-      Record<string, unknown>
-    >;
-    const clarificationObject = clarificationVariants.find(
-      (variant) => variant.type === "object",
+    const search = variants.find((variant) => {
+      const properties = variant.properties as Record<string, unknown>;
+      return (
+        (properties.action as Record<string, unknown>).const ===
+        "search_knowledge"
+      );
+    });
+    const searchProperties = search?.properties as Record<string, unknown>;
+    const rewrite = variants.find((variant) => {
+      const properties = variant.properties as Record<string, unknown>;
+      return (properties.action as Record<string, unknown>).const === "rewrite";
+    });
+    const rewriteProperties = rewrite?.properties as Record<string, unknown>;
+    const instructions = workspaceChatDecisionOutputInstructions(
+      ["search_knowledge"],
+      true,
     );
-    const instructions = workspaceChatDecisionOutputInstructions([
-      "search_knowledge",
-    ]);
 
-    expect(schema.required).toEqual(Object.keys(properties));
-    expect(schema.additionalProperties).toBe(false);
-    expect(toolCalls.maxItems).toBe(1);
-    expect(toolNames).toEqual(["search_knowledge"]);
-    expect(
-      clarificationVariants.some((variant) => variant.type === "null"),
-    ).toBe(true);
-    expect(clarificationObject?.properties).toMatchObject({
-      question: { type: "string" },
-      reasonCode: { type: "string" },
-      choices: { type: "array" },
-      publicContext: { anyOf: [{ type: "string" }, { type: "null" }] },
-    });
-    expect(instructions).toContain('"clarification": null');
-    expect(instructions).toContain('"reasonCode": "objective_choice"');
+    expect(actions).toEqual([
+      "search_knowledge",
+      "rewrite",
+      "no_change",
+      "clarification",
+    ]);
+    expect(searchProperties).toHaveProperty("query");
+    expect(searchProperties).toHaveProperty("limit");
+    expect(searchProperties).not.toHaveProperty("sourceIds");
+    expect(rewriteProperties).not.toHaveProperty("text");
+    expect(rewriteProperties).toHaveProperty("targetRecommendation");
+    expect(instructions).toContain('"const":"rewrite"');
+    expect(instructions).toContain('"objective_choice"');
     expect(instructions).toContain(
-      "jangan jawab permintaan pengguna di finalText",
+      "The server searches the complete selected source collection",
+    );
+    expect(instructions).toContain(
+      "Do not echo or reproduce the original prompt",
     );
     expect(instructions).not.toContain('"const": "call_codex_target"');
   });
 
-  it("forbids tool calls on turns with no available tools", () => {
+  it("omits tool actions when no tool is available", () => {
     const schema = workspaceChatDecisionJsonSchema([]);
-    const properties = schema.properties as Record<string, unknown>;
-    const toolCalls = properties.toolCalls as Record<string, unknown>;
+    const variants = schema.oneOf as Array<Record<string, unknown>>;
+    const actions = variants.map((variant) => {
+      const properties = variant.properties as Record<string, unknown>;
+      return (properties.action as Record<string, unknown>).const;
+    });
 
-    expect(toolCalls.maxItems).toBe(0);
-    expect(toolCalls.items).toBe(false);
+    expect(actions).toEqual(["rewrite", "no_change", "clarification"]);
+  });
+
+  it("passes a run-scoped selection reference and opaque source cursors", () => {
+    const prompt = buildWorkspaceChatDecisionPrompt({
+      prompt: "Cite the table value.",
+      sourceIds: ["selected-source"],
+      sourceSelectionRef: "sel_run_123",
+      retrievalStrategy: "hybrid",
+      graphRetrievalAvailable: false,
+      targetAvailable: true,
+      targetSelection: null,
+      priorToolResults: [{ evidence: [{ chunkId: "selected-chunk" }] }],
+      turn: 2,
+      allowSourceDetailLookup: true,
+    });
+
+    expect(prompt).toContain('"const":"get_source"');
+    expect(prompt).toContain('"cursor"');
+    expect(prompt).toContain("selectedSourceCount");
+    expect(prompt).toContain("sel_run_123");
+    expect(prompt).not.toContain("selected-source");
+    expect(prompt).not.toContain("selectedSourceIds");
+    expect(prompt).not.toContain('"const":"search_knowledge"');
+  });
+
+  it("parses compact actions and converts them to the legacy runner contract", () => {
+    const search = parseWorkspaceChatPlannerAction(
+      JSON.stringify({ action: "search_knowledge", query: "refund", limit: 3 }),
+      {
+        allowedTools: ["search_knowledge"],
+        targetRecommendationAvailable: false,
+      },
+    );
+    expect(workspaceChatPlannerActionToAgentDecision(search)).toMatchObject({
+      toolCalls: [
+        {
+          name: "search_knowledge",
+          arguments: { query: "refund", limit: 3 },
+        },
+      ],
+      candidate: null,
+      finish: false,
+    });
+
+    const sourceRead = parseWorkspaceChatPlannerAction(
+      JSON.stringify({
+        action: "get_source",
+        chunkId: "101b0d10-a1bb-4dc8-a520-12b6270fb8b3",
+        neighbor: "next",
+      }),
+      {
+        allowedTools: ["get_source"],
+        targetRecommendationAvailable: false,
+      },
+    );
+    expect(workspaceChatPlannerActionToAgentDecision(sourceRead)).toMatchObject(
+      {
+        toolCalls: [
+          {
+            name: "get_source",
+            arguments: {
+              chunkId: "101b0d10-a1bb-4dc8-a520-12b6270fb8b3",
+              neighbor: "next",
+            },
+          },
+        ],
+      },
+    );
+
+    expect(() =>
+      parseWorkspaceChatPlannerAction(
+        JSON.stringify({ action: "search_knowledge", query: "refund" }),
+        { allowedTools: [], targetRecommendationAvailable: false },
+      ),
+    ).toThrow("WORKSPACE_CHAT_OUTPUT_INVALID");
+    expect(() =>
+      parseWorkspaceChatPlannerAction(
+        JSON.stringify({
+          action: "no_change",
+          summary: "Prompt cukup.",
+          reason: "Teruskan prompt asli.",
+          extra: true,
+        }),
+        { allowedTools: [], targetRecommendationAvailable: false },
+      ),
+    ).toThrow("WORKSPACE_CHAT_OUTPUT_INVALID");
+
+    const noChange = workspaceChatPlannerActionToAgentDecision({
+      action: "no_change",
+      summary: "The prompt is ready.",
+      reason: "Keep the existing prompt.",
+    });
+    expect(noChange).toMatchObject({
+      candidate: null,
+      noChangeRecommended: true,
+      finalText: "Keep the existing prompt.",
+      finish: true,
+    });
+  });
+
+  it("checks protected literals and accepts an explicit no-change rewrite result", () => {
+    const original =
+      'Use `qwen3:14b`, keep 30 days, include https://example.test/docs, and preserve ```json\\n{"ok":true}\\n```.';
+    const invariants = extractWorkspacePromptInvariants(original);
+
+    expect(invariants).toContain("`qwen3:14b`");
+    expect(invariants).toContain("30 days");
+    expect(invariants).toContain("https://example.test/docs");
+    expect(
+      assertWorkspacePromptRewritePreservesInvariants(original, original),
+    ).toMatchObject({ invariantCount: expect.any(Number), noChange: true });
+    expect(() =>
+      assertWorkspacePromptRewritePreservesInvariants(
+        original,
+        "Use `qwen3:14b` and include https://example.test/docs.",
+      ),
+    ).toThrow("WORKSPACE_CHAT_REWRITE_INVARIANT_VIOLATION");
+    expect(() =>
+      assertWorkspacePromptRewritePreservesInvariants(
+        "Keep the request at 30 days.",
+        "Keep the request at 130 days.",
+      ),
+    ).toThrow("WORKSPACE_CHAT_REWRITE_INVARIANT_VIOLATION");
+    expect(() =>
+      workspaceChatPlannerActionToAgentDecision({
+        action: "rewrite",
+        summary: "Rewrite.",
+        changeSummary: "Clarify.",
+        riskSummary: "None known.",
+        strategy: "Structure.",
+      }),
+    ).toThrow("WORKSPACE_CHAT_OUTPUT_INVALID");
+  });
+
+  it("forwards only the bounded telemetry allowlist", () => {
+    const summarized = summarizeCampusRequestTelemetry({
+      schemaVersion: "campus-request-telemetry-v1",
+      provider: "campus_gateway",
+      requestedModel: "qwen3:14b",
+      outcome: "failed",
+      failureCode: "OUTPUT_TRUNCATED",
+      input: {
+        serializedUtf8Bytes: 1_000,
+        conservativeUpperBoundTokens: 250,
+        tokenCountStatus: "reference",
+        tokenCountReasonCode: "TOKENIZER_TEMPLATE_UNATTESTED",
+        renderedPromptTokens: 220,
+        requestSchemaTokens: 12,
+      },
+      tokenizer: {
+        adapterVersion: "campus-qwen-chat-template-v1",
+        id: "private/tokenizer",
+        revision: "a".repeat(40),
+        tokenizerSha256: "b".repeat(64),
+        templateSha256: "c".repeat(64),
+        backendVersion: "4.0.0",
+      },
+      usage: {
+        inputTokens: null,
+        inputStatus: "unknown",
+        outputTokens: null,
+        outputStatus: "unknown",
+        promptTokenDifference: null,
+      },
+      latencyMs: 450,
+    });
+
+    expect(summarized).toMatchObject({
+      outcome: "failed",
+      failureCode: "OUTPUT_TRUNCATED",
+      input: {
+        serializedUtf8Bytes: 1_000,
+        conservativeUpperBoundTokens: 250,
+        tokenCountStatus: "reference",
+        renderedPromptTokens: 220,
+      },
+      latencyMs: 450,
+    });
+    expect(summarized).not.toHaveProperty("requestedModel");
+    expect(summarized).not.toHaveProperty("provider");
+    expect(summarized).not.toHaveProperty("tokenizer");
   });
 
   it("rejects malformed, ambiguous, and schema-invalid output", () => {
@@ -249,7 +451,7 @@ describe("Workspace chat decision adapter", () => {
       return 1;
     });
     const provider = {
-      complete: vi.fn(
+      completeStreaming: vi.fn(
         async (
           _request: ChatCompletionRequestInput,
           _options?: { signal?: AbortSignal },
@@ -276,9 +478,74 @@ describe("Workspace chat decision adapter", () => {
       "attempt-counted",
       "inference",
     ]);
-    expect(provider.complete).toHaveBeenCalledExactlyOnceWith(request, {
-      signal: controller.signal,
+    expect(provider.completeStreaming).toHaveBeenCalledExactlyOnceWith(
+      request,
+      {
+        signal: controller.signal,
+      },
+    );
+  });
+
+  it("forwards provider telemetry through the decision adapter", async () => {
+    vi.stubEnv(
+      "PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN",
+      "workspace-chat-test-000000000004",
+    );
+    reserveInferenceCall.mockResolvedValue(1);
+    const event = {
+      schemaVersion: "campus-request-telemetry-v1",
+      provider: "campus_gateway",
+      requestedModel: "qwen3:14b",
+      outcome: "succeeded",
+      input: {
+        serializedUtf8Bytes: 100,
+        conservativeUpperBoundTokens: 30,
+        tokenCountStatus: "disabled",
+        renderedPromptTokens: null,
+        requestSchemaTokens: null,
+      },
+      tokenizer: {
+        adapterVersion: "campus-qwen-chat-template-v1",
+        id: null,
+        revision: null,
+        tokenizerSha256: null,
+        templateSha256: null,
+        backendVersion: null,
+      },
+      usage: {
+        inputTokens: 25,
+        inputStatus: "reported",
+        outputTokens: 5,
+        outputStatus: "reported",
+        promptTokenDifference: -5,
+      },
+      latencyMs: 12,
+    } as CampusRequestTelemetry;
+    const provider = {
+      completeStreaming: vi.fn(
+        async (
+          _request: ChatCompletionRequestInput,
+          options?: {
+            signal?: AbortSignal;
+            onTelemetry?: (event: CampusRequestTelemetry) => void;
+          },
+        ) => {
+          options?.onTelemetry?.(event);
+          return completion;
+        },
+      ),
+    };
+    const onTelemetry = vi.fn();
+
+    await completeWorkspaceChatDecision({
+      campusChat: provider,
+      request,
+      signal: new AbortController().signal,
+      onAttempt: vi.fn(),
+      onTelemetry,
     });
+
+    expect(onTelemetry).toHaveBeenCalledExactlyOnceWith(event);
   });
 
   it("does not count or invoke inference when campaign reservation fails", async () => {
@@ -288,7 +555,7 @@ describe("Workspace chat decision adapter", () => {
     );
     reserveInferenceCall.mockRejectedValue(new Error("campaign cap reached"));
     const provider = {
-      complete: vi.fn(
+      completeStreaming: vi.fn(
         async (
           _request: ChatCompletionRequestInput,
           _options?: { signal?: AbortSignal },
@@ -307,7 +574,7 @@ describe("Workspace chat decision adapter", () => {
     ).rejects.toThrow("campaign cap reached");
 
     expect(onAttempt).not.toHaveBeenCalled();
-    expect(provider.complete).not.toHaveBeenCalled();
+    expect(provider.completeStreaming).not.toHaveBeenCalled();
   });
 
   it("counts a reserved inference attempt when the provider call fails", async () => {
@@ -317,7 +584,7 @@ describe("Workspace chat decision adapter", () => {
     );
     reserveInferenceCall.mockResolvedValue(1);
     const provider = {
-      complete: vi.fn(
+      completeStreaming: vi.fn(
         async (
           _request: ChatCompletionRequestInput,
           _options?: { signal?: AbortSignal },
@@ -341,6 +608,76 @@ describe("Workspace chat decision adapter", () => {
       "campus_gateway",
     );
     expect(onAttempt).toHaveBeenCalledOnce();
-    expect(provider.complete).toHaveBeenCalledOnce();
+    expect(provider.completeStreaming).toHaveBeenCalledOnce();
+  });
+
+  it("revalidates a searched source manifest before the next optimizer egress", async () => {
+    const sourceId = "1ab1d010-a1bb-4dc8-a520-12b6270fb8b3";
+    const manifest: WorkspaceSourceManifest = {
+      format: "promptlab-workspace-source-manifest-v1",
+      sources: [
+        {
+          documentId: sourceId,
+          documentVersionId: "2ab1d010-a1bb-4dc8-a520-12b6270fb8b3",
+          documentVersion: 1,
+          checksum: "a".repeat(64),
+          sourcePermission: "campus_indexer_allowed",
+        },
+      ],
+    };
+    let currentPermission = "campus_indexer_allowed";
+    let currentVersion = 1;
+    const isCurrent = vi.fn(async (frozen: WorkspaceSourceManifest) => {
+      const source = frozen.sources[0];
+      return (
+        currentPermission === source?.sourcePermission &&
+        currentVersion === source?.documentVersion
+      );
+    });
+    const signal = new AbortController().signal;
+    const revalidate = () =>
+      assertWorkspaceSourceManifestCurrentForOptimizerEgress({
+        selectedSourceIds: [sourceId],
+        sourceManifest: manifest,
+        signal,
+        isCurrent,
+      });
+    const searchSelectedSources = vi.fn(async () => {
+      await revalidate();
+      return "cached excerpt from the selected source";
+    });
+    const priorExcerpt = await searchSelectedSources();
+
+    expect(priorExcerpt).toContain("cached excerpt");
+    expect(isCurrent).toHaveBeenCalledOnce();
+
+    currentPermission = "local_only";
+    currentVersion = 2;
+    const fetchImpl = vi.fn<typeof fetch>();
+    const campusChat = new CampusChatProvider({
+      apiKey: "test-only-secret",
+      fetchImpl,
+    });
+
+    await expect(
+      completeWorkspaceChatDecision({
+        campusChat,
+        request: {
+          ...request,
+          messages: [
+            {
+              role: "user",
+              content: `Prior selected-source excerpt: ${priorExcerpt}`,
+            },
+          ],
+        },
+        signal,
+        onAttempt: vi.fn(),
+        beforeRequest: revalidate,
+      }),
+    ).rejects.toThrow("WORKSPACE_SOURCE_MANIFEST_CHANGED");
+
+    expect(isCurrent).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

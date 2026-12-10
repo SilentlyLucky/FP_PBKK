@@ -1,11 +1,13 @@
 import {
   RunIntentConfigurationSchema,
+  TargetProviderIdSchema,
   WorkspaceChatRequestSchema,
 } from "@promptlab/contracts";
 import { z } from "zod";
 
 export const WorkspaceChatTargetSchema = z
   .strictObject({
+    provider: TargetProviderIdSchema.optional(),
     requestedModel: z.string().trim().min(1).max(200),
     reasoningEffort: z.string().trim().min(1).max(32).nullable(),
     reasoningEffortMode: z.enum(["selected", "auto"]).optional(),
@@ -24,6 +26,8 @@ export function workspaceChatTargetMatchesVerifiedConfiguration(input: {
   if (chat.data.target === null) return verifiedTarget.data === null;
   return (
     verifiedTarget.data !== null &&
+    (verifiedTarget.data.provider ?? "codex_app_server") ===
+      (chat.data.target.provider ?? "codex_app_server") &&
     verifiedTarget.data.requestedModel === chat.data.target.requestedModel &&
     verifiedTarget.data.reasoningEffort === chat.data.target.reasoningEffort &&
     (verifiedTarget.data.reasoningEffortMode ?? "selected") ===
