@@ -1,5 +1,3 @@
-c		f	
-
 # PromptLab
 
 PromptLab adalah aplikasi agentic AI local-first untuk membantu menyusun,
@@ -9,7 +7,7 @@ dapat menambahkan sumber pengetahuan proyek agar jawaban memakai konteks yang
 terpilih dan dapat ditelusuri.
 
 Setiap instalasi ditujukan untuk satu pengguna pada komputer lokal. Aplikasi
-dijalankan dengan Docker Compose dan dibuka melalui `127.0.0.1`.
+bisa dijalankan dengan Docker atau tanpa Docker, lalu dibuka melalui browser.
 
 ## Daftar isi
 
@@ -18,11 +16,12 @@ dijalankan dengan Docker Compose dan dibuka melalui `127.0.0.1`.
 - [Knowledge dan GraphRAG](#knowledge-dan-graphrag)
 - [Tech stack](#tech-stack)
 - [Tools dan integrasi](#tools-dan-integrasi)
+- [Pilih cara menjalankan](#pilih-cara-menjalankan)
 - [Instalasi dengan Docker](#instalasi-dengan-docker)
+- [Instalasi tanpa Docker](#instalasi-tanpa-docker)
 - [Menambahkan folder sumber](#menambahkan-folder-sumber)
 - [Workspace tulis opsional](#workspace-tulis-opsional)
 - [Menjalankan dan mengelola aplikasi](#menjalankan-dan-mengelola-aplikasi)
-- [Mode pengembangan](#mode-pengembangan)
 - [Batas penggunaan](#batas-penggunaan)
 
 ## Fitur utama
@@ -148,46 +147,144 @@ Versi Node dan pnpm yang dipakai proyek tercantum di `package.json` dan
 - **Jev AI:** belum terhubung ke runtime aplikasi dan tidak diperlukan untuk
   instalasi.
 
+## Pilih cara menjalankan
+
+| Cara         | Cocok untuk                                | Yang perlu dipasang                              |
+| ------------ | ------------------------------------------ | ------------------------------------------------ |
+| Docker       | Memakai aplikasi, paling sedikit langkah   | Docker Desktop atau Docker Engine                |
+| Tanpa Docker | Mengubah kode FE/BE dengan reload otomatis | Node.js, pnpm, PostgreSQL dengan pgvector, Redis |
+| Campuran     | Mengubah kode, database tetap di Docker    | Node.js, pnpm, Docker                            |
+
+Ketiganya memakai kode yang sama. Data tiap cara terpisah, jadi proyek yang
+dibuat di mode Docker tidak muncul di mode tanpa Docker.
+
 ## Instalasi dengan Docker
 
 ### Prasyarat
 
-- Linux dengan Docker Engine, atau Windows dengan Docker Desktop dan WSL 2.
-- Docker Compose CLI v2.2.0 atau lebih baru.
-- Bash pada Linux/WSL.
-- Koneksi internet saat build pertama untuk mengunduh image dan dependency.
+- Linux atau macOS dengan Docker, atau Windows dengan Docker Desktop.
+- Docker Compose v2.2.0 atau lebih baru (sudah termasuk di Docker Desktop).
+- Koneksi internet saat build pertama.
 
-Host tidak memerlukan Node.js, Python, pnpm, atau RTK untuk menjalankan mode
-Docker. Jalankan perintah berikut dari root repository.
+Host tidak memerlukan Node.js atau pnpm untuk mode Docker.
 
-### Siapkan konfigurasi
+### Mulai dengan satu perintah
+
+Linux, macOS, atau WSL:
 
 ```sh
-cp .env.container.example .env.container
-chmod 600 .env.container
-openssl rand -hex 32
+./tools/docker.sh
 ```
 
-Salin hasil `openssl` ke `PROMPTLAB_POSTGRES_PASSWORD` di `.env.container`.
-Masukkan `PROMPTLAB_CAMPUS_API_KEY` dan `PROMPTLAB_CAMPUS_MODEL` yang berlaku
-untuk gateway Anda. Keduanya boleh kosong saat pertama membuka UI, tetapi flow
-yang memerlukan Senopati tidak dapat berjalan sebelum provider siap.
+Windows PowerShell:
 
-Jangan commit `.env` atau `.env.container`; keduanya berisi konfigurasi lokal
-dan dapat berisi credential.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\docker.ps1
+```
 
-### Build dan mulai
+Pada run pertama skrip membuat `.env.container` dari contoh dan mengisi
+password database acak. Build pertama memakan waktu beberapa menit dan butuh
+RAM sekitar 8 GB. Setelah selesai, buka [http://127.0.0.1:3000](http://127.0.0.1:3000).
+
+Perintah lain dengan skrip yang sama: `stop`, `logs`, `status`, `down`. Contoh
+`./tools/docker.sh logs` atau `.\tools\docker.ps1 logs`.
+
+### Isi konfigurasi provider
+
+Buka `.env.container` lalu isi `PROMPTLAB_CAMPUS_API_KEY` dan
+`PROMPTLAB_CAMPUS_MODEL` untuk gateway Senopati Anda. Boleh kosong saat pertama
+membuka UI, tetapi optimasi belum bisa berjalan sebelum provider siap. Setelah
+mengubah file ini, jalankan skrip lagi.
+
+Login Claude Code dan Codex dilakukan dari **Pengaturan** di aplikasi. Port
+default `3000` hanya terbuka untuk komputer itu sendiri. Jika port sudah
+dipakai, ubah `PROMPTLAB_WEB_PORT` di `.env.container`.
+
+Jangan commit `.env` atau `.env.container`, keduanya dapat berisi credential.
+
+### Tanpa skrip
+
+Skrip di atas hanya menyiapkan password lalu menjalankan perintah ini:
 
 ```sh
 docker compose --env-file .env.container -f compose.yaml up -d --build --wait
 ```
 
-Buka [http://127.0.0.1:3000](http://127.0.0.1:3000). Untuk Codex, buka **Pengaturan**, pilih
-**Login Codex**, lalu ikuti autentikasi di browser. Setiap instalasi Docker
-memiliki direktori autentikasi Codex sendiri.
+Server yang memakai Codex host runner di `/run/promptlab-codex` menambahkan
+`-f compose.codex-runner.yaml`. Komputer biasa tidak memerlukannya.
 
-Port default `3000` hanya terikat ke loopback komputer. Jika port itu sudah
-dipakai, ubah `PROMPTLAB_WEB_PORT` di `.env.container`.
+## Instalasi tanpa Docker
+
+### Prasyarat
+
+- Node.js `22.23.2` (versi 22 terbaru yang lebih baru juga bisa) dengan corepack.
+- PostgreSQL 16 dengan ekstensi pgvector.
+- Redis 7.
+
+Contoh pemasangan PostgreSQL, pgvector, dan Redis:
+
+```sh
+# Ubuntu atau WSL
+sudo apt install postgresql postgresql-16-pgvector redis-server
+
+# macOS dengan Homebrew
+brew install postgresql@16 pgvector redis
+brew services start postgresql@16
+brew services start redis
+```
+
+Di Windows, cara paling mudah adalah memakai WSL dengan perintah Ubuntu di
+atas. Redis tidak tersedia resmi untuk Windows, dan Codex juga memerlukan Linux.
+
+Buat user dan database, lalu aktifkan pgvector sekali sebagai superuser:
+
+```sh
+sudo -u postgres psql -c "CREATE USER promptlab WITH PASSWORD 'promptlab';"
+sudo -u postgres psql -c "CREATE DATABASE promptlab OWNER promptlab;"
+sudo -u postgres psql -d promptlab -c "CREATE EXTENSION IF NOT EXISTS vector;"
+```
+
+### Siapkan konfigurasi
+
+```sh
+cp .env.example .env
+```
+
+Ubah dua baris ini di `.env` agar menunjuk ke PostgreSQL dan Redis lokal:
+
+```dotenv
+PROMPTLAB_DATABASE_URL=postgresql://promptlab:promptlab@127.0.0.1:5432/promptlab
+PROMPTLAB_REDIS_URL=redis://127.0.0.1:6379
+```
+
+Isi juga `PROMPTLAB_CAMPUS_API_KEY` dan `PROMPTLAB_CAMPUS_MODEL` bila sudah ada.
+
+### Mulai
+
+```sh
+corepack enable
+corepack pnpm install --frozen-lockfile
+corepack pnpm dev:native
+```
+
+`dev:native` memeriksa PostgreSQL dan Redis bisa dihubungi, menjalankan migrasi
+database, lalu menyalakan web dan worker dengan reload otomatis. Alamat web
+dicetak di terminal, biasanya `http://127.0.0.1:3000`. Di WSL alamatnya memakai
+IP WSL agar bisa dibuka dari browser Windows. Tekan `Ctrl+C` untuk berhenti.
+
+### Campuran: kode lokal, database di Docker
+
+Jika tidak ingin memasang PostgreSQL dan Redis sendiri, biarkan `.env` sesuai
+`.env.example` lalu jalankan:
+
+```sh
+corepack pnpm dev:stack
+```
+
+Perintah ini menyalakan PostgreSQL dan Redis di Docker (port `55432` dan
+`56379`), menjalankan migrasi, lalu menjalankan web dan worker dari source.
+`corepack pnpm dev:apps` hanya menjalankan web dan worker bila database sudah
+menyala.
 
 ## Menambahkan folder sumber
 
@@ -256,24 +353,9 @@ migrasi schema, dan Redis; status provider serta login Codex diperiksa terpisah
 dari Pengaturan. `docker compose down -v` menghapus volume database, Redis, dan
 autentikasi lokal. Gunakan hanya jika memang ingin menghapus data tersebut.
 
-## Mode pengembangan
-
-Untuk menjalankan web dan worker dari source, gunakan Node.js `22.23.2` dan pnpm
-`11.1.3`:
-
-```sh
-cp .env.example .env
-corepack pnpm install --frozen-lockfile
-corepack pnpm dev:stack
-```
-
-Mode ini menggunakan Docker untuk service pendukung lokal. Variabel development
-tersedia di `.env.example`. `corepack pnpm dev:apps` hanya menjalankan aplikasi
-dan worker jika PostgreSQL serta Redis sudah tersedia.
-
 ## Batas penggunaan
 
-- PromptLab dirancang untuk satu pengguna lokal; Compose mengikat web ke
+- PromptLab dirancang untuk satu pengguna lokal. Compose mengikat web ke
   `127.0.0.1`. Jangan mengekspos stack ini ke jaringan publik tanpa desain
   autentikasi dan deployment tersendiri.
 - Repository ini menyediakan Docker Compose untuk instance lokal. Belum ada

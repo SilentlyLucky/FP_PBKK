@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  canConnect,
   findAvailablePort,
+  serviceEndpoint,
   findWslHostAddress,
   webDevArguments,
 } from "./dev-stack-network.mjs";
@@ -15,6 +17,7 @@ import { developerComposeArgs } from "./dev-stack-compose.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const envFile = path.join(root, ".env");
 const appsOnly = process.argv.includes("--apps-only");
+const native = process.argv.includes("--native");
 const windows = process.platform === "win32";
 const active = new Set();
 let stopping = false;
@@ -118,15 +121,60 @@ async function main() {
   }
   loadEnvFile(envFile);
 
-  const endpointErrors = [
-    endpointError(
-      "PROMPTLAB_DATABASE_URL",
-      ["postgres:", "postgresql:"],
-      "55432",
-      "/promptlab",
-    ),
-    endpointError("PROMPTLAB_REDIS_URL", ["redis:"], "56379", ["", "/", "/0"]),
-  ].filter(Boolean);
+  if (native) {
+    const services = [
+      {
+        label: "PostgreSQL",
+        name: "PROMPTLAB_DATABASE_URL",
+        endpoint: serviceEndpoint(
+          process.env.PROMPTLAB_DATABASE_URL,
+          ["postgres:", "postgresql:"],
+          5432,
+        ),
+      },
+      {
+        label: "Redis",
+        name: "PROMPTLAB_REDIS_URL",
+        endpoint: serviceEndpoint(
+          process.env.PROMPTLAB_REDIS_URL,
+          ["redis:"],
+          6379,
+        ),
+      },
+    ];
+    let ready = true;
+    for (const service of services) {
+      if (!service.endpoint) {
+        console.error(`${service.name} in .env is missing or invalid.`);
+        ready = false;
+      } else if (
+        !(await canConnect(service.endpoint.host, service.endpoint.port))
+      ) {
+        console.error(
+          `${service.label} is not reachable at ${service.endpoint.host}:${service.endpoint.port}. ` +
+            `Start it, or fix ${service.name} in .env.`,
+        );
+        ready = false;
+      }
+    }
+    if (!ready) return 1;
+  }
+
+  const endpointErrors = native
+    ? []
+    : [
+        endpointError(
+          "PROMPTLAB_DATABASE_URL",
+          ["postgres:", "postgresql:"],
+          "55432",
+          "/promptlab",
+        ),
+        endpointError("PROMPTLAB_REDIS_URL", ["redis:"], "56379", [
+          "",
+          "/",
+          "/0",
+        ]),
+      ].filter(Boolean);
   if (endpointErrors.length) {
     for (const error of endpointErrors) console.error(`${error}`);
     return 1;
@@ -145,7 +193,12 @@ async function main() {
     return 1;
   }
 
-  if (!appsOnly) {
+  if (native) {
+    const corepack = windows ? "corepack.cmd" : "corepack";
+    if (!(await run(corepack, ["pnpm", "db:migrate"], "Database migration")))
+      return 1;
+    if (stopping) return 1;
+  } else if (!appsOnly) {
     if (
       !(await run(
         "docker",
@@ -166,7 +219,9 @@ async function main() {
   console.log(
     wslHost ? "Web UI (WSL/Windows): " + webUrl : "Web UI: " + webUrl,
   );
-  if (appsOnly) {
+  if (native) {
+    console.log("Using local PostgreSQL and Redis without Docker.");
+  } else if (appsOnly) {
     console.log("Using existing PostgreSQL and Redis; no migration will run.");
   }
 

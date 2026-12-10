@@ -1,4 +1,4 @@
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { networkInterfaces, release } from "node:os";
 
 /**
@@ -60,9 +60,47 @@ export function webDevArguments(host, port) {
     "exec",
     "next",
     "dev",
+    "--webpack",
     "--hostname",
     host,
     "--port",
     String(port),
   ];
+}
+
+/**
+ * Host and port of a PostgreSQL or Redis URL, or null when the URL is unusable.
+ * @param {string | undefined} value
+ * @param {string[]} protocols
+ * @param {number} defaultPort
+ */
+export function serviceEndpoint(value, protocols, defaultPort) {
+  let url;
+  try {
+    url = new URL(value ?? "");
+  } catch {
+    return null;
+  }
+  if (!protocols.includes(url.protocol) || !url.hostname) return null;
+  return {
+    host: url.hostname.replace(/^\[|\]$/gu, ""),
+    port: url.port ? Number(url.port) : defaultPort,
+  };
+}
+
+/**
+ * @param {string} host
+ * @param {number} port
+ */
+export function canConnect(host, port, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    const finish = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
 }

@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 
 import { createDatabaseClient } from "./index.js";
@@ -13,7 +15,7 @@ const { db, pool } = createDatabaseClient(connectionString);
 
 try {
   await migrate(db, {
-    migrationsFolder: new URL("../drizzle", import.meta.url).pathname,
+    migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
   });
   process.stdout.write("PromptLab migrations applied.\n");
 } finally {

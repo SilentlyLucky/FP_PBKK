@@ -11,6 +11,7 @@
     "dev:worker": "corepack pnpm --filter @promptlab/worker dev",
     "dev:stack": "node tools/dev-stack.mjs",
     "dev:apps": "node tools/dev-stack.mjs --apps-only",
+    "dev:native": "node tools/dev-stack.mjs --native",
     "typecheck": "corepack pnpm --recursive --if-present --filter '!promptlab-foundation' typecheck && tsc --noEmit -p tools/tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",

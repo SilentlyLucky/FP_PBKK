@@ -1,0 +1,25 @@
+# Server only overlay. Connects web and worker to the Codex host runner socket
+# at /run/promptlab-codex. Add it with `-f compose.codex-runner.yaml` on hosts
+# where that runner is installed. Without it Docker runs on any machine.
+services:
+  web:
+    environment:
+      PROMPTLAB_CODEX_RUNNER_SOCKET: /run/promptlab-codex/runner.sock
+    volumes:
+      - type: bind
+        source: /run/promptlab-codex
+        target: /run/promptlab-codex
+        read_only: true
+        bind:
+          create_host_path: false
+
+  worker:
+    environment:
+      PROMPTLAB_CODEX_RUNNER_SOCKET: /run/promptlab-codex/runner.sock
+    volumes:
+      - type: bind
+        source: /run/promptlab-codex
+        target: /run/promptlab-codex
+        read_only: true
+        bind:
+          create_host_path: false

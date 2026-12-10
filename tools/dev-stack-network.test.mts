@@ -2,7 +2,9 @@ import { createServer } from "node:net";
 import { describe, expect, it } from "vitest";
 
 import {
+  canConnect,
   findAvailablePort,
+  serviceEndpoint,
   findWslHostAddress,
   webDevArguments,
 } from "./dev-stack-network.mjs";
@@ -50,10 +52,41 @@ describe("local web startup networking", () => {
       "exec",
       "next",
       "dev",
+      "--webpack",
       "--hostname",
       "172.26.30.102",
       "--port",
       "3001",
     ]);
+  });
+});
+
+describe("native service endpoints", () => {
+  it("reads host and port with protocol defaults", () => {
+    expect(
+      serviceEndpoint(
+        "postgresql://u:p@db.local:6543/promptlab",
+        ["postgres:", "postgresql:"],
+        5432,
+      ),
+    ).toEqual({ host: "db.local", port: 6543 });
+    expect(serviceEndpoint("redis://127.0.0.1", ["redis:"], 6379)).toEqual({
+      host: "127.0.0.1",
+      port: 6379,
+    });
+    expect(serviceEndpoint("http://x", ["redis:"], 6379)).toBeNull();
+    expect(serviceEndpoint(undefined, ["redis:"], 6379)).toBeNull();
+  });
+
+  it("reports whether a TCP service accepts connections", async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    expect(await canConnect("127.0.0.1", port)).toBe(true);
+    await new Promise((resolve) => server.close(resolve));
+    expect(await canConnect("127.0.0.1", port, 500)).toBe(false);
   });
 });

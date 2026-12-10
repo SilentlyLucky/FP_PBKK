@@ -87,7 +87,6 @@ services:
       PROMPTLAB_CAMPUS_EMBEDDING_TIMEOUT_MS: ${PROMPTLAB_CAMPUS_EMBEDDING_TIMEOUT_MS:-60000}
       PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN: ${PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN:-}
       PROMPTLAB_LOCAL_WORKSPACE_ROOTS: ${PROMPTLAB_LOCAL_WORKSPACE_ROOTS:-}
-      PROMPTLAB_CODEX_RUNNER_SOCKET: /run/promptlab-codex/runner.sock
       PROMPTLAB_LOCAL_WORKSPACE_ALLOW_UNSPECIFIED_BIND_HOST: "1"
       PROMPTLAB_DATA_DIR: /var/lib/promptlab/data
       PROMPTLAB_PROVIDER_LEDGER_PATH: /var/lib/promptlab/provider-ledger/PROVIDER_SMOKE_LEDGER.json
@@ -121,12 +120,6 @@ services:
       - app-data:/var/lib/promptlab/data
       - provider-ledger-data:/var/lib/promptlab/provider-ledger
       - claude-auth:/var/lib/promptlab/claude-auth
-      - type: bind
-        source: /run/promptlab-codex
-        target: /run/promptlab-codex
-        read_only: true
-        bind:
-          create_host_path: false
 
   worker:
     build:
@@ -173,7 +166,6 @@ services:
       PROMPTLAB_CAMPUS_EMBEDDING_TIMEOUT_MS: ${PROMPTLAB_CAMPUS_EMBEDDING_TIMEOUT_MS:-60000}
       PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN: ${PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN:-}
       PROMPTLAB_LOCAL_WORKSPACE_ROOTS: ${PROMPTLAB_LOCAL_WORKSPACE_ROOTS:-}
-      PROMPTLAB_CODEX_RUNNER_SOCKET: /run/promptlab-codex/runner.sock
       PROMPTLAB_DATA_DIR: /var/lib/promptlab/data
       PROMPTLAB_PROVIDER_LEDGER_PATH: /var/lib/promptlab/provider-ledger/PROVIDER_SMOKE_LEDGER.json
       PROMPTLAB_CAMPUS_ADMISSION_DIR: /var/lib/promptlab/provider-ledger/campus-admission
@@ -205,12 +197,6 @@ services:
       - app-data:/var/lib/promptlab/data
       - provider-ledger-data:/var/lib/promptlab/provider-ledger
       - claude-auth:/var/lib/promptlab/claude-auth
-      - type: bind
-        source: /run/promptlab-codex
-        target: /run/promptlab-codex
-        read_only: true
-        bind:
-          create_host_path: false
 
   codex-auth-volume:
     build:
