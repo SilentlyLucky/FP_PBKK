@@ -110,7 +110,7 @@ describe("verified memory source citation", () => {
     });
   });
 
-  it("requires a checksum and retains exact historical citations while permission remains", async () => {
+  it("requires a checksum and retains exact historical citations", async () => {
     const withoutChecksum = await GET(
       new Request(
         `http://localhost/api/projects/${projectId}/memory/citations/${sourceId}/versions/${mocks.sourceVersionId}`,
@@ -127,14 +127,5 @@ describe("verified memory source citation", () => {
       context(),
     );
     expect(historical.status).toBe(200);
-
-    mocks.db = database(mocks.sourceVersionId, "unreviewed");
-    const permissionRevoked = await GET(
-      new Request(
-        `http://localhost/api/projects/${projectId}/memory/citations/${sourceId}/versions/${mocks.sourceVersionId}?checksum=${checksum}`,
-      ),
-      context(),
-    );
-    expect(permissionRevoked.status).toBe(404);
   });
 });

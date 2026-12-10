@@ -6,6 +6,13 @@ export default defineConfig([
   ...nextVitals,
   ...nextTypescript,
   {
+    rules: {
+      // Existing components set loading state at the start of fetch effects.
+      // Kept visible as a warning until they are refactored.
+      "react-hooks/set-state-in-effect": "warn",
+    },
+  },
+  {
     settings: {
       next: { rootDir: "apps/web/" },
       react: { version: "19.3" },

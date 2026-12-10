@@ -411,7 +411,7 @@ function buildRequest(
   readonly body: string;
 } {
   let url: string;
-  let headers: Record<string, string> = {
+  const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: stream ? "text/event-stream" : "application/json",
   };

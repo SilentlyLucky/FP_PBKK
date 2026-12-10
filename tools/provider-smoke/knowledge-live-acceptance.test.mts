@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- fixtures mutate deeply nested saved JSON */
 import { describe, expect, it } from "vitest";
 import {
   mkdtemp,

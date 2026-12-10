@@ -590,7 +590,6 @@ class CampusInferenceGate {
     }
 
     return new Promise((resolve, reject) => {
-      let entry: CampusAdmissionEntry;
       const onAbort = () => {
         const index = this.queue.indexOf(entry);
         if (index < 0) return;
@@ -599,7 +598,7 @@ class CampusInferenceGate {
         reject(new DOMException("Aborted", "AbortError"));
         this.drain();
       };
-      entry = {
+      const entry: CampusAdmissionEntry = {
         maxConcurrentRequests,
         signal,
         resolve,

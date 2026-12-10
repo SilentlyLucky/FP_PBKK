@@ -185,7 +185,7 @@ describe("run activity presentation", () => {
       }),
     ).toMatchObject({
       summary:
-        "Snapshot GraphRAG berubah saat pencarian; Auto beralih ke pencarian leksikal.",
+        "Snapshot GraphRAG berubah saat pencarian; Auto beralih ke retrieval hybrid bila embedding siap, lalu leksikal.",
       details: expect.arrayContaining([
         { label: "Pencarian yang diminta", value: "Auto" },
         { label: "Pencarian yang dipakai", value: "pencarian leksikal" },
