@@ -16,7 +16,7 @@ export interface ResizeHandleProps {
   max: number;
   value: number;
   resizing?: boolean;
-  className?: string;
+  className?: string | undefined;
   onPointerDown: PointerEventHandler<HTMLElement>;
   onKeyDown: KeyboardEventHandler<HTMLElement>;
   onDoubleClick: MouseEventHandler<HTMLElement>;
