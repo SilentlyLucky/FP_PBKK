@@ -311,7 +311,7 @@ export function KnowledgeSourcePageControls({
           disabled={disabled || !state.projectId}
         />
       </div>
-      <div className="form-row" aria-label="Halaman sumber knowledge">
+      <div className="source-pager" aria-label="Halaman sumber knowledge">
         <Button
           type="button"
           variant="secondary"

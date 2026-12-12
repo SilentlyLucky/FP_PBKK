@@ -288,6 +288,28 @@ select {
   gap: 8px;
 }
 
+/* Pager sumber: status di atas, tombol berdampingan agar rapi di panel sempit. */
+.source-pager {
+  display: grid;
+  grid-template-areas:
+    "status status"
+    "prev next";
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.source-pager > [role="status"] {
+  grid-area: status;
+}
+
+.source-pager > button:first-child {
+  grid-area: prev;
+}
+
+.source-pager > button:last-child {
+  grid-area: next;
+}
+
 .field {
   display: grid;
   gap: 8px;
