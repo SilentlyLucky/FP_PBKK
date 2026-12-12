@@ -52,6 +52,7 @@
 .directoryPickerHeading {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
@@ -61,7 +62,14 @@
 .directoryPickerHeading > div {
   display: grid;
   min-width: 0;
+  flex: 1 1 240px;
   gap: 4px;
+}
+
+.rootManagerHeading > :global(button),
+.directoryPickerHeading > :global(button) {
+  flex: none;
+  white-space: nowrap;
 }
 
 .rootManagerHeading strong,

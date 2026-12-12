@@ -405,7 +405,28 @@
 
 .liveSection :global(.table-wrap) {
   max-width: 100%;
-  overflow-x: auto;
+  max-height: 520px;
+  overflow: auto;
+}
+
+.liveSection :global(.data-table th),
+.liveSection :global(.data-table td) {
+  padding: 10px 10px;
+}
+
+.liveSection :global(.data-table th) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  white-space: nowrap;
+}
+
+.liveSection :global(.data-table td:nth-child(4)) {
+  overflow-wrap: anywhere;
+}
+
+.liveSection :global(.data-table td:last-child button) {
+  white-space: nowrap;
 }
 
 .liveSection :global(.monitoring-run-filters) {

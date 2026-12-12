@@ -115,8 +115,10 @@
 .consent {
   display: flex;
   min-width: 0;
-  align-items: flex-start;
+  min-height: 44px;
+  align-items: center;
   gap: 9px;
+  padding-block: 6px;
   color: var(--foreground);
   font-size: 12px;
   line-height: 1.5;
@@ -125,10 +127,13 @@
 
 .consent input {
   width: 17px;
+  min-width: 17px;
   height: 17px;
+  min-height: 17px;
   flex: none;
-  margin: 1px 0 0;
+  margin: 0;
   accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .status {

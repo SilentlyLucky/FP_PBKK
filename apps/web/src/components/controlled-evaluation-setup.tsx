@@ -704,7 +704,8 @@ function SourceSelection({
   return (
     <fieldset className={styles.sourceSelection}>
       <legend>Sumber bersama untuk RAG dan GraphRAG</legend>
-      {sourceLoadError ? (
+      <div className={styles.sourceSelectionBody}>
+        {sourceLoadError ? (
         <p className="error-message" role="alert">
           {sourceLoadError}
         </p>
@@ -822,6 +823,7 @@ function SourceSelection({
         Pilihan versi dan checksum yang sama dibekukan untuk retrieval leksikal
         RAG dan retrieval graph pada snapshot aktif.
       </p>
+      </div>
     </fieldset>
   );
 }

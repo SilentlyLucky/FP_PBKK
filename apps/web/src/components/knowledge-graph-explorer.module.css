@@ -130,7 +130,7 @@
 
 .filterMenu label {
   display: flex;
-  min-height: 40px;
+  min-height: 44px;
   align-items: center;
   gap: 8px;
   border-radius: 6px;
@@ -146,8 +146,11 @@
 
 .filterMenu input {
   width: 16px;
+  min-width: 16px;
   height: 16px;
+  min-height: 16px;
   accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .graphCount {
@@ -193,7 +196,7 @@
   }
 }
 
-.legend {
+ul.legend {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
@@ -206,43 +209,43 @@
   font-size: 13px;
 }
 
-.legend li {
+ul.legend li {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.legend i {
+ul.legend i {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--graph-concept);
 }
 
-.legend li[data-kind="formula"] i,
+ul.legend li[data-kind="formula"] i,
 .entityNode[data-kind="formula"] {
   --kind: var(--graph-formula);
 }
 
-.legend li[data-kind="example"] i,
+ul.legend li[data-kind="example"] i,
 .entityNode[data-kind="example"] {
   --kind: var(--graph-example);
 }
 
-.legend li[data-kind="document"] i,
+ul.legend li[data-kind="document"] i,
 .entityNode[data-kind="document"] {
   --kind: var(--graph-document);
 }
 
-.legend li[data-kind="formula"] i {
+ul.legend li[data-kind="formula"] i {
   background: var(--graph-formula);
 }
 
-.legend li[data-kind="example"] i {
+ul.legend li[data-kind="example"] i {
   background: var(--graph-example);
 }
 
-.legend li[data-kind="document"] i {
+ul.legend li[data-kind="document"] i {
   border: 1px solid var(--border-strong);
   background: var(--graph-document);
 }
@@ -504,24 +507,24 @@
   padding-top: 10px;
 }
 
-.legend {
+div.legend {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 20px;
   border-top: 1px solid var(--border);
-  padding: 0 16px 12px;
+  padding: 12px 16px;
   color: var(--muted-foreground);
   font-size: 12px;
 }
 
-.legend span {
+div.legend span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.legend i,
-.legend b {
+div.legend i,
+div.legend b {
   display: inline-block;
   width: 10px;
   height: 10px;
@@ -530,7 +533,7 @@
   border: 1px solid var(--accent-border);
 }
 
-.legend b {
+div.legend b {
   width: 16px;
   height: 2px;
   border: 0;
