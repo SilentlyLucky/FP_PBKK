@@ -34,6 +34,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -46,12 +47,14 @@ import {
 } from "@/components/knowledge-source-page";
 import { LocalFileReview } from "@/components/local-file-review";
 import { LocalSourceBrowser } from "@/components/local-source-browser";
+import { ResizeHandle } from "@/components/resize-handle";
 import {
   OptimizerModelQuickPicker,
   optimizerProviderLabel,
   useOptimizerSettings,
 } from "@/components/optimizer-model-picker";
 import { useSidebar } from "@/components/sidebar-slot";
+import { useResizableWidth } from "@/components/use-resizable-width";
 import {
   ComposerChoicePill,
   type ComposerChoiceOption,
@@ -411,6 +414,13 @@ export function WorkspaceConversation() {
     setMobileOpen: setHistoryOpen,
   } = useSidebar();
   const [contextPanelOpen, setContextPanelOpen] = useState(false);
+  const contextResize = useResizableWidth({
+    storageKey: "promptlab.workspace-context-width",
+    defaultWidth: 340,
+    min: 280,
+    max: 560,
+    edge: "left",
+  });
   const [workspaceAccessOpen, setWorkspaceAccessOpen] = useState(false);
   const [fileReviewOpen, setFileReviewOpen] = useState(false);
   const [conversationSearch, setConversationSearch] = useState("");
@@ -2022,6 +2032,11 @@ export function WorkspaceConversation() {
         className={
           styles.layout + (contextPanelOpen ? " " + styles.contextVisible : "")
         }
+        style={
+          {
+            "--context-width": `${contextResize.width}px`,
+          } as CSSProperties
+        }
       >
         {sidebarNewSlot
           ? createPortal(
@@ -2672,6 +2687,12 @@ export function WorkspaceConversation() {
           aria-label="Konteks percakapan"
           aria-hidden={!contextPanelOpen}
         >
+          <ResizeHandle
+            label="Ubah lebar panel konteks"
+            controls="workspace-context"
+            className={styles.contextResize}
+            {...contextResize.handleProps}
+          />
           <header className={styles.contextHeader}>
             <div>
               <h2>Konteks</h2>

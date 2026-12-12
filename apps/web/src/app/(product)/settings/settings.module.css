@@ -26,16 +26,6 @@
   padding: 16px 17px 12px;
 }
 
-.sectionIcon {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  place-items: center;
-  border: 0;
-  background: transparent;
-  color: var(--muted-foreground);
-}
-
 .sectionHeadingCopy {
   display: grid;
   min-width: 0;
@@ -189,14 +179,11 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Header tidak lagi punya ikon: badge turun ke bawah judul, bukan ke kolom kedua. */
   .sectionHeader {
-    grid-template-columns: 34px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: start;
-  }
-
-  .sectionHeader > span:last-child {
-    grid-column: 2;
-    justify-self: start;
+    justify-items: start;
   }
 
   .providerBody {
@@ -236,11 +223,4 @@
 
 .secondaryGrid {
   align-items: start;
-}
-
-@media (max-width: 640px) {
-  .sectionHeader {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: start;
-  }
 }
