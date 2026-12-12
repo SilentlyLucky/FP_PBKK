@@ -2539,7 +2539,8 @@ body.is-resizing {
 .shell {
   display: grid;
   min-height: 100vh;
-  grid-template-columns: 260px minmax(0, 1fr);
+  /* --sidebar-width diatur oleh pegangan ubah lebar di AppShell. */
+  grid-template-columns: var(--sidebar-width, 260px) minmax(0, 1fr);
 }
 
 .shell.sidebar-collapsed {
@@ -2903,6 +2904,11 @@ body.is-resizing {
   .shell,
   .shell.sidebar-collapsed {
     display: block;
+  }
+
+  /* Di mobile sidebar berupa drawer, jadi lebarnya tidak diubah. */
+  .sidebar-resize {
+    display: none;
   }
 
   .workspace-shell {

@@ -17,8 +17,16 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 
+import { ResizeHandle } from "@/components/resize-handle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +44,7 @@ import {
 } from "@/components/project-scope";
 import { SidebarContext } from "@/components/sidebar-slot";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
+import { useResizableWidth } from "@/components/use-resizable-width";
 import { PROVIDER_STATUS_REFRESH_EVENT } from "@/lib/provider-status-refresh";
 import type { ProviderConnectionState } from "@promptlab/contracts";
 import {
@@ -54,6 +63,7 @@ const navigation = [
 ] as const;
 
 const SIDEBAR_STORAGE_KEY = "promptlab.sidebar";
+const SIDEBAR_WIDTH_STORAGE_KEY = "promptlab.sidebar-width";
 
 function PromptLabMark() {
   return (
@@ -318,6 +328,13 @@ function ShellContent({ children }: { children: React.ReactNode }) {
   const [newSlot, setNewSlot] = useState<HTMLElement | null>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const isWorkspace = pathname === "/workspace";
+  const sidebarResize = useResizableWidth({
+    storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
+    defaultWidth: 260,
+    min: 200,
+    max: 420,
+    edge: "right",
+  });
   const activeNavigation = navigation.find(
     ({ href }) => pathname === href || pathname.startsWith(`${href}/`),
   );
@@ -377,6 +394,11 @@ function ShellContent({ children }: { children: React.ReactNode }) {
       </a>
       <div
         className={`shell${isWorkspace ? " workspace-shell" : ""}${collapsed ? " sidebar-collapsed" : ""}`}
+        style={
+          {
+            "--sidebar-width": `${sidebarResize.width}px`,
+          } as CSSProperties
+        }
       >
         <div className="mobile-bar">
           <Link
@@ -414,6 +436,7 @@ function ShellContent({ children }: { children: React.ReactNode }) {
           />
         ) : null}
         <div
+          id="app-sidebar"
           className={`sidebar${mobileMenuOpen ? " sidebar-open" : ""}${process.env.NODE_ENV === "development" ? " sidebar-dev" : ""}`}
         >
           <div className="sidebar-header">
@@ -488,6 +511,14 @@ function ShellContent({ children }: { children: React.ReactNode }) {
             <ProviderReadiness />
             <ThemeToggle />
           </div>
+          {!collapsed ? (
+            <ResizeHandle
+              label="Ubah lebar sidebar"
+              controls="app-sidebar"
+              className="sidebar-resize"
+              {...sidebarResize.handleProps}
+            />
+          ) : null}
         </div>
         <div className="main-column">
           {!isWorkspace ? (
