@@ -310,6 +310,10 @@ select {
   grid-area: next;
 }
 
+.source-pager:not(:has(> button)) {
+  grid-template-areas: "status status";
+}
+
 .field {
   display: grid;
   gap: 8px;

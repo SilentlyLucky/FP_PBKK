@@ -296,6 +296,8 @@ export function KnowledgeSourcePageControls({
     ? (displayedPage - 1) * DEFAULT_PAGE_SIZE + 1
     : 0;
   const lastResult = Math.min(displayedPage * DEFAULT_PAGE_SIZE, state.total);
+  // Satu halaman atau kosong: kedua tombol pasti nonaktif, jadi tidak perlu ditampilkan.
+  const showPageButtons = state.totalPages > 1 || displayedPage > 1;
 
   return (
     <>
@@ -312,14 +314,16 @@ export function KnowledgeSourcePageControls({
         />
       </div>
       <div className="source-pager" aria-label="Halaman sumber knowledge">
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={disabled || state.loading || displayedPage <= 1}
-          onClick={() => state.setPage(displayedPage - 1)}
-        >
-          Sebelumnya
-        </Button>
+        {showPageButtons ? (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={disabled || state.loading || displayedPage <= 1}
+            onClick={() => state.setPage(displayedPage - 1)}
+          >
+            Sebelumnya
+          </Button>
+        ) : null}
         <span className="helper" role="status">
           {state.loading
             ? "Memuat halaman sumber…"
@@ -327,19 +331,21 @@ export function KnowledgeSourcePageControls({
               ? "Daftar sumber gagal dimuat."
               : `${firstResult}–${lastResult} dari ${state.total} hasil · ${state.projectTotal} sumber di proyek`}
         </span>
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={
-            disabled ||
-            state.loading ||
-            displayedPage >= state.totalPages ||
-            state.totalPages === 0
-          }
-          onClick={() => state.setPage(displayedPage + 1)}
-        >
-          Berikutnya
-        </Button>
+        {showPageButtons ? (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={
+              disabled ||
+              state.loading ||
+              displayedPage >= state.totalPages ||
+              state.totalPages === 0
+            }
+            onClick={() => state.setPage(displayedPage + 1)}
+          >
+            Berikutnya
+          </Button>
+        ) : null}
       </div>
       {state.error ? (
         <div className="form-row" role="alert">
