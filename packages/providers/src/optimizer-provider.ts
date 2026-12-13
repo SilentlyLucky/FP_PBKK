@@ -271,7 +271,7 @@ export function optimizerChatProviderFromEnvironment(
           : {}),
         limits: {
           contextWindowTokens: numberSetting(env, "PROMPTLAB_VLLM_CONTEXT_WINDOW_TOKENS", 8192),
-          maxInputTokens: numberSetting(env, "PROMPTLAB_VLLM_INPUT_TOKEN_BUDGET", 6144),
+          maxInputTokens: numberSetting(env, "PROMPTLAB_VLLM_INPUT_TOKEN_BUDGET", 7168),
           maxOutputTokens: numberSetting(env, "PROMPTLAB_VLLM_OUTPUT_TOKEN_BUDGET", 1536),
           reserveTokens: numberSetting(env, "PROMPTLAB_VLLM_RESERVE_TOKENS", 512),
         },
