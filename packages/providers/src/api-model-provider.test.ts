@@ -219,6 +219,39 @@ describe("API model provider environment configuration", () => {
 });
 
 describe("API model provider JSON adapters", () => {
+  it("sends Qwen vLLM requests with thinking disabled", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: "chatcmpl-vllm-1",
+          model: "Qwen/Qwen3.5-9B",
+          choices: [
+            { message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 1 },
+        }),
+        { status: 200 },
+      ),
+    );
+    const adapter = new ApiModelProvider("vllm_local", "", {
+      fetchImpl,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      allowedModels: ["Qwen/Qwen3.5-9B"],
+    });
+
+    const result = await adapter.complete(request("Qwen/Qwen3.5-9B"));
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+
+    expect(url).toBe("http://127.0.0.1:8000/v1/chat/completions");
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(result).toMatchObject({
+      provider: "vllm_local",
+      responseModel: "Qwen/Qwen3.5-9B",
+      text: "OK",
+    });
+  });
+
   it.each(cases)(
     "uses the native $provider request and maps its response",
     async (entry) => {

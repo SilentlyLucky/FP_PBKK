@@ -456,6 +456,7 @@ function buildRequest(
         messages: messagePayload(request.messages),
         max_tokens: request.maxOutputTokens,
         stream,
+        chat_template_kwargs: { enable_thinking: false },
         ...(stream ? { stream_options: { include_usage: true } } : {}),
       };
       break;
