@@ -121,19 +121,6 @@ export function optimizerProviderStatusesFromEnvironment(
           : null;
   const statuses: OptimizerProviderStatus[] = [
     {
-      provider: "vllm_local",
-      keyConfigured: Boolean(environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")),
-      defaultModel: safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL"),
-      models:
-        parseModelList(environmentValue(env, "PROMPTLAB_VLLM_MODELS")).models ??
-        (safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL")
-          ? [safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL") as string]
-          : []),
-      configurationError: safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL")
-        ? null
-        : "INVALID_DEFAULT_MODEL",
-    },
-    {
       provider: "campus_gateway",
       keyConfigured: Boolean(environmentValue(env, "PROMPTLAB_CAMPUS_API_KEY")),
       defaultModel: campusDefault,
