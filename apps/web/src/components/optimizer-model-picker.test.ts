@@ -62,6 +62,7 @@ describe("optimizer model selection", () => {
 
   it("limits manual model identifiers to bounded safe IDs", () => {
     expect(isSafeOptimizerModelId("claude-sonnet-4")).toBe(true);
+    expect(isSafeOptimizerModelId("Qwen/Qwen3.5-9B")).toBe(true);
     expect(isSafeOptimizerModelId("../private")).toBe(false);
     expect(isSafeOptimizerModelId(" model ")).toBe(false);
     expect(isSafeOptimizerModelId("x".repeat(201))).toBe(false);
