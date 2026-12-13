@@ -914,107 +914,109 @@ export function WorkspaceEditor() {
                 </div>
                 <fieldset className="source-selection">
                   <legend>Pilih sumber knowledge</legend>
-                  <KnowledgeSourcePageControls
-                    state={knowledgeSourcePage}
-                    idPrefix="workspace-editor-source"
-                  />
-                  {knowledgeSourcePage.error ? (
-                    <p className="error-message" role="alert">
-                      {knowledgeSourcePage.error}
-                    </p>
-                  ) : null}
-                  {selectedSourceIdsOffPage.length ? (
-                    <div className="source-list">
-                      <p className="helper" role="status">
-                        {selectedSourceIdsOffPage.length} pilihan di luar
-                        halaman ini
+                  <div className="source-selection-list">
+                    <KnowledgeSourcePageControls
+                      state={knowledgeSourcePage}
+                      idPrefix="workspace-editor-source"
+                    />
+                    {knowledgeSourcePage.error ? (
+                      <p className="error-message" role="alert">
+                        {knowledgeSourcePage.error}
                       </p>
-                      {selectedSourceIdsOffPage.map((id) => {
-                        const source = selectedSourceDetailsById[id];
-                        return source ? (
-                          <label className="source-choice" key={id}>
-                            <input
-                              type="checkbox"
-                              checked
-                              onChange={() => toggleSource(source, false)}
-                            />
-                            <span>
-                              <strong>{source.displayName}</strong>
-                              <small>
-                                {source.permission === "campus_indexer_allowed"
-                                  ? "izin Campus Gateway saja; bukan izin provider lain"
-                                  : "local-only; untuk preview lokal"}
-                              </small>
+                    ) : null}
+                    {selectedSourceIdsOffPage.length ? (
+                      <div className="source-list">
+                        <p className="helper" role="status">
+                          {selectedSourceIdsOffPage.length} pilihan di luar
+                          halaman ini
+                        </p>
+                        {selectedSourceIdsOffPage.map((id) => {
+                          const source = selectedSourceDetailsById[id];
+                          return source ? (
+                            <label className="source-choice" key={id}>
+                              <input
+                                type="checkbox"
+                                checked
+                                onChange={() => toggleSource(source, false)}
+                              />
+                              <span>
+                                <strong>{source.displayName}</strong>
+                                <small>
+                                  {source.permission === "campus_indexer_allowed"
+                                    ? "izin Campus Gateway saja; bukan izin provider lain"
+                                    : "local-only; untuk preview lokal"}
+                                </small>
+                              </span>
+                            </label>
+                          ) : (
+                            <div className="source-choice-fallback" key={id}>
+                              <span>
+                                <strong>Sumber tersimpan</strong>
+                                <small>ID {id}</small>
+                              </span>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={() => removeSelectedSource(id)}
+                              >
+                                Hapus
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                    {currentSources.length ? (
+                      currentSources.map((source) => (
+                        <label className="source-choice" key={source.id}>
+                          <input
+                            type="checkbox"
+                            checked={selectedSourceIds.includes(source.id)}
+                            disabled={
+                              (!source.eligible || source.deleted) &&
+                              !selectedSourceIds.includes(source.id)
+                            }
+                            onChange={(event) =>
+                              toggleSource(source, event.target.checked)
+                            }
+                          />
+                          <span>
+                            <span className="source-choice-name">
+                              {source.displayName}
                             </span>
-                          </label>
-                        ) : (
-                          <div className="source-choice" key={id}>
-                            <span>
-                              <strong>Sumber tersimpan</strong>
-                              <small>ID {id}</small>
+                            <span className="helper">
+                              v{source.version} · {source.chunkCount} chunk ·{" "}
+                              {source.permission === "campus_indexer_allowed"
+                                ? "izin Campus Gateway saja; bukan izin provider lain"
+                                : "local-only; untuk preview lokal"}
+                              {!source.eligible || source.deleted
+                                ? ` · belum siap (${source.extractStatus})`
+                                : ""}
                             </span>
-                            <button
-                              type="button"
-                              className="button secondary"
-                              onClick={() => removeSelectedSource(id)}
-                            >
-                              Hapus
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  {currentSources.length ? (
-                    currentSources.map((source) => (
-                      <label className="source-choice" key={source.id}>
-                        <input
-                          type="checkbox"
-                          checked={selectedSourceIds.includes(source.id)}
-                          disabled={
-                            (!source.eligible || source.deleted) &&
-                            !selectedSourceIds.includes(source.id)
-                          }
-                          onChange={(event) =>
-                            toggleSource(source, event.target.checked)
-                          }
-                        />
-                        <span>
-                          <span className="source-choice-name">
-                            {source.displayName}
                           </span>
-                          <span className="helper">
-                            v{source.version} · {source.chunkCount} chunk ·{" "}
-                            {source.permission === "campus_indexer_allowed"
-                              ? "izin Campus Gateway saja; bukan izin provider lain"
-                              : "local-only; untuk preview lokal"}
-                            {!source.eligible || source.deleted
-                              ? ` · belum siap (${source.extractStatus})`
-                              : ""}
-                          </span>
-                        </span>
-                      </label>
-                    ))
-                  ) : knowledgeSourcePage.loading ? (
-                    <p className="helper" role="status">
-                      Memuat sumber proyek…
-                    </p>
-                  ) : knowledgeSourcePage.total === 0 ? (
-                    <p className="helper">
-                      {knowledgeSourcePage.search.trim()
-                        ? "Tidak ada sumber yang cocok dengan pencarian ini."
-                        : knowledgeStatus === "error"
-                          ? "Sumber knowledge belum dapat dimuat. Coba muat ulang halaman."
-                          : activeProjectId
-                            ? "Belum ada sumber proyek. Tambahkan sumber di halaman Knowledge."
-                            : "Pilih proyek dari menu di bagian atas terlebih dahulu."}
-                    </p>
-                  ) : (
-                    <p className="helper">
-                      Tidak ada sumber siap pakai di halaman ini. Cari sumber
-                      atau buka halaman berikutnya.
-                    </p>
-                  )}
+                        </label>
+                      ))
+                    ) : knowledgeSourcePage.loading ? (
+                      <p className="helper" role="status">
+                        Memuat sumber proyek…
+                      </p>
+                    ) : knowledgeSourcePage.total === 0 ? (
+                      <p className="helper">
+                        {knowledgeSourcePage.search.trim()
+                          ? "Tidak ada sumber yang cocok dengan pencarian ini."
+                          : knowledgeStatus === "error"
+                            ? "Sumber knowledge belum dapat dimuat. Coba muat ulang halaman."
+                            : activeProjectId
+                              ? "Belum ada sumber proyek. Tambahkan sumber di halaman Knowledge."
+                              : "Pilih proyek dari menu di bagian atas terlebih dahulu."}
+                      </p>
+                    ) : (
+                      <p className="helper">
+                        Tidak ada sumber siap pakai di halaman ini. Cari sumber
+                        atau buka halaman berikutnya.
+                      </p>
+                    )}
+                  </div>
                 </fieldset>
               </div>
               {localOnlySelectedCount ? (

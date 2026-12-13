@@ -780,6 +780,7 @@
 
 /* ---------- Panel Konteks ---------- */
 .contextPanel {
+  position: relative;
   display: none;
   min-width: 0;
   min-height: 0;
@@ -791,6 +792,11 @@
 
 .layout.contextVisible .contextPanel {
   display: flex;
+}
+
+/* Panel memotong isi yang keluar batas, jadi pegangan diletakkan di dalam tepinya. */
+.contextPanel > .contextResize[data-edge] {
+  left: 0;
 }
 
 .contextHeader {
@@ -1119,8 +1125,9 @@
 
 /* ---------- Responsif ---------- */
 @media (min-width: 1361px) {
+  /* --context-width diatur oleh pegangan ubah lebar panel Konteks. */
   .layout.contextVisible {
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) var(--context-width, 340px);
   }
 }
 
@@ -1131,7 +1138,7 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(340px, calc(100vw - 48px));
+    width: min(var(--context-width, 340px), calc(100vw - 48px));
     box-shadow: var(--shadow-float);
   }
 }
@@ -1145,6 +1152,11 @@
 @media (max-width: 767px) {
   .mobileHistoryButton {
     display: inline-flex;
+  }
+
+  /* Di mobile panel Konteks menimpa layar, jadi lebarnya tidak diubah. */
+  .contextResize {
+    display: none;
   }
 
   .chatHeader {
