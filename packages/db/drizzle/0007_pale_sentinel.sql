@@ -1,0 +1,1 @@
+ALTER TYPE "public"."provider_id" ADD VALUE 'vllm_local' BEFORE 'openai_api';

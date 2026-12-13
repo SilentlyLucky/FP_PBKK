@@ -44,6 +44,7 @@ const updatedAt = () =>
 
 export const providerId = pgEnum("provider_id", [
   "campus_gateway",
+  "vllm_local",
   "openai_api",
   "anthropic_api",
   "gemini_api",

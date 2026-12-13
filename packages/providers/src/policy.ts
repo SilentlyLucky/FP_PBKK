@@ -2,6 +2,7 @@ import type { ProviderId, RunPurpose } from "@promptlab/contracts";
 
 /** Optimizer-only providers bound to a server credential fingerprint. */
 const apiModelOptimizerProviders = new Set<ProviderId>([
+  "vllm_local",
   "openai_api",
   "anthropic_api",
   "gemini_api",

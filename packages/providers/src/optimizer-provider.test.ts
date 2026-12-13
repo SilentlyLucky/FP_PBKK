@@ -7,6 +7,22 @@ import {
 } from "./optimizer-provider.js";
 
 describe("optimizer provider environment", () => {
+  it("configures local vLLM with endpoint-bound verification and model allow-list", () => {
+    const env = {
+      PROMPTLAB_VLLM_BASE_URL: "http://127.0.0.1:8000/v1",
+      PROMPTLAB_VLLM_MODEL: "Qwen/Qwen3.5-9B",
+      PROMPTLAB_VLLM_MODELS: "Qwen/Qwen3.5-9B",
+    } as NodeJS.ProcessEnv;
+
+    expect(optimizerModelIsConfigured("vllm_local", "Qwen/Qwen3.5-9B", env)).toBe(true);
+    expect(optimizerModelIsConfigured("vllm_local", "other-model", env)).toBe(false);
+    expect(optimizerCredentialFingerprintFromEnvironment("vllm_local", env)).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    expect(optimizerProviderStatusesFromEnvironment(env).find((item) => item.provider === "vllm_local")).toMatchObject({
+      keyConfigured: true,
+      defaultModel: "Qwen/Qwen3.5-9B",
+    });
+  });
+
   it("exposes safe provider metadata and supports a configured model list", () => {
     const env = {
       PROMPTLAB_OPENAI_API_KEY: "server-only-test-secret",

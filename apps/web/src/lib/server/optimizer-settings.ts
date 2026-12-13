@@ -16,6 +16,7 @@ import {
 
 const LABELS: Readonly<Record<OptimizerProviderId, string>> = {
   campus_gateway: "Senopati · Campus Gateway",
+  vllm_local: "Senopati",
   openai_api: "OpenAI API",
   anthropic_api: "Anthropic API",
   gemini_api: "Google Gemini API",
