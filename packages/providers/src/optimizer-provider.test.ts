@@ -17,7 +17,9 @@ describe("optimizer provider environment", () => {
     expect(optimizerModelIsConfigured("vllm_local", "Qwen/Qwen3.5-9B", env)).toBe(true);
     expect(optimizerModelIsConfigured("vllm_local", "other-model", env)).toBe(false);
     expect(optimizerCredentialFingerprintFromEnvironment("vllm_local", env)).toMatch(/^sha256:[a-f0-9]{64}$/u);
-    expect(optimizerProviderStatusesFromEnvironment(env).find((item) => item.provider === "vllm_local")).toMatchObject({
+    const statuses = optimizerProviderStatusesFromEnvironment(env);
+    expect(statuses.filter((item) => item.provider === "vllm_local")).toHaveLength(1);
+    expect(statuses.find((item) => item.provider === "vllm_local")).toMatchObject({
       keyConfigured: true,
       defaultModel: "Qwen/Qwen3.5-9B",
     });
