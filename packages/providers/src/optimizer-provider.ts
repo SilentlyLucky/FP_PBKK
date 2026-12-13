@@ -32,6 +32,16 @@ import {
 
 const SAFE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 
+function safeDefaultModel(env: NodeJS.ProcessEnv, name: string): string | null {
+  const value = environmentValue(env, name);
+  return value && safeModel(value) ? value : null;
+}
+
+function numberSetting(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const value = Number(environmentValue(env, name));
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
 export interface OptimizerProviderStatus {
   readonly provider: OptimizerProviderId;
   readonly keyConfigured: boolean;
@@ -60,7 +70,11 @@ export interface OptimizerChatProvider {
 }
 
 function safeModel(model: string): boolean {
-  return SAFE_MODEL_ID.test(model) && !model.includes("..");
+  return (
+    (SAFE_MODEL_ID.test(model) ||
+      /^\w[\w.-]*(?:\/\w[\w.-]*)+$/u.test(model)) &&
+    !model.includes("..")
+  );
 }
 
 function environmentValue(env: NodeJS.ProcessEnv, name: string): string | null {
@@ -107,6 +121,19 @@ export function optimizerProviderStatusesFromEnvironment(
           : null;
   const statuses: OptimizerProviderStatus[] = [
     {
+      provider: "vllm_local",
+      keyConfigured: Boolean(environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")),
+      defaultModel: safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL"),
+      models:
+        parseModelList(environmentValue(env, "PROMPTLAB_VLLM_MODELS")).models ??
+        (safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL")
+          ? [safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL") as string]
+          : []),
+      configurationError: safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL")
+        ? null
+        : "INVALID_DEFAULT_MODEL",
+    },
+    {
       provider: "campus_gateway",
       keyConfigured: Boolean(environmentValue(env, "PROMPTLAB_CAMPUS_API_KEY")),
       defaultModel: campusDefault,
@@ -140,6 +167,7 @@ export function optimizerCredentialEnvironmentName(
   provider: OptimizerProviderId,
 ): string {
   if (provider === "campus_gateway") return "PROMPTLAB_CAMPUS_API_KEY";
+  if (provider === "vllm_local") return "PROMPTLAB_VLLM_API_KEY";
   if (provider === "claude_cli") return CLAUDE_CLI_ENVIRONMENT_NAMES.token;
   return `PROMPTLAB_${provider.replace("_api", "").toUpperCase()}_API_KEY`;
 }
@@ -149,6 +177,7 @@ export function optimizerModelsEnvironmentName(
   provider: OptimizerProviderId,
 ): string {
   if (provider === "campus_gateway") return "PROMPTLAB_CAMPUS_MODELS";
+  if (provider === "vllm_local") return "PROMPTLAB_VLLM_MODELS";
   if (provider === "claude_cli") return CLAUDE_CLI_ENVIRONMENT_NAMES.models;
   return `PROMPTLAB_${provider.replace("_api", "").toUpperCase()}_MODELS`;
 }
@@ -157,6 +186,11 @@ export function optimizerCredentialFingerprintFromEnvironment(
   provider: OptimizerProviderId,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
+  if (provider === "vllm_local") {
+    const endpoint = environmentValue(env, "PROMPTLAB_VLLM_BASE_URL");
+    const key = environmentValue(env, "PROMPTLAB_VLLM_API_KEY") ?? "no-auth";
+    return endpoint ? campusCredentialFingerprint(`${endpoint}|${key}`) : null;
+  }
   if (provider === "claude_cli") {
     const credential = claudeCliCredentialFromEnvironment(env);
     if (credential?.kind === "config_directory") {
@@ -206,6 +240,15 @@ export function optimizerModelIsConfigured(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (!safeModel(model)) return false;
+  if (provider === "vllm_local") {
+    const baseUrl = environmentValue(env, "PROMPTLAB_VLLM_BASE_URL");
+    if (!baseUrl || !/^https?:\/\//u.test(baseUrl)) return false;
+    const models = parseModelList(environmentValue(env, "PROMPTLAB_VLLM_MODELS"));
+    const configuredDefault = safeDefaultModel(env, "PROMPTLAB_VLLM_MODEL");
+    return models.models
+      ? models.models.includes(model)
+      : model === configuredDefault;
+  }
   const status = optimizerProviderStatusesFromEnvironment(env).find(
     (item) => item.provider === provider,
   );
@@ -229,6 +272,30 @@ export function optimizerChatProviderFromEnvironment(
   options: { readonly disableThinking?: boolean } = {},
 ): OptimizerChatProvider | null {
   if (!optimizerModelIsConfigured(provider, model, env)) return null;
+  if (provider === "vllm_local") {
+    const status = apiModelProviderStatusFromEnvironment("vllm_local", env);
+    const api = new ApiModelProvider(
+      "vllm_local",
+      environmentValue(env, "PROMPTLAB_VLLM_API_KEY") ?? "",
+      {
+        allowedModels: status.allowedModels,
+        ...(environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")
+          ? { baseUrl: environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")! }
+          : {}),
+        limits: {
+          contextWindowTokens: numberSetting(env, "PROMPTLAB_VLLM_CONTEXT_WINDOW_TOKENS", 8192),
+          maxInputTokens: numberSetting(env, "PROMPTLAB_VLLM_INPUT_TOKEN_BUDGET", 6144),
+          maxOutputTokens: numberSetting(env, "PROMPTLAB_VLLM_OUTPUT_TOKEN_BUDGET", 1536),
+          reserveTokens: numberSetting(env, "PROMPTLAB_VLLM_RESERVE_TOKENS", 512),
+        },
+      },
+    );
+    return {
+      provider,
+      complete: (request, requestOptions = {}) => api.complete(request, requestOptions),
+      completeStreaming: (request, requestOptions = {}) => api.completeStreaming(request, requestOptions),
+    };
+  }
   if (provider === "campus_gateway") {
     const apiKey = environmentValue(env, "PROMPTLAB_CAMPUS_API_KEY");
     if (!apiKey) return null;

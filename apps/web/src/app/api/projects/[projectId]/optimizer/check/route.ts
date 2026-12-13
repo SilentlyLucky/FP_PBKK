@@ -78,7 +78,7 @@ export async function POST(
           error: "OPTIMIZER_NOT_CONFIGURED",
           message:
             outcome.reason === "missing_credentials"
-              ? "API key belum diatur di server."
+              ? "API key atau endpoint belum diatur di server."
               : "Provider atau model belum diatur di server.",
         },
         { status: 409 },

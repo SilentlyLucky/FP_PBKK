@@ -11,6 +11,7 @@ import {
 } from "./bounded-response.js";
 
 export const API_MODEL_PROVIDER_IDS = [
+  "vllm_local",
   "openai_api",
   "anthropic_api",
   "gemini_api",
@@ -51,6 +52,23 @@ const MAX_MODEL_ID_LENGTH = 200;
 const MAX_VISIBLE_TEXT_LENGTH = 100_000;
 const SAFE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 
+function isSafeVllmBaseUrl(value: string | undefined): boolean {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      url.pathname.endsWith("/v1")
+    );
+  } catch {
+    return false;
+  }
+}
+
 interface ProviderEnvironmentNames {
   readonly apiKey: string;
   readonly model: string;
@@ -60,6 +78,11 @@ interface ProviderEnvironmentNames {
 const ENVIRONMENT_NAMES: Readonly<
   Record<ApiModelProviderId, ProviderEnvironmentNames>
 > = {
+  vllm_local: {
+    apiKey: "PROMPTLAB_VLLM_API_KEY",
+    model: "PROMPTLAB_VLLM_MODEL",
+    models: "PROMPTLAB_VLLM_MODELS",
+  },
   openai_api: {
     apiKey: "PROMPTLAB_OPENAI_API_KEY",
     model: "PROMPTLAB_OPENAI_MODEL",
@@ -162,6 +185,7 @@ export interface ApiModelProviderOptions {
   readonly timeoutMs?: number;
   readonly limits?: Partial<ApiModelProviderLimits>;
   readonly allowedModels?: readonly string[] | null;
+  readonly baseUrl?: string;
 }
 
 export interface ApiModelProviderRequestOptions {
@@ -177,7 +201,8 @@ function isApiModelProviderId(value: string): value is ApiModelProviderId {
 function isSafeModelId(value: string): boolean {
   return (
     value.length <= MAX_MODEL_ID_LENGTH &&
-    SAFE_MODEL_ID.test(value) &&
+    (SAFE_MODEL_ID.test(value) ||
+      /^\w[\w.-]*(?:\/\w[\w.-]*)+$/u.test(value)) &&
     !value.includes("..")
   );
 }
@@ -235,7 +260,10 @@ export function apiModelProviderStatusFromEnvironment(
   const modelIds = allowedModels ?? (defaultModel ? [defaultModel] : []);
   return {
     provider,
-    keyConfigured: Boolean(environmentValue(env, names.apiKey)),
+    keyConfigured:
+      provider === "vllm_local"
+        ? Boolean(environmentValue(env, "PROMPTLAB_VLLM_BASE_URL"))
+        : Boolean(environmentValue(env, names.apiKey)),
     defaultModel,
     allowedModels,
     modelIds,
@@ -405,6 +433,7 @@ function buildRequest(
   request: ReturnType<typeof ChatCompletionRequestSchema.parse>,
   stream: boolean,
   apiKey: string,
+  baseUrl?: string,
 ): {
   readonly url: string;
   readonly headers: HeadersInit;
@@ -418,6 +447,19 @@ function buildRequest(
   let body: Record<string, unknown>;
 
   switch (provider) {
+    case "vllm_local":
+      if (!baseUrl) throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
+      url = `${baseUrl.replace(/\/+$/u, "")}/chat/completions`;
+      if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+      body = {
+        model: request.model,
+        messages: messagePayload(request.messages),
+        max_tokens: request.maxOutputTokens,
+        stream,
+        chat_template_kwargs: { enable_thinking: false },
+        ...(stream ? { stream_options: { include_usage: true } } : {}),
+      };
+      break;
     case "openai_api":
       url = OPENAI_RESPONSES_ENDPOINT;
       headers.authorization = `Bearer ${apiKey}`;
@@ -749,6 +791,19 @@ function normalizeJsonResponse(
         usage: deepSeekUsage(value.usage),
       });
     }
+    case "vllm_local": {
+      const choices = Array.isArray(value.choices) ? value.choices : [];
+      const choice = choices.find(isRecord);
+      const message = choice && isRecord(choice.message) ? choice.message : null;
+      return mapCompletion({
+        provider,
+        requestedModel,
+        responseModel: value.model,
+        responseId: value.id,
+        text: typeof message?.content === "string" ? message.content : collectTextParts(message?.content),
+        usage: deepSeekUsage(value.usage),
+      });
+    }
   }
 }
 
@@ -950,6 +1005,27 @@ function normalizeStreamResponse(
         }
         break;
       }
+      case "vllm_local": {
+        const choices = Array.isArray(payload.choices) ? payload.choices : [];
+        const choice = choices.find(isRecord);
+        if (choice) {
+          recognized = true;
+          const delta = isRecord(choice.delta) ? choice.delta : {};
+          text = appendStreamText(text, delta.content);
+          if (choice.finish_reason) finished = true;
+        }
+        responseId = payload.id ?? responseId;
+        responseModel = payload.model ?? responseModel;
+        const parsedUsage = deepSeekUsage(payload.usage);
+        if (payload.usage) {
+          recognized = true;
+          usage = {
+            input: parsedUsage.input ?? usage.input,
+            output: parsedUsage.output ?? usage.output,
+          };
+        }
+        break;
+      }
     }
   }
 
@@ -1023,6 +1099,7 @@ export class ApiModelProvider {
   readonly #timeoutMs: number;
   readonly #limits: ApiModelProviderLimits;
   readonly #allowedModels: ReadonlySet<string> | null;
+  readonly #baseUrl: string | undefined;
 
   constructor(
     provider: ApiModelProviderId,
@@ -1030,7 +1107,11 @@ export class ApiModelProvider {
     options: ApiModelProviderOptions = {},
   ) {
     const normalizedKey = apiKey.trim();
-    if (!isApiModelProviderId(provider) || !normalizedKey) {
+    if (!isApiModelProviderId(provider) || (!normalizedKey && provider !== "vllm_local")) {
+      throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
+    }
+    const baseUrl = options.baseUrl?.trim();
+    if (provider === "vllm_local" && !isSafeVllmBaseUrl(baseUrl)) {
       throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
     }
     if (options.allowedModels?.some((model) => !isSafeModelId(model))) {
@@ -1044,6 +1125,7 @@ export class ApiModelProvider {
     this.#allowedModels = options.allowedModels
       ? new Set(options.allowedModels)
       : null;
+    this.#baseUrl = baseUrl;
   }
 
   async complete(
@@ -1090,7 +1172,7 @@ export class ApiModelProvider {
     try {
       let built: ReturnType<typeof buildRequest>;
       try {
-        built = buildRequest(this.provider, request, stream, this.#apiKey);
+        built = buildRequest(this.provider, request, stream, this.#apiKey, this.#baseUrl);
       } catch (error) {
         if (error instanceof ApiModelProviderError) throw error;
         throw new ApiModelProviderError("INVALID_REQUEST");
@@ -1201,12 +1283,15 @@ export function apiModelProviderFromEnvironment(
   const names = ENVIRONMENT_NAMES[provider];
   const status = apiModelProviderStatusFromEnvironment(provider, env);
   const rawKey = environmentValue(env, names.apiKey);
-  if (!rawKey) return null;
+  if (!rawKey && provider !== "vllm_local") return null;
   if (status.configurationError) {
     throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
   }
-  return new ApiModelProvider(provider, rawKey, {
+  return new ApiModelProvider(provider, rawKey ?? "", {
     ...options,
     allowedModels: status.allowedModels,
+    ...(provider === "vllm_local" && environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")
+      ? { baseUrl: environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")! }
+      : {}),
   });
 }

@@ -50,6 +50,13 @@
       "when": 1796687697008,
       "tag": "0006_main_target_provider",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797158146957,
+      "tag": "0007_pale_sentinel",
+      "breakpoints": true
     }
   ]
 }

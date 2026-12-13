@@ -46,6 +46,7 @@ export const RunStatusSchema = z.enum([
 
 export const ProviderIdSchema = z.enum([
   "campus_gateway",
+  "vllm_local",
   "openai_api",
   "anthropic_api",
   "gemini_api",
@@ -57,6 +58,7 @@ export const ProviderIdSchema = z.enum([
 
 export const OptimizerProviderIdSchema = z.enum([
   "campus_gateway",
+  "vllm_local",
   "openai_api",
   "anthropic_api",
   "gemini_api",

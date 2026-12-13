@@ -1,5 +1,6 @@
 export const OPTIMIZER_PROVIDER_IDS = [
   "campus_gateway",
+  "vllm_local",
   "openai_api",
   "anthropic_api",
   "gemini_api",
@@ -40,6 +41,7 @@ export interface OptimizerSettingsSnapshot {
 const SAFE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 const PROVIDER_LABELS: Record<OptimizerProviderId, string> = {
   campus_gateway: "Gateway kampus",
+  vllm_local: "Senopati",
   openai_api: "OpenAI API",
   anthropic_api: "Anthropic API",
   gemini_api: "Gemini API",
@@ -62,7 +64,10 @@ export function isOptimizerProviderId(
 
 export function isSafeOptimizerModelId(value: string): boolean {
   return (
-    value.length <= 200 && SAFE_MODEL_ID.test(value) && !value.includes("..")
+    value.length <= 200 &&
+    (SAFE_MODEL_ID.test(value) ||
+      /^\w[\w.-]*(?:\/\w[\w.-]*)+$/u.test(value)) &&
+    !value.includes("..")
   );
 }
 

@@ -16,6 +16,7 @@ export const OPTIMIZER_ENDPOINT_LABELS: Readonly<
   Record<OptimizerProviderId, string>
 > = {
   campus_gateway: "Campus Gateway",
+  vllm_local: "Senopati",
   openai_api: "OpenAI API",
   anthropic_api: "Anthropic API",
   gemini_api: "Google Gemini API",
