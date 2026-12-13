@@ -2615,38 +2615,40 @@ export function KnowledgeWorkspace() {
                   Pilih sumber untuk build · {selectedBuildSources.length}{" "}
                   dipilih
                 </legend>
-                {currentSources.length ? (
-                  currentSources.map((source) => (
-                    <label className="source-choice" key={source.id}>
-                      <input
-                        type="checkbox"
-                        checked={selectedBuildSources.includes(source.id)}
-                        onChange={(event) =>
-                          toggleBuildSource(source.id, event.target.checked)
-                        }
-                      />
-                      <span>
-                        <span className="source-choice-name">
-                          {source.displayName}
+                <div className="source-selection-list">
+                  {currentSources.length ? (
+                    currentSources.map((source) => (
+                      <label className="source-choice" key={source.id}>
+                        <input
+                          type="checkbox"
+                          checked={selectedBuildSources.includes(source.id)}
+                          onChange={(event) =>
+                            toggleBuildSource(source.id, event.target.checked)
+                          }
+                        />
+                        <span>
+                          <span className="source-choice-name">
+                            {source.displayName}
+                          </span>
+                          <span className="helper">
+                            v{source.version} · {source.chunkCount} chunk · siap
+                            dipilih untuk build
+                          </span>
                         </span>
-                        <span className="helper">
-                          v{source.version} · {source.chunkCount} chunk · siap
-                          dipilih untuk build
-                        </span>
-                      </span>
-                    </label>
-                  ))
-                ) : (
-                  <p className="helper">
-                    {!activeProjectId
-                      ? "Pilih proyek sebelum memilih sumber."
-                      : loading
-                        ? "Memuat sumber…"
-                        : data
-                          ? "Belum ada sumber aktif. Simpan sumber terlebih dahulu."
-                          : "Daftar sumber belum dapat dimuat."}
-                  </p>
-                )}
+                      </label>
+                    ))
+                  ) : (
+                    <p className="helper">
+                      {!activeProjectId
+                        ? "Pilih proyek sebelum memilih sumber."
+                        : loading
+                          ? "Memuat sumber…"
+                          : data
+                            ? "Belum ada sumber aktif. Simpan sumber terlebih dahulu."
+                            : "Daftar sumber belum dapat dimuat."}
+                    </p>
+                  )}
+                </div>
               </fieldset>
               {data?.readiness.indexer.reason ? (
                 <p className="helper">{data.readiness.indexer.reason}</p>
@@ -3086,31 +3088,36 @@ export function KnowledgeWorkspace() {
                   <legend>
                     Sumber untuk query · {retrievalSourceIds.length} dipilih
                   </legend>
-                  {currentSources.map((source) => (
-                    <label className="source-choice" key={source.id}>
-                      <input
-                        type="checkbox"
-                        checked={retrievalSourceIds.includes(source.id)}
-                        onChange={(event) =>
-                          toggleRetrievalSource(source.id, event.target.checked)
-                        }
-                      />
-                      <span>
-                        <span className="source-choice-name">
-                          {source.displayName}
+                  <div className="source-selection-list">
+                    {currentSources.map((source) => (
+                      <label className="source-choice" key={source.id}>
+                        <input
+                          type="checkbox"
+                          checked={retrievalSourceIds.includes(source.id)}
+                          onChange={(event) =>
+                            toggleRetrievalSource(
+                              source.id,
+                              event.target.checked,
+                            )
+                          }
+                        />
+                        <span>
+                          <span className="source-choice-name">
+                            {source.displayName}
+                          </span>
+                          <span className="helper">
+                            v{source.version} · {source.chunkCount} chunk
+                          </span>
                         </span>
-                        <span className="helper">
-                          v{source.version} · {source.chunkCount} chunk
-                        </span>
-                      </span>
-                    </label>
-                  ))}
-                  {!retrievalSourceIds.length ? (
-                    <p className="helper">
-                      Tidak ada sumber dipilih; preview ini menghasilkan nol
-                      evidence.
-                    </p>
-                  ) : null}
+                      </label>
+                    ))}
+                    {!retrievalSourceIds.length ? (
+                      <p className="helper">
+                        Tidak ada sumber dipilih; preview ini menghasilkan nol
+                        evidence.
+                      </p>
+                    ) : null}
+                  </div>
                 </fieldset>
               ) : (
                 <p className="helper">

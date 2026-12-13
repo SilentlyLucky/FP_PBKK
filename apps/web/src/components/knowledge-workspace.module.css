@@ -540,10 +540,16 @@
 
 .graphExplorerHeading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 2px 2px 0;
+}
+
+.graphExplorerHeading > div {
+  min-width: 0;
+  flex: 1 1 220px;
 }
 
 .graphExplorerHeading h2 {

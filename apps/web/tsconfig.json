@@ -5,9 +5,9 @@
     "moduleResolution": "Bundler",
     "jsx": "preserve",
     "incremental": true,
+    "noEmit": true,
     "allowImportingTsExtensions": true,
     "plugins": [{ "name": "next" }],
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     },

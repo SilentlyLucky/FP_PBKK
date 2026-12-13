@@ -50,6 +50,9 @@
 }
 
 .providerBody {
+  display: grid;
+  min-width: 0;
+  gap: 15px;
   padding: 15px 18px 18px;
 }
 
@@ -121,22 +124,27 @@
 .factList > div {
   display: flex;
   min-width: 0;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   border-bottom: 1px solid var(--border);
-  padding-bottom: 9px;
+  padding-bottom: 10px;
 }
 
 .factList > div > span:first-child {
+  min-width: 0;
+  flex: 1 1 140px;
   color: var(--muted-foreground);
   font-size: 14px;
+  line-height: 1.45;
 }
 
 .factList > div > span:last-child {
-  max-width: 65%;
-  white-space: normal;
-  text-align: right;
+  max-width: 100%;
+  height: auto;
+  white-space: nowrap;
+  text-align: left;
 }
 
 .factList > p {
@@ -186,6 +194,11 @@
     justify-items: start;
   }
 
+  .sectionHeader > span:last-child {
+    grid-column: auto;
+    justify-self: start;
+  }
+
   .providerBody {
     padding: 12px;
   }
@@ -199,8 +212,13 @@
     flex-direction: column;
   }
 
+  .factList > div > span:first-child {
+    flex: none;
+  }
+
   .factList > div > span:last-child {
     max-width: 100%;
+    white-space: normal;
     text-align: left;
   }
 }
@@ -218,6 +236,9 @@
 }
 
 .providerBody {
+  display: grid;
+  min-width: 0;
+  gap: 15px;
   padding: 0;
 }
 
