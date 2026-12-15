@@ -34,6 +34,8 @@ export interface CampusEmbeddingProviderConfig {
   readonly maxResponseBytes?: number;
   readonly maxErrorResponseBytes?: number;
   readonly fetchImpl?: typeof fetch;
+  /** Set only after the operator opted in to plain http on a private address. */
+  readonly allowPrivateHttp?: boolean;
 }
 
 export interface CampusEmbeddingResult {
@@ -50,6 +52,7 @@ export interface CampusEmbeddingEnvironmentConfiguration {
   readonly timeoutMs: number;
   readonly maxResponseBytes: number;
   readonly maxErrorResponseBytes: number;
+  readonly allowPrivateHttp: boolean;
 }
 
 function embeddingBodyLimitFromEnvironment(
@@ -125,10 +128,9 @@ export function campusEmbeddingConfigurationFromEnvironment(
   const endpointValue = env.PROMPTLAB_CAMPUS_EMBEDDING_ENDPOINT?.trim();
   const requestedModel = env.PROMPTLAB_CAMPUS_EMBEDDING_MODEL?.trim();
   if (!apiKey || !endpointValue || !requestedModel) return null;
-  const endpoint = validEndpoint(
-    endpointValue,
-    env.PROMPTLAB_CAMPUS_EMBEDDING_ALLOW_PRIVATE_HTTP === "1",
-  );
+  const allowPrivateHttp =
+    env.PROMPTLAB_CAMPUS_EMBEDDING_ALLOW_PRIVATE_HTTP === "1";
+  const endpoint = validEndpoint(endpointValue, allowPrivateHttp);
   if (!endpoint) throw new Error("CAMPUS_EMBEDDING_ENDPOINT_INVALID");
   const maxResponseBytes = embeddingBodyLimitFromEnvironment(
     env,
@@ -155,6 +157,7 @@ export function campusEmbeddingConfigurationFromEnvironment(
     timeoutMs: campusEmbeddingTimeoutMsFromEnvironment(env),
     maxResponseBytes,
     maxErrorResponseBytes,
+    allowPrivateHttp,
   };
 }
 
@@ -174,7 +177,10 @@ export class CampusEmbeddingProvider {
         "Campus gateway credential is not configured",
       );
     }
-    const endpoint = validEndpoint(config.endpoint.trim());
+    const endpoint = validEndpoint(
+      config.endpoint.trim(),
+      config.allowPrivateHttp === true,
+    );
     if (!endpoint) throw new Error("CAMPUS_EMBEDDING_ENDPOINT_INVALID");
     if (!config.requestedModel.trim()) {
       throw new Error("CAMPUS_EMBEDDING_MODEL_INVALID");
