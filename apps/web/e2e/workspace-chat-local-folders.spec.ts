@@ -2,11 +2,11 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { expect, test, type Page, type Route } from "@playwright/test";
-import {
-  chooseMenuOption,
-  expectMenuValue,
-  menuTrigger,
-} from "./helpers/menu";
+import { chooseMenuOption, expectMenuValue, menuTrigger } from "./helpers/menu";
+
+// Serial inside this file: parallel runs overload the dev server and make
+// page.goto time out. Other spec files keep the global parallel setting.
+test.describe.configure({ mode: "serial" });
 
 const projectId = "f3b16568-80c7-45f7-9f14-1bfda4fc23c8";
 const sourceId = "f77f9efb-8890-4f03-b365-165932946c1f";
@@ -48,6 +48,17 @@ type FixtureOutcome =
         traceId: string;
       }>;
       graphSnapshotId?: string;
+      trace?: {
+        steps: Array<{
+          step: number;
+          kind: string;
+          name: string;
+          status: string;
+          input?: Record<string, unknown>;
+          output?: Record<string, unknown>;
+        }>;
+        omittedSteps: number;
+      };
       targetContextHash?: string;
       graphEvidence?: Array<{
         evidenceId: string;
@@ -184,16 +195,82 @@ async function installWorkspaceFixtures(
       return;
     }
 
+    if (
+      pathname === `/api/projects/${projectId}/optimizer` &&
+      method === "GET"
+    ) {
+      await json(route, {
+        selection: { provider: "vllm_local", model: "senopati-fixture-model" },
+        providers: [
+          {
+            provider: "vllm_local",
+            label: "Senopati",
+            configured: true,
+            modelListConfigured: true,
+            models: ["senopati-fixture-model"],
+            defaultModel: "senopati-fixture-model",
+          },
+        ],
+        connection: {
+          id: "senopati-fixture-connection",
+          provider: "vllm_local",
+          requestedModel: "senopati-fixture-model",
+          connectionStatus: senopatiAvailable
+            ? "verified"
+            : "configured_unverified",
+          checkedAt: null,
+        },
+      });
+      return;
+    }
+
+    if (
+      pathname === `/api/projects/${projectId}/knowledge/sources` &&
+      method === "GET"
+    ) {
+      const listed = sourceImported
+        ? [source, ...(graphEvidenceJourney ? [secondSource] : [])]
+        : [];
+      await json(route, {
+        projectId,
+        sources: listed,
+        page: 1,
+        pageSize: 20,
+        total: listed.length,
+        totalPages: listed.length ? 1 : 0,
+        projectTotal: listed.length,
+      });
+      return;
+    }
+
+    if (
+      /^\/api\/projects\/[^/]+\/runs\/[^/]+\/usage$/.test(pathname) &&
+      method === "GET"
+    ) {
+      await json(route, {
+        steps: [],
+        totals: {
+          calls: 0,
+          inputTokens: null,
+          outputTokens: null,
+          cacheReadTokens: null,
+          optimizerTokens: null,
+          targetTokens: null,
+        },
+      });
+      return;
+    }
+
     if (pathname === "/api/providers" && method === "GET") {
       await json(route, {
         providers: [
           {
-            provider: "campus_gateway",
+            provider: "vllm_local",
             role: "optimizer",
             status: senopatiAvailable ? "verified" : "configured_unverified",
             requestedModel: "senopati-fixture-model",
             responseModel: senopatiAvailable ? "senopati-fixture-model" : null,
-            endpointLabel: "Campus Gateway · fixture",
+            endpointLabel: "Senopati · fixture",
             checkedAt: null,
             reason: senopatiAvailable
               ? "Koneksi fixture terverifikasi."
@@ -595,7 +672,7 @@ async function installWorkspaceFixtures(
         mode: "workspace_chat",
         phase: "senopati_decision",
         summary: "Senopati mengoptimasi prompt sebelum Codex berjalan.",
-        provider: "campus_gateway",
+        provider: "vllm_local",
         purpose: "optimizer",
       });
       const terminalEvent =
@@ -643,6 +720,7 @@ async function installWorkspaceFixtures(
                       ]
                     : []),
                 graphSnapshotId: outcome.graphSnapshotId ?? null,
+                trace: outcome.trace ?? { steps: [], omittedSteps: 0 },
                 graphEvidenceStatus: outcome.graphEvidence?.length
                   ? "evidence_included"
                   : outcome.retrievalStrategy === "graph"
@@ -791,9 +869,6 @@ test("Workspace runs the mandatory optimization flow and restores project conver
   });
   await expect(answer).toBeVisible();
   await expect(
-    page.getByText("Aktivitas tersimpan", { exact: true }),
-  ).toBeVisible();
-  await expect(
     page.getByText("Senopati mengoptimasi prompt sebelum Codex berjalan.", {
       exact: true,
     }),
@@ -810,7 +885,7 @@ test("Workspace runs the mandatory optimization flow and restores project conver
   ).toHaveCount(0);
   expect(fixture.runWrites).toHaveLength(1);
   expect(fixture.runWrites[0]).toMatchObject({
-    provider: "campus_gateway",
+    provider: "vllm_local",
     purpose: "optimizer",
     intent: "workspace_chat",
     workspaceChat: {
@@ -1019,6 +1094,55 @@ test("Workspace preserves a saved manual effort when the live catalog drops it",
   expect(fixture.unexpectedRequests).toEqual([]);
 });
 
+test("Workspace result shows the collapsed step trace of the run", async ({
+  page,
+}) => {
+  const fixture = await installWorkspaceFixtures(page, {
+    graphEvidenceJourney: true,
+    outcomes: [
+      {
+        kind: "completed",
+        text: "Jawaban dengan jejak langkah.",
+        trace: {
+          steps: [
+            {
+              step: 1,
+              kind: "retrieve",
+              name: "search_knowledge",
+              status: "ok",
+              input: { limit: 5 },
+              output: { resultCount: 1 },
+            },
+            {
+              step: 2,
+              kind: "optimize",
+              name: "optimizer_decision",
+              status: "decided",
+              output: { decision: "no_change", model: "Qwen/Qwen3.5-9B" },
+            },
+          ],
+          omittedSteps: 0,
+        },
+      },
+    ],
+  });
+  await page.goto("/workspace");
+  await page
+    .getByRole("textbox", { name: "Pesan" })
+    .fill("Tampilkan jejak langkah.");
+  await page.getByRole("button", { name: "Kirim pesan", exact: true }).click();
+  await expect(
+    page.getByText("Jawaban dengan jejak langkah.", { exact: true }),
+  ).toBeVisible();
+
+  const summary = page.getByText("Jejak langkah (2)");
+  await expect(summary).toBeVisible();
+  await summary.click();
+  await expect(page.getByText("search_knowledge").first()).toBeVisible();
+  await expect(page.getByText("optimizer_decision").first()).toBeVisible();
+  expect(fixture.unexpectedRequests).toEqual([]);
+});
+
 test("Workspace shows the two source-versioned GraphRAG quotes carried to Codex", async ({
   page,
 }) => {
@@ -1109,7 +1233,7 @@ test("Workspace shows the two source-versioned GraphRAG quotes carried to Codex"
   });
   const activitySummary = page
     .locator("summary")
-    .filter({ hasText: "Aktivitas tersimpan" });
+    .filter({ hasText: "Detail kegiatan" });
   await expect(activitySummary).toBeVisible();
   await activitySummary.press("Enter");
   await expect(
@@ -1130,11 +1254,16 @@ test("an unverified Senopati connection refuses normal chat even with verified C
   await page.goto("/workspace");
 
   await expect(
-    page.getByText("Senopati tidak tersedia", { exact: true }),
+    page.getByText("Model optimasi perlu diperiksa", { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Pesan" })).toBeDisabled();
   await expect(
-    page.getByText("Senopati perlu diverifikasi untuk mengoptimasi prompt."),
+    page.getByText(
+      "Periksa model optimasi di Pengaturan sebelum mengirim pesan.",
+      {
+        exact: true,
+      },
+    ),
   ).toBeVisible();
   expect(fixture.promptWrites).toEqual([]);
   expect(fixture.runWrites).toEqual([]);
@@ -1219,7 +1348,7 @@ test("provider failure, empty output, no-op, and an executed candidate stay dist
     }),
   ).toBeVisible();
   await expect(
-    page.getByText("Prompt hasil susunan Senopati · dikirim ke Codex", {
+    page.getByText("Prompt hasil susunan Senopati, dikirim ke Codex", {
       exact: true,
     }),
   ).toBeVisible();
@@ -1311,13 +1440,10 @@ test("composer folder flow connects with read-only consent, imports one file, se
     page.getByText("Sumber lokal diimpor sebagai v1.", { exact: true }),
   ).toBeVisible();
 
+  await openWorkspaceContext(page);
   const selectedSource = page.getByRole("checkbox", { name: /README\.md/ });
   await expect(selectedSource).toBeChecked();
-  await expect(
-    page.getByText(
-      "Sumber pilihan akan dipakai setelah izin diverifikasi untuk run.",
-    ),
-  ).toBeVisible();
+  await closeWorkspaceContext(page);
   for (const width of [320, 360, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     const viewportDimensions = await page.evaluate(() => ({
@@ -1370,9 +1496,7 @@ test("composer folder flow connects with read-only consent, imports one file, se
       rootId: "0dc10c15-5c88-4d5e-8477-17cb41c568e9",
     },
   ]);
-  expect(fixture.importWrites).toEqual([
-    { path: "README.md" },
-  ]);
+  expect(fixture.importWrites).toEqual([{ path: "README.md" }]);
   expect(fixture.runWrites[0]).toMatchObject({
     retrieval: { strategy: "auto", sourceIds: [sourceId] },
   });

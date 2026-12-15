@@ -94,6 +94,34 @@ describe("run activity presentation", () => {
     });
   });
 
+  it("explains when the server skips the optimizer for a trivial prompt", () => {
+    const payload = {
+      mode: "workspace_chat",
+      phase: "optimizer_fast_path",
+      decision: "no_change",
+      decisionSource: "server_trivial_input",
+      summary: "private prompt details",
+    };
+    const projected = projectRunActivityPayload("agent.action", payload);
+    const activity = describeRunActivity({
+      eventType: "agent.action",
+      payload,
+    });
+
+    expect(projected).toMatchObject({
+      mode: "workspace_chat",
+      phase: "optimizer_fast_path",
+      decision: "no_change",
+    });
+    expect(activity).toMatchObject({
+      title: "Prompt sederhana langsung digunakan",
+      summary: "Panggilan optimizer dilewati; prompt asli diteruskan.",
+    });
+    expect(JSON.stringify([projected, activity])).not.toContain(
+      "private prompt details",
+    );
+  });
+
   it("explains the recorded retrieval phase without leaking trace identifiers", () => {
     const payload = {
       phase: "knowledge_retrieval",

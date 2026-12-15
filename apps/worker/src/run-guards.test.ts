@@ -34,6 +34,24 @@ describe("worker run guards", () => {
     ).not.toThrow();
   });
 
+  it("allows selected sources for the local vLLM and campus optimizers", () => {
+    const sourceIds = ["11111111-1111-4111-8111-111111111111"];
+    expect(() =>
+      assertRunSourceSelectionAllowed("vllm_local", sourceIds),
+    ).not.toThrow();
+    expect(() =>
+      assertRunSourceSelectionAllowed("campus_gateway", sourceIds),
+    ).not.toThrow();
+  });
+
+  it("still rejects sources sent to a Codex target", () => {
+    expect(() =>
+      assertRunSourceSelectionAllowed("codex_app_server", [
+        "11111111-1111-4111-8111-111111111111",
+      ]),
+    ).toThrow(WorkerSourcePolicyError);
+  });
+
   it("does not carry Campus source permission over to an external optimizer", () => {
     expect(() =>
       assertRunSourceSelectionAllowed("openai_api", [

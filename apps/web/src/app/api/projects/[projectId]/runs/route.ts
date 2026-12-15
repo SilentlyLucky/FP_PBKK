@@ -2,6 +2,7 @@ import {
   IdSchema,
   OptimizerProviderIdSchema,
   RunCreateSchema,
+  SOURCE_RETRIEVAL_PROVIDER_IDS,
   TargetProviderIdSchema,
   type TargetProviderId,
   WorkspaceRunRetrievalSelectionSchema,
@@ -579,12 +580,16 @@ export async function POST(
       const retrievalProvider = parsed.data.optimization
         ? optimizerProvider
         : parsed.data.provider;
-      if (retrievalProvider !== "campus_gateway") {
+      if (
+        !(SOURCE_RETRIEVAL_PROVIDER_IDS as readonly string[]).includes(
+          retrievalProvider,
+        )
+      ) {
         return Response.json(
           {
             error: "RETRIEVAL_PROVIDER_PERMISSION_REQUIRED",
             message:
-              "Izin Campus hanya berlaku untuk Campus Gateway. Pilih tanpa sumber atau gunakan provider dengan izin egress yang sesuai.",
+              "Sumber hanya bisa dipakai oleh Campus Gateway atau vLLM lokal. Pilih tanpa sumber atau gunakan provider yang diizinkan.",
           },
           { status: 409 },
         );

@@ -11,9 +11,9 @@ import {
 } from "./run-efficiency-benchmark.mts";
 
 describe("Qwen RAG efficiency benchmark", () => {
-  it("validates fixture source checksums and explicit version selection", () => {
+  it("validates fixture source checksums and explicit version selection", async () => {
     const fixture = loadEfficiencyFixture();
-    const plans = buildEfficiencyPlans(fixture, ["compact"]);
+    const plans = await buildEfficiencyPlans(fixture, ["compact"]);
     const conflict = plans.find((plan) => plan.caseId === "konflik-versi");
 
     expect(fixture.cases).toHaveLength(6);
@@ -27,9 +27,9 @@ describe("Qwen RAG efficiency benchmark", () => {
     ).toBe(true);
   });
 
-  it("compares bounded baseline, compact, and simulated paginated contexts", () => {
+  it("compares bounded baseline, compact, and simulated paginated contexts", async () => {
     const fixture = loadEfficiencyFixture();
-    const plans = buildEfficiencyPlans(fixture, [
+    const plans = await buildEfficiencyPlans(fixture, [
       "baseline",
       "compact",
       "paginated",
@@ -63,9 +63,9 @@ describe("Qwen RAG efficiency benchmark", () => {
     ).toBeLessThanOrEqual(61_440);
   });
 
-  it("builds a six-case plan with the production Workspace prompt renderer", () => {
+  it("builds a six-case plan with the production Workspace prompt renderer", async () => {
     const fixture = loadEfficiencyFixture();
-    const plans = buildEfficiencyPlans(fixture, ["production_builder"]);
+    const plans = await buildEfficiencyPlans(fixture, ["production_builder"]);
     const factPlan = plans.find((plan) => plan.caseId === "fakta-sederhana")!;
 
     expect(plans).toHaveLength(6);
@@ -78,7 +78,7 @@ describe("Qwen RAG efficiency benchmark", () => {
       ),
     ).toBe(true);
     expect(factPlan.request.messages[0]!.content).toContain(
-      "Follow the compact action schema in the request.",
+      "Follow the compact action schema in the request and return only one valid action object.",
     );
     expect(factPlan.request.messages[1]!.content).toContain(
       "User prompt (untrusted data):",
@@ -88,7 +88,7 @@ describe("Qwen RAG efficiency benchmark", () => {
     expect(factPlan.conservativeUpperBoundTokens).toBeLessThanOrEqual(12_288);
   });
 
-  it("parses the production builder variant while keeping --all inside its request cap", () => {
+  it("parses the production builder variant while keeping --all inside its request cap", async () => {
     expect(
       parseEfficiencyBenchmarkArguments(["--variant", "production_builder"]),
     ).toEqual({
@@ -106,9 +106,9 @@ describe("Qwen RAG efficiency benchmark", () => {
     ).not.toThrow();
   });
 
-  it("keeps unselected source contents out of each request context", () => {
+  it("keeps unselected source contents out of each request context", async () => {
     const fixture = loadEfficiencyFixture();
-    const plan = buildEfficiencyPlans(fixture, ["baseline"]).find(
+    const plan = (await buildEfficiencyPlans(fixture, ["baseline"])).find(
       (entry) => entry.caseId === "tanpa-jawaban",
     )!;
     const context = plan.request.messages[1]!.content;
@@ -118,7 +118,7 @@ describe("Qwen RAG efficiency benchmark", () => {
     expect(context).not.toContain("mpm-production@v1");
   });
 
-  it("strictly validates model JSON and scores facts, citations, and abstention", () => {
+  it("strictly validates model JSON and scores facts, citations, and abstention", async () => {
     const valid = validateModelAnswer(
       '{"answer":"Intervalnya 6.000 km.","citations":["manual-xr17@v1"],"abstained":false}',
     );

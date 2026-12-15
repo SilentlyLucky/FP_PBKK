@@ -314,11 +314,11 @@ function fixtureSourceId(
   return fixtureUuid(10 + sourceIndex * 100 + version);
 }
 
-function buildProductionBuilderPlan(
+async function buildProductionBuilderPlan(
   fixture: EfficiencyFixture,
   testCase: EvaluationCase,
   model: string,
-): EfficiencyPlan {
+): Promise<EfficiencyPlan> {
   const selected = selectSources(fixture.sources, testCase.selectedSourceIds);
   const sourceIds = selected.map((source) => fixtureSourceId(fixture, source));
   const caseIndex = fixture.cases.indexOf(testCase);
@@ -391,7 +391,7 @@ function buildProductionBuilderPlan(
     compareTask: workspaceChatNeedsCompareSkill(testCase.question),
     stage: "decision",
   });
-  const budgeted = buildBudgetedWorkspaceChatPrompt({
+  const budgeted = await buildBudgetedWorkspaceChatPrompt({
     prompt: promptInput,
     priorToolNames: ["search_verified_memory", "search_knowledge"],
     priorToolResults: [memoryObservation, searchObservation],
@@ -427,16 +427,16 @@ function buildProductionBuilderPlan(
   };
 }
 
-export function buildEfficiencyPlans(
+export async function buildEfficiencyPlans(
   fixture: EfficiencyFixture,
   variants: readonly EfficiencyVariant[],
   model = "qwen3:14b",
-): EfficiencyPlan[] {
+): Promise<EfficiencyPlan[]> {
   const plans: EfficiencyPlan[] = [];
   for (const variant of variants) {
     for (const testCase of fixture.cases) {
       if (variant === "production_builder") {
-        plans.push(buildProductionBuilderPlan(fixture, testCase, model));
+        plans.push(await buildProductionBuilderPlan(fixture, testCase, model));
         continue;
       }
       const selected = selectSources(
@@ -654,7 +654,7 @@ export async function runEfficiencyBenchmark(input: {
   const env = input.env ?? process.env;
   const fixture = loadEfficiencyFixture();
   const initialFixtureFingerprint = fixtureFingerprint(fixture);
-  const plans = buildEfficiencyPlans(fixture, input.variants);
+  const plans = await buildEfficiencyPlans(fixture, input.variants);
   const rssBefore = process.memoryUsage().rss;
   const cgroupBefore = localProcessCgroupSnapshot();
   if (!input.live) {

@@ -16,6 +16,11 @@ import { RunActivityList } from "@/components/run-activity";
 import { RunTokenBreakdown } from "@/components/run-token-breakdown";
 import { WorkspaceMessage } from "@/components/workspace-message";
 import { describeRunActivity, type RunActivityEvent } from "@/lib/run-activity";
+import {
+  formatTraceValues,
+  parseWorkspaceTrace,
+  type WorkspaceTraceStep,
+} from "@/lib/workspace-run-trace";
 import { formatAssistantTextForDisplay } from "@/lib/workspace-message-content";
 import styles from "./workspace-run-result.module.css";
 
@@ -111,6 +116,7 @@ interface RunResultSnapshot {
   retrievalEvidence: WorkspaceGraphEvidence[];
   retrievalTraceIds: string[];
   graphSnapshotId: string | null;
+  workspaceTrace: WorkspaceTraceStep[];
 }
 
 interface WorkspaceChatRecommendation {
@@ -317,6 +323,7 @@ export function WorkspaceRunResult({
     retrievalEvidence: [],
     retrievalTraceIds: [],
     graphSnapshotId: null,
+    workspaceTrace: [],
   });
   const runSnapshot =
     snapshot.key === runKey
@@ -340,6 +347,7 @@ export function WorkspaceRunResult({
           retrievalEvidence: [],
           retrievalTraceIds: [],
           graphSnapshotId: null,
+          workspaceTrace: [],
         };
   const current =
     initialAnswer && !runSnapshot.completed
@@ -466,6 +474,7 @@ export function WorkspaceRunResult({
               (traceId): traceId is string => typeof traceId === "string",
             )
           : [...new Set(selectedRetrievalEvidence.map((item) => item.traceId))];
+        const workspaceTrace = parseWorkspaceTrace(workspaceChat?.trace);
         const rawRecommendation = workspaceChat?.recommendation;
         let recommendation: WorkspaceChatRecommendation | null = null;
         if (
@@ -511,6 +520,9 @@ export function WorkspaceRunResult({
               retrievalStrategy !== null
                 ? retrievalTraceIds
                 : base.retrievalTraceIds,
+            workspaceTrace: workspaceTrace.length
+              ? workspaceTrace
+              : base.workspaceTrace,
           };
         });
         const nextStatus =
@@ -694,6 +706,29 @@ export function WorkspaceRunResult({
             Prompt ini disusun ulang oleh Senopati dan dikirim ke{" "}
             {providerLabel} apa adanya. Belum ada penilaian pada contoh uji.
           </p>
+        ) : null}
+
+        {current.workspaceTrace.length ? (
+          <details>
+            <summary>Jejak langkah ({current.workspaceTrace.length})</summary>
+            <ol>
+              {current.workspaceTrace.map((item) => (
+                <li key={item.step}>
+                  <strong>{item.name}</strong>
+                  <span>
+                    {" "}
+                    ({item.kind}, {item.status})
+                  </span>
+                  {formatTraceValues(item.input) ? (
+                    <div>Masuk: {formatTraceValues(item.input)}</div>
+                  ) : null}
+                  {formatTraceValues(item.output) ? (
+                    <div>Hasil: {formatTraceValues(item.output)}</div>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          </details>
         ) : null}
 
         {current.recommendation || retrievalEvidenceShown ? (

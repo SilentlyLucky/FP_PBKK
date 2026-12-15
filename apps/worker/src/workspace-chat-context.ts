@@ -1,6 +1,7 @@
 import type { AgentToolCall } from "@promptlab/contracts";
 import type { WorkspaceSourcePage } from "./workspace-source-pagination.ts";
 import {
+  DEFAULT_CAMPUS_PROVIDER_LIMITS,
   estimateCampusPromptTokenUpperBoundFromUtf8Bytes,
   type CampusProviderLimits,
 } from "@promptlab/providers";
@@ -8,12 +9,92 @@ import type { RetrievalResult } from "@promptlab/db";
 
 import {
   buildWorkspaceChatRewritePrompt,
+  buildWorkspaceChatRewriteReviewPrompt,
   buildWorkspaceChatDecisionPrompt,
   type WorkspaceChatDecisionPromptInput,
 } from "./workspace-chat-decision.ts";
 
 const utf8 = new TextEncoder();
 export const WORKSPACE_CHAT_MAX_RETAINED_TOOL_RESULT_BYTES = 64 * 1024;
+
+export function vllmWorkspaceChatProviderLimitsFromEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): CampusProviderLimits {
+  const configuredLimit = (name: string, fallback: number) => {
+    const value = Number(env[name]);
+    return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  };
+  return {
+    ...DEFAULT_CAMPUS_PROVIDER_LIMITS,
+    qwenContextWindowTokens: configuredLimit(
+      "PROMPTLAB_VLLM_CONTEXT_WINDOW_TOKENS",
+      8_192,
+    ),
+    qwenInputTokenBudget: configuredLimit(
+      "PROMPTLAB_VLLM_INPUT_TOKEN_BUDGET",
+      7_168,
+    ),
+    qwenOutputTokenBudget: configuredLimit(
+      "PROMPTLAB_VLLM_OUTPUT_TOKEN_BUDGET",
+      1_536,
+    ),
+    qwenReserveTokens: configuredLimit("PROMPTLAB_VLLM_RESERVE_TOKENS", 512),
+  };
+}
+
+export type WorkspaceChatTokenEstimateMethod =
+  | "conservative_serialized_utf8_byte_upper_bound"
+  | "vllm_tokenizer_count_with_margin";
+
+export type WorkspaceChatInputTokenCounter = (
+  messages: readonly { readonly role: string; readonly content: string }[],
+  requestFraming: Readonly<Record<string, unknown>>,
+) => Promise<number>;
+
+/** Added to the tokenizer count so chat-template overhead is never undercounted. */
+const VLLM_TOKENIZER_SAFETY_TOKENS = 64;
+const VLLM_TOKENIZER_TIMEOUT_MS = 10_000;
+
+/**
+ * Exact input-token count from the local vLLM tokenizer (`/tokenize`), which
+ * applies the model's own chat template. Fails closed: a tokenizer error stops
+ * the run instead of silently falling back to a byte estimate.
+ */
+export function vllmWorkspaceChatTokenCounter(
+  env: NodeJS.ProcessEnv,
+  fetchImpl: typeof fetch = fetch,
+): WorkspaceChatInputTokenCounter | null {
+  const baseUrl = env.PROMPTLAB_VLLM_BASE_URL?.trim();
+  if (!baseUrl) return null;
+  let tokenizeUrl: string;
+  try {
+    tokenizeUrl = `${new URL(baseUrl).origin}/tokenize`;
+  } catch {
+    return null;
+  }
+  const apiKey = env.PROMPTLAB_VLLM_API_KEY?.trim();
+  return async (messages, requestFraming) => {
+    const response = await fetchImpl(tokenizeUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: JSON.stringify({ model: requestFraming.model, messages }),
+      signal: AbortSignal.timeout(VLLM_TOKENIZER_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error("WORKSPACE_CHAT_TOKENIZER_UNAVAILABLE");
+    const body = (await response.json()) as { count?: unknown };
+    if (
+      typeof body.count !== "number" ||
+      !Number.isSafeInteger(body.count) ||
+      body.count < 0
+    ) {
+      throw new Error("WORKSPACE_CHAT_TOKENIZER_UNAVAILABLE");
+    }
+    return body.count + VLLM_TOKENIZER_SAFETY_TOKENS;
+  };
+}
 
 export function utf8ByteLength(value: string): number {
   return utf8.encode(value).byteLength;
@@ -237,7 +318,7 @@ export interface BudgetedWorkspaceChatPrompt {
   requestBodyBytes: number;
   priorToolResultBytes: number;
   compactedToolResultCount: number;
-  tokenEstimateMethod: "conservative_serialized_utf8_byte_upper_bound";
+  tokenEstimateMethod: WorkspaceChatTokenEstimateMethod;
 }
 
 /**
@@ -245,7 +326,8 @@ export interface BudgetedWorkspaceChatPrompt {
  * by CampusProvider. It compacts only prior tool observations; the current
  * prompt, retrieval gates, selected-source IDs, and output contract stay fixed.
  */
-export function buildBudgetedWorkspaceChatPrompt(input: {
+export async function buildBudgetedWorkspaceChatPrompt(input: {
+  countInputTokens?: WorkspaceChatInputTokenCounter | undefined;
   prompt: Omit<WorkspaceChatDecisionPromptInput, "priorToolResults">;
   priorToolResults: readonly unknown[];
   priorToolNames: readonly AgentToolCall["name"][];
@@ -253,7 +335,7 @@ export function buildBudgetedWorkspaceChatPrompt(input: {
   model: string;
   requestedOutputTokens: number;
   limits: CampusProviderLimits;
-}): BudgetedWorkspaceChatPrompt {
+}): Promise<BudgetedWorkspaceChatPrompt> {
   if (input.priorToolResults.length !== input.priorToolNames.length) {
     throw new Error("WORKSPACE_CHAT_TOOL_HISTORY_INVALID");
   }
@@ -312,11 +394,12 @@ export function buildBudgetedWorkspaceChatPrompt(input: {
       stream_options: { include_usage: true },
       think: false,
     };
-    const estimatedInputTokenUpperBound =
-      estimateCampusPromptTokenUpperBoundFromUtf8Bytes(
-        messages,
-        requestFraming,
-      );
+    const estimatedInputTokenUpperBound = input.countInputTokens
+      ? await input.countInputTokens(messages, requestFraming)
+      : estimateCampusPromptTokenUpperBoundFromUtf8Bytes(
+          messages,
+          requestFraming,
+        );
     const requestBodyBytes = serializedByteLength({
       ...requestFraming,
       messages,
@@ -335,7 +418,9 @@ export function buildBudgetedWorkspaceChatPrompt(input: {
       requestBodyBytes,
       priorToolResultBytes,
       compactedToolResultCount,
-      tokenEstimateMethod: "conservative_serialized_utf8_byte_upper_bound",
+      tokenEstimateMethod: input.countInputTokens
+        ? "vllm_tokenizer_count_with_margin"
+        : "conservative_serialized_utf8_byte_upper_bound",
     };
     if (
       estimatedInputTokenUpperBound <= inputTokenBudget &&
@@ -359,10 +444,11 @@ export interface BudgetedWorkspaceChatRewritePrompt {
   requestBodyBytes: number;
   priorToolResultBytes: number;
   compactedToolResultCount: number;
-  tokenEstimateMethod: "conservative_serialized_utf8_byte_upper_bound";
+  tokenEstimateMethod: WorkspaceChatTokenEstimateMethod;
 }
 
-export function buildBudgetedWorkspaceChatRewritePrompt(input: {
+export async function buildBudgetedWorkspaceChatRewritePrompt(input: {
+  countInputTokens?: WorkspaceChatInputTokenCounter | undefined;
   prompt: Omit<
     Parameters<typeof buildWorkspaceChatRewritePrompt>[0],
     "priorToolResults"
@@ -373,7 +459,7 @@ export function buildBudgetedWorkspaceChatRewritePrompt(input: {
   model: string;
   requestedOutputTokens: number;
   limits: CampusProviderLimits;
-}): BudgetedWorkspaceChatRewritePrompt {
+}): Promise<BudgetedWorkspaceChatRewritePrompt> {
   if (input.priorToolResults.length !== input.priorToolNames.length) {
     throw new Error("WORKSPACE_CHAT_TOOL_HISTORY_INVALID");
   }
@@ -431,11 +517,12 @@ export function buildBudgetedWorkspaceChatRewritePrompt(input: {
       stream_options: { include_usage: true },
       think: false,
     };
-    const estimatedInputTokenUpperBound =
-      estimateCampusPromptTokenUpperBoundFromUtf8Bytes(
-        messages,
-        requestFraming,
-      );
+    const estimatedInputTokenUpperBound = input.countInputTokens
+      ? await input.countInputTokens(messages, requestFraming)
+      : estimateCampusPromptTokenUpperBoundFromUtf8Bytes(
+          messages,
+          requestFraming,
+        );
     const requestBodyBytes = serializedByteLength({
       ...requestFraming,
       messages,
@@ -462,9 +549,84 @@ export function buildBudgetedWorkspaceChatRewritePrompt(input: {
         requestBodyBytes,
         priorToolResultBytes,
         compactedToolResultCount,
-        tokenEstimateMethod: "conservative_serialized_utf8_byte_upper_bound",
+        tokenEstimateMethod: input.countInputTokens
+          ? "vllm_tokenizer_count_with_margin"
+          : "conservative_serialized_utf8_byte_upper_bound",
       };
     }
+  }
+  throw new Error("WORKSPACE_CHAT_PROMPT_CONTEXT_BUDGET_EXCEEDED");
+}
+
+export async function buildBudgetedWorkspaceChatRewriteReviewPrompt(input: {
+  countInputTokens?: WorkspaceChatInputTokenCounter | undefined;
+  originalPrompt: string;
+  candidatePrompt: string;
+  systemMessage: string;
+  model: string;
+  requestedOutputTokens: number;
+  limits: CampusProviderLimits;
+}): Promise<BudgetedWorkspaceChatPrompt> {
+  const outputTokenBudget = Math.min(
+    input.requestedOutputTokens,
+    input.limits.qwenOutputTokenBudget,
+    input.limits.qwenContextWindowTokens - input.limits.qwenReserveTokens - 1,
+  );
+  const inputTokenBudget = Math.min(
+    input.limits.qwenInputTokenBudget,
+    input.limits.qwenContextWindowTokens -
+      outputTokenBudget -
+      input.limits.qwenReserveTokens,
+  );
+  if (outputTokenBudget < 1 || inputTokenBudget < 1) {
+    throw new Error("WORKSPACE_CHAT_PROMPT_CONTEXT_BUDGET_EXCEEDED");
+  }
+
+  const requestText = buildWorkspaceChatRewriteReviewPrompt({
+    originalPrompt: input.originalPrompt,
+    candidatePrompt: input.candidatePrompt,
+  });
+  const messages = [
+    { role: "system", content: input.systemMessage },
+    { role: "user", content: requestText },
+  ];
+  const requestFraming = {
+    model: input.model,
+    max_tokens: outputTokenBudget,
+    stream: true,
+    stream_options: { include_usage: true },
+    think: false,
+  };
+  const estimatedInputTokenUpperBound = input.countInputTokens
+    ? await input.countInputTokens(messages, requestFraming)
+    : estimateCampusPromptTokenUpperBoundFromUtf8Bytes(
+        messages,
+        requestFraming,
+      );
+  const requestBodyBytes = serializedByteLength({
+    ...requestFraming,
+    messages,
+  });
+  if (
+    estimatedInputTokenUpperBound <= inputTokenBudget &&
+    estimatedInputTokenUpperBound +
+      outputTokenBudget +
+      input.limits.qwenReserveTokens <=
+      input.limits.qwenContextWindowTokens &&
+    requestBodyBytes <= input.limits.maxRequestBytes
+  ) {
+    return {
+      requestText,
+      estimatedInputTokenUpperBound,
+      inputTokenBudget,
+      outputTokenBudget,
+      requestBodyBytes,
+      priorToolResultBytes: 0,
+      compactedToolResultCount: 0,
+      tokenEstimateMethod: input.countInputTokens
+        ? "vllm_tokenizer_count_with_margin"
+        : "conservative_serialized_utf8_byte_upper_bound",
+    };
   }
   throw new Error("WORKSPACE_CHAT_PROMPT_CONTEXT_BUDGET_EXCEEDED");
 }
@@ -481,7 +643,9 @@ function compactMemoryResult(
       resultCount: finiteCount(result.resultCount),
       truncated: true,
       memoryContentOmitted: true,
-      guidance: boundedString(result.guidance, 240),
+      ...(memories.length > 0
+        ? { guidance: boundedString(result.guidance, 240) }
+        : {}),
     };
   }
   const taskLimit = [1_000, 600, 240, 80][Math.min(level, 3)] ?? 80;
@@ -564,7 +728,9 @@ function compactMemoryResult(
     resultCount: finiteCount(result.resultCount),
     truncated:
       result.truncated === true || projectedMemories.length < memories.length,
-    guidance: boundedString(result.guidance, 500),
+    ...(memories.length > 0
+      ? { guidance: boundedString(result.guidance, 500) }
+      : {}),
     memories: projectedMemories,
   };
 }
@@ -651,8 +817,7 @@ function compactSourceResult(
   const sourceRef = boundedString(result.sourceRef, 240);
   const adjacent = asRecord(result.adjacent);
   const adjacentEvidence = asRecord(adjacent?.evidence);
-  const adjacentPreviewLimit =
-    [400, 200, 0, 0, 0][Math.min(level, 4)] ?? 0;
+  const adjacentPreviewLimit = [400, 200, 0, 0, 0][Math.min(level, 4)] ?? 0;
   const adjacentPreview = boundedString(
     adjacentEvidence?.preview,
     adjacentPreviewLimit,
@@ -713,10 +878,7 @@ function compactSourceResult(
                   evidence: {
                     chunkId: boundedString(adjacentEvidence.chunkId, 80),
                     sourceId: boundedString(adjacentEvidence.sourceId, 80),
-                    sourceName: boundedString(
-                      adjacentEvidence.sourceName,
-                      180,
-                    ),
+                    sourceName: boundedString(adjacentEvidence.sourceName, 180),
                     heading:
                       boundedString(adjacentEvidence.heading, 240) || null,
                     documentVersionId: boundedString(
@@ -736,9 +898,7 @@ function compactSourceResult(
                         : null,
                     traceId: boundedString(adjacentEvidence.traceId, 80),
                     citation: boundedString(adjacentEvidence.citation, 320),
-                    ...(adjacentPreview
-                      ? { preview: adjacentPreview }
-                      : {}),
+                    ...(adjacentPreview ? { preview: adjacentPreview } : {}),
                     previewTruncated:
                       adjacentEvidence.previewTruncated === true ||
                       adjacentPreview !== adjacentEvidence.preview,

@@ -21,6 +21,20 @@ const scope: AgentScope = {
 };
 
 describe("bounded tool executor", () => {
+  it("preserves the exact selected target prompt, including surrounding whitespace", async () => {
+    const handler = vi.fn(async () => ({ available: true, text: "42" }));
+    const executor = createToolExecutor(
+      { call_codex_target: handler },
+      new AgentBudgetLedger(),
+    );
+    const text = "  Hitung 60 - 18. \n";
+    await executor.execute(
+      { name: "call_codex_target", arguments: { prompt: text } },
+      { scope, signal: new AbortController().signal },
+    );
+    expect(handler).toHaveBeenCalledWith({ prompt: text }, expect.anything());
+  });
+
   it("injects project scope from the server and rejects caller-supplied scope", async () => {
     const handler = vi.fn(async (_args, context) => ({
       projectId: context.scope.projectId,

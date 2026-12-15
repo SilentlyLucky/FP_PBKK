@@ -21,10 +21,12 @@ describe("Workspace optimizer runtime guidance", () => {
       compareTask: true,
     });
 
-    expect(base).toContain("You are Senopati, the required prompt optimizer");
+    expect(base).toContain("You are Senopati, the prompt optimizer");
     expect(base).toContain("Workspace optimizer skill catalog");
     expect(base).not.toContain("# Selected source retrieval");
     expect(base).not.toContain("# Comparison prompts");
+    expect(base).not.toContain("# Faithful rewrite");
+    expect(base).not.toContain("# Optimizer tool use");
     expect(rag).toContain("# Selected source retrieval");
     expect(rag).not.toContain("# Comparison prompts");
     expect(compare).toContain("# Comparison prompts");
@@ -43,7 +45,31 @@ describe("Workspace optimizer runtime guidance", () => {
         compareTask: false,
         stage: "rewrite",
       }),
-    ).toContain("This is the rewrite stage");
+    ).toContain("editor stage");
+    expect(
+      buildWorkspaceOptimizerSystemMessage({
+        hasSelectedSources: false,
+        compareTask: false,
+        stage: "review",
+      }),
+    ).toContain("verifier stage");
+  });
+
+  it("loads the tool skill for the planner and the rewrite skill for edit and review", () => {
+    const decision = buildWorkspaceOptimizerSystemMessage({
+      hasSelectedSources: false,
+      compareTask: false,
+      stage: "decision",
+    });
+    const rewrite = buildWorkspaceOptimizerSystemMessage({
+      hasSelectedSources: false,
+      compareTask: false,
+      stage: "rewrite",
+    });
+    expect(decision).toContain("# Optimizer tool use");
+    expect(decision).not.toContain("# Faithful rewrite");
+    expect(rewrite).toContain("# Faithful rewrite");
+    expect(rewrite).not.toContain("# Optimizer tool use");
   });
 
   it("uses provider-neutral guidance for API optimizer calls", () => {

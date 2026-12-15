@@ -1,3 +1,5 @@
+import { SOURCE_RETRIEVAL_PROVIDER_IDS } from "@promptlab/contracts";
+
 export const RUN_STATUS_POLL_INTERVAL_MS = 500;
 
 export class RunNoLongerActiveError extends Error {
@@ -84,7 +86,10 @@ export function assertRunSourceSelectionAllowed(
   provider: string,
   sourceIds: readonly string[],
 ): void {
-  if (provider !== "campus_gateway" && sourceIds.length > 0) {
+  if (
+    sourceIds.length > 0 &&
+    !(SOURCE_RETRIEVAL_PROVIDER_IDS as readonly string[]).includes(provider)
+  ) {
     throw new WorkerSourcePolicyError();
   }
 }
