@@ -332,3 +332,40 @@ describe("Campus embedding provider", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Campus embedding private HTTP opt-in", () => {
+  const base = {
+    PROMPTLAB_CAMPUS_API_KEY: "key",
+    PROMPTLAB_CAMPUS_EMBEDDING_MODEL: "embeddinggemma:latest",
+  };
+
+  it("refuses plain http to a private address by default", () => {
+    expect(() =>
+      campusEmbeddingConfigurationFromEnvironment({
+        ...base,
+        PROMPTLAB_CAMPUS_EMBEDDING_ENDPOINT:
+          "http://172.18.0.1:11434/v1/embeddings",
+      }),
+    ).toThrow("CAMPUS_EMBEDDING_ENDPOINT_INVALID");
+  });
+
+  it("accepts plain http to a private address when explicitly enabled", () => {
+    const configuration = campusEmbeddingConfigurationFromEnvironment({
+      ...base,
+      PROMPTLAB_CAMPUS_EMBEDDING_ALLOW_PRIVATE_HTTP: "1",
+      PROMPTLAB_CAMPUS_EMBEDDING_ENDPOINT:
+        "http://172.18.0.1:11434/v1/embeddings",
+    });
+    expect(configuration?.endpoint).toContain("172.18.0.1");
+  });
+
+  it("still refuses plain http to a public address even when enabled", () => {
+    expect(() =>
+      campusEmbeddingConfigurationFromEnvironment({
+        ...base,
+        PROMPTLAB_CAMPUS_EMBEDDING_ALLOW_PRIVATE_HTTP: "1",
+        PROMPTLAB_CAMPUS_EMBEDDING_ENDPOINT: "http://8.8.8.8/v1/embeddings",
+      }),
+    ).toThrow("CAMPUS_EMBEDDING_ENDPOINT_INVALID");
+  });
+});

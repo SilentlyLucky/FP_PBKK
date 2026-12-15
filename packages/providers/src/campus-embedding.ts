@@ -67,13 +67,32 @@ function embeddingBodyLimitFromEnvironment(
   return value;
 }
 
-function validEndpoint(value: string): string | null {
+// Private IPv4 ranges (RFC 1918). Plain http is allowed only for these when the
+// operator explicitly opts in, for example a local embedding server on a Docker
+// bridge gateway address.
+function isPrivateIpv4Host(hostname: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(hostname);
+  if (!match) return false;
+  const [a, b] = [Number(match[1]), Number(match[2])];
+  return (
+    a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+  );
+}
+
+function validEndpoint(value: string, allowPrivateHttp = false): string | null {
   try {
     const url = new URL(value);
     if (url.protocol === "https:") return url.toString();
     if (
       url.protocol === "http:" &&
       (url.hostname === "localhost" || url.hostname === "127.0.0.1")
+    ) {
+      return url.toString();
+    }
+    if (
+      url.protocol === "http:" &&
+      allowPrivateHttp &&
+      isPrivateIpv4Host(url.hostname)
     ) {
       return url.toString();
     }
@@ -106,7 +125,10 @@ export function campusEmbeddingConfigurationFromEnvironment(
   const endpointValue = env.PROMPTLAB_CAMPUS_EMBEDDING_ENDPOINT?.trim();
   const requestedModel = env.PROMPTLAB_CAMPUS_EMBEDDING_MODEL?.trim();
   if (!apiKey || !endpointValue || !requestedModel) return null;
-  const endpoint = validEndpoint(endpointValue);
+  const endpoint = validEndpoint(
+    endpointValue,
+    env.PROMPTLAB_CAMPUS_EMBEDDING_ALLOW_PRIVATE_HTTP === "1",
+  );
   if (!endpoint) throw new Error("CAMPUS_EMBEDDING_ENDPOINT_INVALID");
   const maxResponseBytes = embeddingBodyLimitFromEnvironment(
     env,
