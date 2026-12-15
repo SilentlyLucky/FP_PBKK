@@ -113,6 +113,7 @@ services:
       - ALL
     ports:
       - "${PROMPTLAB_WEB_BIND:-127.0.0.1}:${PROMPTLAB_WEB_PORT:-3000}:3000"
+      - "127.0.0.1:${PROMPTLAB_WEB_LOCAL_PORT:-3001}:3000"
     healthcheck:
       test:
         [
