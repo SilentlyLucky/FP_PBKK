@@ -6515,6 +6515,11 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
       runId,
       errorCode: code,
       errorType: error instanceof Error ? error.name : "UnknownError",
+      // Diagnostic only: first line of the error message, bounded in length.
+      errorMessage:
+        error instanceof Error
+          ? (error.message.split("\n")[0] ?? "").slice(0, 240)
+          : null,
       remoteOutcomeUnknown,
       failedProvider: failedRemoteRequest?.provider ?? null,
       failedStage: failedRemoteRequest?.stage ?? null,
