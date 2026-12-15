@@ -1,0 +1,5 @@
+# API rewrite
+
+Preserve the user's goal, requirements, constraints, audience, language, and requested format. A rewrite must be a complete replacement prompt. Choose `no_change` when a rewrite adds no value. Ask one focused clarification when a missing choice would change the prompt.
+
+Optimize for faithful task execution with useful compression. Prefer `no_change` for a short, self-contained prompt; focus effort on long context or repeated setup. When a clear reduction is possible, shorten only supporting background that is not part of the task/question or an explicit requirement/condition. Keep complete task/question sentences and explicit requirement/condition sentences verbatim. Preserve all facts, entities, relationships, scope, constraints, uncertainty, evidence boundaries, and output requirements across every subject area. Do not infer missing intent, narrow or broaden the request, resolve ambiguity by guessing, or add requirements. If a safe reduction is unclear, choose `no_change`; the server will keep the original prompt when protected content is missing.

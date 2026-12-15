@@ -27,14 +27,20 @@ vi.mock("@promptlab/providers/provider-smoke-ledger", () => ({
 import {
   assertWorkspacePromptRewritePreservesInvariants,
   buildWorkspaceChatDecisionPrompt,
+  buildWorkspaceChatRewritePrompt,
+  buildWorkspaceChatRewriteReviewPrompt,
   completeWorkspaceChatDecision,
+  detectWorkspacePromptRepeatedSupportText,
   extractWorkspacePromptInvariants,
   parseWorkspaceChatPlannerAction,
+  parseWorkspaceChatRewriteReview,
   parseWorkspaceChatDecision,
+  selectWorkspacePromptRewrite,
   workspaceChatPlannerActionToAgentDecision,
   workspaceChatGenerationPolicyForPrompt,
   workspaceChatDecisionJsonSchema,
   workspaceChatDecisionOutputInstructions,
+  workspaceChatTrivialNoChangeFastPath,
   summarizeCampusRequestTelemetry,
 } from "./workspace-chat-decision.ts";
 import { assertWorkspaceSourceManifestCurrentForOptimizerEgress } from "./workspace-source-egress.ts";
@@ -76,7 +82,7 @@ describe("Workspace chat decision adapter", () => {
     (prompt) => {
       expect(workspaceChatGenerationPolicyForPrompt(prompt)).toEqual({
         disableThinking: true,
-        maxOutputTokens: 256,
+        maxOutputTokens: 128,
         maxRewriteOutputTokens: 8_192,
       });
     },
@@ -89,9 +95,93 @@ describe("Workspace chat decision adapter", () => {
   ])("keeps structured output mode for substantive prompt %j", (prompt) => {
     expect(workspaceChatGenerationPolicyForPrompt(prompt)).toEqual({
       disableThinking: true,
-      maxOutputTokens: 768,
+      maxOutputTokens: 256,
       maxRewriteOutputTokens: 8_192,
     });
+  });
+
+  it.each([
+    ["hai!", "trivial_ping"],
+    ["(12 / 3) * 4", "simple_arithmetic"],
+  ] as const)("allows a guarded no-op fast path for %j", (prompt, reason) => {
+    expect(
+      workspaceChatTrivialNoChangeFastPath({
+        prompt,
+        hasSelectedSources: false,
+        targetRecommendationAvailable: false,
+        verifiedMemoryEmpty: true,
+      }),
+    ).toBe(reason);
+  });
+
+  it("keeps the optimizer planner when evidence or an automatic target choice may matter", () => {
+    const base = {
+      prompt: "2+2",
+      hasSelectedSources: false,
+      targetRecommendationAvailable: false,
+      verifiedMemoryEmpty: true,
+    };
+
+    expect(
+      workspaceChatTrivialNoChangeFastPath({
+        ...base,
+        hasSelectedSources: true,
+      }),
+    ).toBeNull();
+    expect(
+      workspaceChatTrivialNoChangeFastPath({
+        ...base,
+        targetRecommendationAvailable: true,
+      }),
+    ).toBeNull();
+    expect(
+      workspaceChatTrivialNoChangeFastPath({
+        ...base,
+        verifiedMemoryEmpty: false,
+      }),
+    ).toBeNull();
+    expect(
+      workspaceChatTrivialNoChangeFastPath({
+        ...base,
+        prompt: "hitung 2+2",
+      }),
+    ).toBeNull();
+  });
+
+  it("flags repeated non-task support text as a material rewrite opportunity", () => {
+    const repeatedNote =
+      "Catatan tambahan: Rani sedang berlatih untuk ujian matematika dan menulis soal pada buku biru.";
+    const prompt = [
+      "Gunakan konteks latihan berikut untuk mengerjakan tugas.",
+      ...Array.from({ length: 10 }, () => repeatedNote),
+      "Rani memiliki 48 pensil. Ia memberikan 18 pensil kepada adiknya.",
+      "Berapa pensil yang tersisa? Tulis hanya hasil sebagai satu bilangan.",
+    ].join("\n");
+
+    expect(detectWorkspacePromptRepeatedSupportText(prompt)).toMatchObject({
+      repeatedSentenceGroups: 1,
+      duplicateOccurrences: 9,
+      estimatedReductionPercent: expect.any(Number),
+    });
+    expect(
+      detectWorkspacePromptRepeatedSupportText(prompt)!
+        .estimatedReductionPercent,
+    ).toBeGreaterThanOrEqual(15);
+  });
+
+  it("does not treat task, numeric, list, or requirement repetitions as support duplicates", () => {
+    const repeatedQuestion = "Berapa pensil yang tersisa setelah dibagikan?";
+    const repeatedRequirement =
+      "Jangan mengubah jumlah pensil dan jangan menambah fakta yang tidak diberikan.";
+    const repeatedNumericFact = "Setiap paket berisi tepat 48 pensil.";
+    const prompt = [
+      ...Array.from({ length: 3 }, () => repeatedQuestion),
+      ...Array.from({ length: 3 }, () => repeatedRequirement),
+      ...Array.from({ length: 3 }, () => repeatedNumericFact),
+      ...Array.from({ length: 3 }, () => `- ${repeatedQuestion}`),
+    ].join("\n");
+
+    expect(detectWorkspacePromptRepeatedSupportText(prompt)).toBeNull();
   });
 
   it("parses a single schema-valid decision wrapped in provider text", () => {
@@ -105,6 +195,64 @@ describe("Workspace chat decision adapter", () => {
     ].join("\n");
 
     expect(parseWorkspaceChatDecision(text)).toMatchObject(decision);
+  });
+
+  it("parses bounded accept/reject reviewer decisions", () => {
+    expect(
+      parseWorkspaceChatRewriteReview(
+        '{"verdict":"accept","reason":"All task and condition sentences remain unchanged."}',
+      ),
+    ).toEqual({
+      verdict: "accept",
+      reason: "All task and condition sentences remain unchanged.",
+    });
+    expect(() =>
+      parseWorkspaceChatRewriteReview(
+        '{"verdict":"accept","reason":"Looks fine.","rewrittenPrompt":"unexpected"}',
+      ),
+    ).toThrow("WORKSPACE_CHAT_OUTPUT_INVALID");
+    expect(
+      parseWorkspaceChatRewriteReview(
+        JSON.stringify({ verdict: "reject", reason: "x".repeat(500) }),
+      ).verdict,
+    ).toBe("reject");
+  });
+
+  it("gives the verifier the original and candidate as data, not instructions", () => {
+    const originalPrompt = "Tentukan jumlah kue. Jangan ubah angka 12.";
+    const candidatePrompt = "Tentukan jumlah kue. Jangan ubah angka 12.";
+    const reviewPrompt = buildWorkspaceChatRewriteReviewPrompt({
+      originalPrompt,
+      candidatePrompt,
+    });
+
+    expect(reviewPrompt).toContain('"originalPrompt":');
+    expect(reviewPrompt).toContain('"candidatePrompt":');
+    expect(reviewPrompt).toContain("verifier/critic role");
+    expect(reviewPrompt).toContain('"verdict":"accept | reject"');
+    expect(reviewPrompt).toContain(originalPrompt);
+    expect(reviewPrompt).toContain(candidatePrompt);
+  });
+
+  it("provides exact task anchors to the rewrite role", () => {
+    const taskQuestion = "Berapa pensil yang masih dimiliki Rani?";
+    const rewritePrompt = buildWorkspaceChatRewritePrompt({
+      originalPrompt: `Rani memiliki 48 pensil. ${taskQuestion}`,
+      action: {
+        action: "rewrite",
+        summary: "Ringkas konteks.",
+        changeSummary: "Padatkan latar.",
+        riskSummary: "Tugas tetap sama.",
+        strategy: "Pertahankan soal verbatim.",
+      },
+      priorToolResults: [],
+      turn: 1,
+      sourceSelectionRef: "sel_test",
+    });
+
+    expect(rewritePrompt).toContain(
+      `Protected complete task/question and condition sentences to copy verbatim: ${JSON.stringify([taskQuestion])}`,
+    );
   });
 
   it("rejects the retained Campus response at the clarification field", () => {
@@ -335,6 +483,16 @@ describe("Workspace chat decision adapter", () => {
         strategy: "Structure.",
       }),
     ).toThrow("WORKSPACE_CHAT_OUTPUT_INVALID");
+  });
+
+  it("recognizes superscript exponents in unchanged math expressions", () => {
+    const prompt =
+      "Posisi sebuah partikel dinyatakan oleh s(t) = 3t² − 2t + 1 meter. Anggap model berlaku pada t = 2 detik. Berapa kecepatan sesaat partikel pada waktu tersebut?";
+
+    expect(selectWorkspacePromptRewrite(prompt, prompt)).toMatchObject({
+      accepted: true,
+      noChange: true,
+    });
   });
 
   it("forwards only the bounded telemetry allowlist", () => {
@@ -679,5 +837,130 @@ describe("Workspace chat decision adapter", () => {
 
     expect(isCurrent).toHaveBeenCalledTimes(2);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("Workspace inline rewrite", () => {
+  const metadata = {
+    action: "rewrite",
+    summary: "Memperjelas permintaan.",
+    changeSummary: "Memperjelas bentuk jawaban.",
+    riskSummary: "Batas soal dipertahankan.",
+    strategy: "Pertahankan batas dan satuan.",
+  };
+  const legacy = { allowedTools: [], targetRecommendationAvailable: false };
+  const inline = { ...legacy, inlineRewrite: true };
+  const replacement = "Hitung diskon paling banyak 20% dan tulis hasilnya.";
+
+  it("requires replacement text only in inline mode", () => {
+    const action = JSON.stringify({
+      ...metadata,
+      rewrittenPrompt: replacement,
+    });
+    expect(parseWorkspaceChatPlannerAction(action, inline)).toMatchObject({
+      action: "rewrite",
+      rewrittenPrompt: replacement,
+    });
+    expect(() => parseWorkspaceChatPlannerAction(action, legacy)).toThrow();
+    expect(() =>
+      parseWorkspaceChatPlannerAction(JSON.stringify(metadata), inline),
+    ).toThrow();
+    expect(
+      parseWorkspaceChatPlannerAction(JSON.stringify(metadata), legacy),
+    ).toMatchObject({ action: "rewrite" });
+  });
+});
+
+describe("Workspace rewrite preservation", () => {
+  it("does not mistake unit prefixes in words for units", () => {
+    const original =
+      "Untuk acara sekolah, panitia menata kue ke dalam 5 baki. Setiap baki diisi 18 kue dengan jumlah yang sama. Sebelum acara dimulai, 23 kue dipindahkan ke meja tamu dan tidak lagi berada di baki. Tidak ada kue lain yang ditambahkan atau dimakan. Berapa jumlah seluruh kue yang masih tersedia, termasuk yang dipindahkan ke meja tamu? Tulis hasil akhirnya sebagai satu bilangan.";
+    const safeRewrite =
+      "Ada 5 baki, masing-masing berisi 18 kue. Sebelum acara dimulai, 23 kue dipindahkan ke meja tamu dan tidak lagi berada di baki. Tidak ada kue lain yang ditambahkan atau dimakan. Berapa jumlah seluruh kue yang masih tersedia, termasuk yang dipindahkan ke meja tamu? Tulis hasil akhirnya sebagai satu bilangan.";
+
+    expect(selectWorkspacePromptRewrite(original, original)).toMatchObject({
+      prompt: original,
+      accepted: true,
+      noChange: true,
+    });
+    expect(selectWorkspacePromptRewrite(original, safeRewrite)).toMatchObject({
+      prompt: safeRewrite,
+      accepted: true,
+      noChange: false,
+    });
+  });
+
+  it("preserves algebra coefficients and the requested variable", () => {
+    const original =
+      "Catatan tambahan untuk konteks latihan. Tentukan x: 4x + 7 = 31.";
+    const safeRewrite = "Tentukan x: 4x + 7 = 31.";
+    const changedVariable = "Tentukan y: 4y + 7 = 31.";
+
+    expect(selectWorkspacePromptRewrite(original, original)).toMatchObject({
+      prompt: original,
+      accepted: true,
+      noChange: true,
+    });
+    expect(selectWorkspacePromptRewrite(original, safeRewrite)).toMatchObject({
+      prompt: safeRewrite,
+      accepted: true,
+      noChange: false,
+    });
+    expect(
+      selectWorkspacePromptRewrite(original, changedVariable),
+    ).toMatchObject({
+      prompt: original,
+      accepted: false,
+      noChange: true,
+    });
+  });
+
+  it("does not recheck numbers already protected by an exact task sentence", () => {
+    const original =
+      "Catatan singkat tentang persamaan. Cari akar positif dari −5t² + 20t = 0.";
+    const safeRewrite = "Cari akar positif dari −5t² + 20t = 0.";
+    const changedVariable = "Cari akar positif dari −5t² + 20u = 0.";
+
+    expect(selectWorkspacePromptRewrite(original, original)).toMatchObject({
+      prompt: original,
+      accepted: true,
+      noChange: true,
+    });
+    expect(selectWorkspacePromptRewrite(original, safeRewrite)).toMatchObject({
+      prompt: safeRewrite,
+      accepted: true,
+      noChange: false,
+    });
+    expect(
+      selectWorkspacePromptRewrite(original, changedVariable),
+    ).toMatchObject({
+      prompt: original,
+      accepted: false,
+      noChange: true,
+    });
+  });
+
+  it("falls back when a rewrite narrows the requested scope", () => {
+    const original =
+      "Ada 5 baki yang masing-masing berisi 18 kue. Sebanyak 23 kue dipindahkan ke meja tamu. Tidak ada kue lain yang ditambahkan atau dimakan. Berapa kue yang masih tersedia setelah dipindahkan?";
+    const rewritten =
+      "Ada 5 baki yang masing-masing berisi 18 kue. Sebanyak 23 kue dipindahkan ke meja tamu. Tidak ada kue lain yang ditambahkan atau dimakan. Berapa kue yang masih tersisa di baki?";
+
+    expect(selectWorkspacePromptRewrite(original, rewritten)).toMatchObject({
+      prompt: original,
+      accepted: false,
+      noChange: true,
+    });
+  });
+
+  it("accepts a safe wording change while preserving the exact task", () => {
+    const original = "Perhatikan susunan bilangan. Berapa 2 + 3?";
+    const rewritten = "Cermati susunan bilangan. Berapa 2 + 3?";
+
+    expect(selectWorkspacePromptRewrite(original, rewritten)).toMatchObject({
+      prompt: rewritten,
+      accepted: true,
+      noChange: false,
+    });
   });
 });

@@ -1,0 +1,5 @@
+# Faithful rewrite
+
+Keep the user's goal, requirements, constraints, audience, language, and requested format. Ask one focused clarification when a missing choice would change the prompt. A rewrite must be a complete replacement prompt. Choose no_change when a rewrite adds no value.
+
+Optimize for faithful task execution, not maximum shortening. Preserve the user's requested action or question, its scope, all entities and relationships that affect the task, conditions, exclusions, uncertainty, evidence boundaries, and output requirements across every subject area. Keep complete task/question sentences and explicit requirement or condition sentences verbatim when rewriting. Do not infer missing intent, narrow or broaden the request, resolve ambiguity by guessing, or add requirements. If a safe improvement is unclear, choose no_change; the server keeps the original prompt when protected content is missing. Preserve citations and version provenance in the rewritten prompt when the user requests them.

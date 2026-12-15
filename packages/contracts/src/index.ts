@@ -67,7 +67,10 @@ export const OptimizerProviderIdSchema = z.enum([
 ]);
 
 /** Providers that can run prompts as the main (target) model. */
-export const TargetProviderIdSchema = z.enum(["codex_app_server", "claude_cli"]);
+export const TargetProviderIdSchema = z.enum([
+  "codex_app_server",
+  "claude_cli",
+]);
 
 export const ApiModelProviderIdSchema = z.enum([
   "openai_api",
@@ -182,6 +185,10 @@ export const ChatCompletionRequestSchema = z.strictObject({
   messages: z.array(ChatMessageSchema).min(1).max(100),
   maxOutputTokens: z.number().int().min(1).max(8_000).default(512),
   purpose: RunPurposeSchema,
+  // Optional decoding controls. Only the vLLM provider sends them; other
+  // providers ignore them, so callers must not rely on them elsewhere.
+  temperature: z.number().min(0).max(2).optional(),
+  jsonSchema: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const ProviderCompletionSchema = z.strictObject({
@@ -199,6 +206,15 @@ export const RetrievalStrategySchema = z.enum([
   "graph",
   "full_context",
 ]);
+
+/**
+ * Optimizer providers that may receive selected knowledge-source text. Both run
+ * on the operator's own machine or campus gateway; target providers never do.
+ */
+export const SOURCE_RETRIEVAL_PROVIDER_IDS = [
+  "campus_gateway",
+  "vllm_local",
+] as const;
 
 export const WorkspaceRetrievalStrategySchema = z.enum([
   "auto",
@@ -1289,7 +1305,11 @@ const ToolBase = {
   call_codex_target: z.strictObject({
     // The target receives the complete optimized prompt plus bounded source
     // evidence selected by the server.
-    prompt: z.string().trim().min(1).max(50_000),
+    prompt: z
+      .string()
+      .min(1)
+      .max(50_000)
+      .refine((text) => text.trim().length > 0),
   }),
 } as const;
 

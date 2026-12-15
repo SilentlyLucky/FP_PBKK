@@ -612,24 +612,22 @@ function projectAnalysisInput(value: unknown): Record<string, unknown> | null {
   const targetModel = safeModel(input.targetModel);
   if (targetModel) projected.targetModel = targetModel;
   const priorToolResults = Array.isArray(input.priorToolResults)
-    ? input.priorToolResults
-        .slice(0, 8)
-        .flatMap((value) => {
-          const item = record(value);
-          const toolName = safeAgentToolName(item?.toolName);
-          if (!item || !toolName) return [];
-          const resultSummary = projectToolSummary(
+    ? input.priorToolResults.slice(0, 8).flatMap((value) => {
+        const item = record(value);
+        const toolName = safeAgentToolName(item?.toolName);
+        if (!item || !toolName) return [];
+        const resultSummary = projectToolSummary(
+          toolName,
+          item.resultSummary,
+          "resultSummary",
+        );
+        return [
+          {
             toolName,
-            item.resultSummary,
-            "resultSummary",
-          );
-          return [
-            {
-              toolName,
-              ...(resultSummary ? { resultSummary } : {}),
-            },
-          ];
-        })
+            ...(resultSummary ? { resultSummary } : {}),
+          },
+        ];
+      })
     : [];
   if (priorToolResults.length) projected.priorToolResults = priorToolResults;
   return Object.keys(projected).length ? projected : null;
@@ -1544,6 +1542,10 @@ export function describeRunActivity(
         case "clarification_required":
           title = "Senopati meminta klarifikasi";
           summary = "Run menunggu jawaban sebelum optimasi dilanjutkan.";
+          break;
+        case "optimizer_fast_path":
+          title = "Prompt sederhana langsung digunakan";
+          summary = "Panggilan optimizer dilewati; prompt asli diteruskan.";
           break;
         case "senopati_decision":
           title = "Senopati menganalisis hasil";

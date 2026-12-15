@@ -220,19 +220,26 @@ describe("API model provider environment configuration", () => {
 
 describe("API model provider JSON adapters", () => {
   it("sends Qwen vLLM requests with thinking disabled", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/tokenize")) {
+        return new Response(JSON.stringify({ count: 10 }), { status: 200 });
+      }
+      return new Response(
         JSON.stringify({
           id: "chatcmpl-vllm-1",
           model: "Qwen/Qwen3.5-9B",
           choices: [
-            { message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
+            {
+              message: { role: "assistant", content: "OK" },
+              finish_reason: "stop",
+            },
           ],
           usage: { prompt_tokens: 10, completion_tokens: 1 },
         }),
         { status: 200 },
-      ),
-    );
+      );
+    });
     const adapter = new ApiModelProvider("vllm_local", "", {
       fetchImpl,
       baseUrl: "http://127.0.0.1:8000/v1",
@@ -240,7 +247,9 @@ describe("API model provider JSON adapters", () => {
     });
 
     const result = await adapter.complete(request("Qwen/Qwen3.5-9B"));
-    const [url, init] = fetchImpl.mock.calls[0]!;
+    const tokenizeCall = fetchImpl.mock.calls[0]!;
+    expect(String(tokenizeCall[0])).toBe("http://127.0.0.1:8000/tokenize");
+    const [url, init] = fetchImpl.mock.calls[1]!;
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
 
     expect(url).toBe("http://127.0.0.1:8000/v1/chat/completions");
@@ -249,6 +258,51 @@ describe("API model provider JSON adapters", () => {
       provider: "vllm_local",
       responseModel: "Qwen/Qwen3.5-9B",
       text: "OK",
+    });
+  });
+
+  it("sends temperature and a strict JSON schema to vLLM only when given", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith("/tokenize")) {
+        return new Response(JSON.stringify({ count: 10 }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl-vllm-2",
+          model: "Qwen/Qwen3.5-9B",
+          choices: [
+            {
+              message: { role: "assistant", content: "{}" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 1 },
+        }),
+        { status: 200 },
+      );
+    });
+    const adapter = new ApiModelProvider("vllm_local", "", {
+      fetchImpl,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      allowedModels: ["Qwen/Qwen3.5-9B"],
+    });
+    const schema = {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    };
+
+    await adapter.complete({
+      ...request("Qwen/Qwen3.5-9B"),
+      temperature: 0,
+      jsonSchema: schema,
+    });
+    const [, init] = fetchImpl.mock.calls[1]!;
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body.temperature).toBe(0);
+    expect(body.response_format).toEqual({
+      type: "json_schema",
+      json_schema: { name: "workspace_planner_action", schema, strict: true },
     });
   });
 

@@ -201,8 +201,7 @@ function isApiModelProviderId(value: string): value is ApiModelProviderId {
 function isSafeModelId(value: string): boolean {
   return (
     value.length <= MAX_MODEL_ID_LENGTH &&
-    (SAFE_MODEL_ID.test(value) ||
-      /^\w[\w.-]*(?:\/\w[\w.-]*)+$/u.test(value)) &&
+    (SAFE_MODEL_ID.test(value) || /^\w[\w.-]*(?:\/\w[\w.-]*)+$/u.test(value)) &&
     !value.includes("..")
   );
 }
@@ -368,6 +367,66 @@ function safeTimeout(timeoutMs: number | undefined): number {
  * provider-specific JSON body in UTF-8 bytes and add the same fixed/message
  * framing allowance used by Campus preflight.
  */
+/** Margin added to the tokenizer count so chat-template overhead is never undercounted. */
+const VLLM_TOKENIZE_SAFETY_TOKENS = 64;
+const VLLM_TOKENIZE_TIMEOUT_MS = 10_000;
+
+/**
+ * Exact input-token count from the local vLLM tokenizer (`/tokenize`), using the
+ * model's own chat template. Fails closed: any tokenizer error rejects the request
+ * instead of admitting it on a guess.
+ */
+async function vllmExactInputTokenUpperBound(input: {
+  readonly baseUrl: string | undefined;
+  readonly apiKey: string;
+  readonly model: string;
+  readonly messages: readonly {
+    readonly role: string;
+    readonly content: string;
+  }[];
+  readonly signal: AbortSignal;
+  readonly fetchImpl: typeof fetch;
+}): Promise<number> {
+  if (!input.baseUrl) {
+    throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
+  }
+  let tokenizeUrl: string;
+  try {
+    tokenizeUrl = `${new URL(input.baseUrl).origin}/tokenize`;
+  } catch {
+    throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
+  }
+  let response: Response;
+  try {
+    response = await input.fetchImpl(tokenizeUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(input.apiKey ? { authorization: `Bearer ${input.apiKey}` } : {}),
+      },
+      body: JSON.stringify({ model: input.model, messages: input.messages }),
+      signal: AbortSignal.any([
+        input.signal,
+        AbortSignal.timeout(VLLM_TOKENIZE_TIMEOUT_MS),
+      ]),
+    });
+  } catch {
+    throw new ApiModelProviderError("NETWORK_ERROR");
+  }
+  if (!response.ok) throw new ApiModelProviderError("HTTP_ERROR");
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ApiModelProviderError("RESPONSE_INVALID");
+  }
+  const count = (body as { count?: unknown } | null)?.count;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+    throw new ApiModelProviderError("RESPONSE_INVALID");
+  }
+  return count + VLLM_TOKENIZE_SAFETY_TOKENS;
+}
+
 function conservativeRequestInputTokenUpperBound(
   serializedBody: string,
   messageCount: number,
@@ -448,7 +507,8 @@ function buildRequest(
 
   switch (provider) {
     case "vllm_local":
-      if (!baseUrl) throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
+      if (!baseUrl)
+        throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
       url = `${baseUrl.replace(/\/+$/u, "")}/chat/completions`;
       if (apiKey) headers.authorization = `Bearer ${apiKey}`;
       body = {
@@ -458,6 +518,21 @@ function buildRequest(
         stream,
         chat_template_kwargs: { enable_thinking: false },
         ...(stream ? { stream_options: { include_usage: true } } : {}),
+        ...(request.temperature !== undefined
+          ? { temperature: request.temperature }
+          : {}),
+        ...(request.jsonSchema
+          ? {
+              response_format: {
+                type: "json_schema",
+                json_schema: {
+                  name: "workspace_planner_action",
+                  schema: request.jsonSchema,
+                  strict: true,
+                },
+              },
+            }
+          : {}),
       };
       break;
     case "openai_api":
@@ -794,13 +869,17 @@ function normalizeJsonResponse(
     case "vllm_local": {
       const choices = Array.isArray(value.choices) ? value.choices : [];
       const choice = choices.find(isRecord);
-      const message = choice && isRecord(choice.message) ? choice.message : null;
+      const message =
+        choice && isRecord(choice.message) ? choice.message : null;
       return mapCompletion({
         provider,
         requestedModel,
         responseModel: value.model,
         responseId: value.id,
-        text: typeof message?.content === "string" ? message.content : collectTextParts(message?.content),
+        text:
+          typeof message?.content === "string"
+            ? message.content
+            : collectTextParts(message?.content),
         usage: deepSeekUsage(value.usage),
       });
     }
@@ -1107,7 +1186,10 @@ export class ApiModelProvider {
     options: ApiModelProviderOptions = {},
   ) {
     const normalizedKey = apiKey.trim();
-    if (!isApiModelProviderId(provider) || (!normalizedKey && provider !== "vllm_local")) {
+    if (
+      !isApiModelProviderId(provider) ||
+      (!normalizedKey && provider !== "vllm_local")
+    ) {
       throw new ApiModelProviderError("PROVIDER_CONFIGURATION_INVALID");
     }
     const baseUrl = options.baseUrl?.trim();
@@ -1172,7 +1254,13 @@ export class ApiModelProvider {
     try {
       let built: ReturnType<typeof buildRequest>;
       try {
-        built = buildRequest(this.provider, request, stream, this.#apiKey, this.#baseUrl);
+        built = buildRequest(
+          this.provider,
+          request,
+          stream,
+          this.#apiKey,
+          this.#baseUrl,
+        );
       } catch (error) {
         if (error instanceof ApiModelProviderError) throw error;
         throw new ApiModelProviderError("INVALID_REQUEST");
@@ -1183,10 +1271,20 @@ export class ApiModelProvider {
       if (serializedRequestBytes > this.#limits.maxRequestBytes) {
         throw new ApiModelProviderError("REQUEST_TOO_LARGE");
       }
-      const inputTokenUpperBound = conservativeRequestInputTokenUpperBound(
-        built.body,
-        request.messages.length,
-      );
+      const inputTokenUpperBound =
+        this.provider === "vllm_local"
+          ? await vllmExactInputTokenUpperBound({
+              baseUrl: this.#baseUrl,
+              apiKey: this.#apiKey,
+              model: request.model,
+              messages: request.messages,
+              signal: timed.signal,
+              fetchImpl: this.#fetch,
+            })
+          : conservativeRequestInputTokenUpperBound(
+              built.body,
+              request.messages.length,
+            );
       if (
         inputTokenUpperBound > this.#limits.maxInputTokens ||
         inputTokenUpperBound +
@@ -1290,7 +1388,8 @@ export function apiModelProviderFromEnvironment(
   return new ApiModelProvider(provider, rawKey ?? "", {
     ...options,
     allowedModels: status.allowedModels,
-    ...(provider === "vllm_local" && environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")
+    ...(provider === "vllm_local" &&
+    environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")
       ? { baseUrl: environmentValue(env, "PROMPTLAB_VLLM_BASE_URL")! }
       : {}),
   });
