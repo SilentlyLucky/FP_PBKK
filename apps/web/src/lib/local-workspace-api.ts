@@ -13,6 +13,7 @@ import { IdSchema } from "@promptlab/contracts";
 import type { LocalWorkspaceReadResult } from "../../../../packages/tools/src/local-workspace.ts";
 
 import { databaseOrUnavailable } from "@/lib/api";
+import { workspaceEditApprovalMode } from "@/lib/workspace-edit-approval";
 import {
   assertLocalSameOrigin,
   getServerLocalWorkspaceRuntime,
@@ -515,6 +516,10 @@ export function createLocalWorkspaceRouteHandlers(
         const expectedBeforeHash = hasExpectedBeforeHash
           ? (body.expectedBeforeHash as string)
           : undefined;
+        const approvalMode = workspaceEditApprovalMode();
+        if (approvalMode === "read_only") {
+          throw new LocalWorkspaceApiError("WRITE_NOT_CONFIGURED");
+        }
         const runtime = await gatewayForProject(projectId);
         if (runtime.kind === "unavailable") {
           throw new LocalWorkspaceApiError("WRITE_NOT_CONFIGURED");
@@ -526,7 +531,17 @@ export function createLocalWorkspaceRouteHandlers(
           body.content,
           expectedBeforeHash,
         );
-        return Response.json(patch, {
+        // In auto mode the edit is applied at once; the patch keeps its
+        // snapshot so rollback stays available.
+        const result =
+          approvalMode === "auto"
+            ? await runtime.gateway.approvePatch(
+                projectId,
+                grantId,
+                patch.patchId,
+              )
+            : patch;
+        return Response.json(result, {
           status: 201,
           headers: { "cache-control": "no-store" },
         });
