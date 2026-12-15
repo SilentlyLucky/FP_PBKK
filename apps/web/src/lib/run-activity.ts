@@ -1588,6 +1588,48 @@ export function describeRunActivity(
           summary =
             "Perubahan disimpan sebagai draft; prompt aktif tetap tidak berubah.";
           break;
+        case "rewrite_validation":
+          if (payload.decision === "deterministic_prune") {
+            title = "Prompt dipangkas tanpa model";
+            summary =
+              "Kalimat berulang dan basa-basi dibuang; kalimat tugas dan syarat tetap utuh.";
+          } else {
+            title = "Rewrite diperiksa";
+            summary =
+              "Rewrite tidak lolos pemeriksaan, prompt asli dipakai. Isi prompt tidak ditampilkan.";
+          }
+          break;
+        case "rewrite_review":
+          title = "Pemeriksaan rewrite";
+          summary =
+            payload.decision === "accepted"
+              ? "Pemeriksa menerima kandidat rewrite."
+              : "Pemeriksa menilai kandidat rewrite. Isi prompt tidak ditampilkan.";
+          break;
+        case "optimizer_rewrite":
+          title = "Optimizer menyusun rewrite";
+          summary =
+            "Kandidat teks pengganti disusun; isinya tidak ditampilkan.";
+          break;
+        case "chunk_optimization":
+          title = "Prompt panjang dipecah per bagian";
+          summary =
+            payload.overflowMode === "extract"
+              ? "Setiap bagian diekstrak lalu digabung menjadi konteks ringkas."
+              : "Setiap bagian ditulis ulang lalu digabung.";
+          break;
+        case "resource_planner":
+          title = "Jumlah agen paralel dipilih";
+          summary = "Dipilih sesuai beban CPU, RAM, dan GPU host.";
+          break;
+        case "target_context_budget":
+          title = "Batas konteks target dicek";
+          summary = "Panjang prompt dibandingkan dengan batas konteks target.";
+          break;
+        case "senopati_provider_telemetry":
+          title = "Telemetri penyedia dicatat";
+          summary = "Data pemakaian penyedia model dicatat.";
+          break;
         case "agent.finished":
           title = "Senopati menyelesaikan langkah";
           summary = "Langkah agen selesai.";
