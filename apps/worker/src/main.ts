@@ -5927,6 +5927,8 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
     const taskOptimizer = new CampusChatProvider({
       apiKey: process.env.PROMPTLAB_CAMPUS_API_KEY!.trim(),
       timeoutMs: campusOptimizerTimeoutMsFromEnvironment(process.env),
+      // Thinking models (qwen3.5) otherwise spend the output budget on reasoning.
+      disableThinking: true,
     });
     let taskOptimizerCallCount = 0;
     let taskTargetCallCount = 0;
