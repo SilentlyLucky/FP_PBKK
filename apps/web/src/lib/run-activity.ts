@@ -317,6 +317,7 @@ const providers = [
   "codex_app_server",
   "campus_gateway",
   "claude_cli",
+  "vllm_local",
   "fixture",
 ] as const;
 const purposes = [
@@ -868,6 +869,8 @@ function providerLabel(value: unknown): string | null {
     case "codex_app_server":
       return "Codex";
     case "campus_gateway":
+      return "Gateway kampus";
+    case "vllm_local":
       return "Senopati";
     case "claude_cli":
       return "Claude CLI";

@@ -308,7 +308,7 @@ export function validateCodexFileDraftRetry(input: {
     reasoningEffort?: string;
   };
   target: {
-    provider?: "codex_app_server" | "claude_cli";
+    provider?: import("@promptlab/contracts").TargetProviderId;
     state: "loading" | "available" | "unavailable";
     modelId: string | null;
     reasoningEffort?: string;
@@ -436,6 +436,7 @@ function parseStoredRequest(
     typeof value.promptVersionId !== "string" ||
     !value.promptVersionId ||
     (value.provider !== "codex_app_server" &&
+      value.provider !== "vllm_local" &&
       value.provider !== "claude_cli") ||
     value.purpose !== "target" ||
     value.intent !== "workspace_file_draft" ||

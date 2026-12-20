@@ -73,7 +73,9 @@ export function providerPurposePolicy(
   }
 
   if (
-    (provider === "codex_app_server" || provider === "claude_cli") &&
+    (provider === "codex_app_server" ||
+      provider === "claude_cli" ||
+      provider === "vllm_local") &&
     purpose === "target"
   ) {
     return {
@@ -104,8 +106,9 @@ export function providerConnectionMatchesPolicy(
     connection.role === policy.role &&
     connection.connectionStatus === "verified" &&
     connection.requestedModel === requestedModel &&
-    (!(provider === "campus_gateway" ||
-      apiModelOptimizerProviders.has(provider)) ||
+    (!(
+      provider === "campus_gateway" || apiModelOptimizerProviders.has(provider)
+    ) ||
       expectedCredentialFingerprint === undefined ||
       (expectedCredentialFingerprint !== null &&
         connection.credentialFingerprint === expectedCredentialFingerprint)),

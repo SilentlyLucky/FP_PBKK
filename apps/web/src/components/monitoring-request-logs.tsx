@@ -74,6 +74,7 @@ function providerLabel(provider: string): string {
   const labels: Record<string, string> = {
     campus_gateway: "Gateway kampus",
     codex_app_server: "Codex app-server",
+    vllm_local: "Senopati",
     claude_cli: "Claude Code",
     fixture: "Fixture",
   };
@@ -156,10 +157,14 @@ function exportRequestPage(
 }
 
 export function MonitoringRequestLogs({
+  status,
+  setStatus,
   projectId,
   range,
   refreshSignal,
 }: {
+  status: string;
+  setStatus: (status: string) => void;
   projectId: string | null;
   range: string;
   refreshSignal: number;
@@ -167,10 +172,10 @@ export function MonitoringRequestLogs({
   const [snapshot, setSnapshot] = useState(emptySnapshot);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [status, setStatus] = useState("all");
+
   const [provider, setProvider] = useState("all");
   const [purpose, setPurpose] = useState("all");
-  const pageScope = JSON.stringify([projectId, range]);
+  const pageScope = JSON.stringify([projectId, range, status]);
   const [pageSelection, setPageSelection] = useState({
     scope: pageScope,
     page: 1,
@@ -282,10 +287,12 @@ export function MonitoringRequestLogs({
     <section className={styles.panel} aria-labelledby="request-logs-title">
       <header className={styles.header}>
         <div>
-          <h2 id="request-logs-title">Log permintaan model</h2>
+          <h2 tabIndex={-1} id="request-logs-title">
+            Riwayat permintaan model
+          </h2>
           <p>
-            Satu baris per attempt provider; isi prompt dan output mentah tidak
-            disertakan.
+            Setiap baris mencatat satu permintaan. Isi pesan dan jawaban
+            disembunyikan.
           </p>
         </div>
         <div className={styles.headerActions}>
@@ -316,7 +323,7 @@ export function MonitoringRequestLogs({
         aria-label="Filter log permintaan"
       >
         <label>
-          <span>Cari ID, model, atau provider</span>
+          <span>Cari ID, model, atau penyedia</span>
           <input
             type="search"
             value={search}
@@ -343,7 +350,7 @@ export function MonitoringRequestLogs({
           </select>
         </label>
         <label>
-          <span>Provider</span>
+          <span>Penyedia</span>
           <select
             value={provider}
             onChange={(event) => {
@@ -354,6 +361,7 @@ export function MonitoringRequestLogs({
             <option value="all">Semua provider</option>
             <option value="campus_gateway">Gateway kampus</option>
             <option value="codex_app_server">Codex app-server</option>
+            <option value="vllm_local">Senopati</option>
             <option value="claude_cli">Claude Code</option>
             <option value="fixture">Fixture</option>
           </select>

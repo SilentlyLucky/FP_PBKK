@@ -68,6 +68,7 @@ export const OptimizerProviderIdSchema = z.enum([
 
 /** Providers that can run prompts as the main (target) model. */
 export const TargetProviderIdSchema = z.enum([
+  "vllm_local",
   "codex_app_server",
   "claude_cli",
 ]);

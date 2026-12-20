@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { ChevronDown } from "lucide-react";
 
 import { useProjectScope } from "@/components/project-scope";
 import { Badge } from "@/components/ui/badge";
@@ -414,7 +415,12 @@ export function OptimizerModelSettings() {
               <span className={styles.selectedValue}>
                 {optimizerProviderLabel(data.selection.provider)}{" "}
                 <span aria-hidden="true">/</span>{" "}
-                <code>{data.selection.model || "Model belum dipilih"}</code>
+                <code>
+                  {data.selection.provider === "vllm_local" &&
+                  data.selection.model
+                    ? "Model server"
+                    : data.selection.model || "Model belum dipilih"}
+                </code>
               </span>
             </div>
             <div className={styles.settingsFields}>
@@ -481,9 +487,11 @@ export function OptimizerModelSettings() {
                   }
                 >
                   {providerModels.length ? (
-                    providerModels.map((model) => (
+                    providerModels.map((model, index) => (
                       <option key={model} value={model}>
-                        {model}
+                        {draft.provider === "vllm_local"
+                          ? senopatiName(index, providerModels.length)
+                          : model}
                       </option>
                     ))
                   ) : (
@@ -675,37 +683,42 @@ export function OptimizerModelQuickPicker() {
       <label className="sr-only" htmlFor="workspace-optimizer-model">
         Model untuk optimasi
       </label>
-      <select
-        id="workspace-optimizer-model"
-        value={selectedKey}
-        onChange={(event) => void choose(event.target.value)}
-        disabled={!canChoose}
-        aria-busy={loading || saving}
-        aria-label="Model untuk optimasi"
-      >
-        {!data ? (
-          <option value="">
-            {loading ? "Memuat model…" : "Model optimasi"}
-          </option>
-        ) : !selection?.model ? (
-          <option value="">Pilih model optimasi</option>
-        ) : null}
-        {[...groups.entries()].map(([provider, options]) => (
-          <optgroup key={provider} label={optimizerProviderLabel(provider)}>
-            {options.map((option) => (
-              <option
-                key={optimizerSelectionValue(option)}
-                value={optimizerSelectionValue(option)}
-              >
-                {option.model}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-        {data && groups.size === 0 ? (
-          <option value="">Model belum diatur di server</option>
-        ) : null}
-      </select>
+      <div className={styles.quickSelect}>
+        <select
+          id="workspace-optimizer-model"
+          value={selectedKey}
+          onChange={(event) => void choose(event.target.value)}
+          disabled={!canChoose}
+          aria-busy={loading || saving}
+          aria-label="Model untuk optimasi"
+        >
+          {!data ? (
+            <option value="">
+              {loading ? "Memuat model…" : "Model optimasi"}
+            </option>
+          ) : !selection?.model ? (
+            <option value="">Pilih model optimasi</option>
+          ) : null}
+          {[...groups.entries()].map(([provider, options]) => (
+            <optgroup key={provider} label={optimizerProviderLabel(provider)}>
+              {options.map((option, index) => (
+                <option
+                  key={optimizerSelectionValue(option)}
+                  value={optimizerSelectionValue(option)}
+                >
+                  {provider === "vllm_local"
+                    ? "Optimasi / " + senopatiName(index, options.length)
+                    : option.model}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+          {data && groups.size === 0 ? (
+            <option value="">Model belum diatur di server</option>
+          ) : null}
+        </select>
+        <ChevronDown size={17} aria-hidden />
+      </div>
       {error ? (
         <span className={styles.quickError} role="alert" title={error}>
           Gagal menyimpan pilihan model
@@ -713,4 +726,8 @@ export function OptimizerModelQuickPicker() {
       ) : null}
     </div>
   );
+}
+
+function senopatiName(index: number, count: number) {
+  return count === 1 ? "Senopati" : "Senopati " + (index + 1);
 }

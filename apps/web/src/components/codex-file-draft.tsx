@@ -43,7 +43,7 @@ export interface CodexFileDraftRunRecord {
 }
 
 export interface CodexDraftTarget {
-  provider?: "codex_app_server" | "claude_cli";
+  provider?: import("@promptlab/contracts").TargetProviderId;
   state: "loading" | "available" | "unavailable";
   modelId: string | null;
   reasoningEffort?: string;
@@ -172,8 +172,7 @@ export function CodexFileDraft({
   onRunStatusChange,
 }: CodexFileDraftProps) {
   const [task, setTask] = useState("");
-  const [taskOptimizationConsent, setTaskOptimizationConsent] =
-    useState(false);
+  const [taskOptimizationConsent, setTaskOptimizationConsent] = useState(false);
   const [sharingConsent, setSharingConsent] = useState(false);
   const [retentionConsent, setRetentionConsent] = useState(false);
   const [pending, setPending] = useState<CodexFileDraftPendingRun | null>(null);
@@ -417,8 +416,7 @@ export function CodexFileDraft({
       setError(
         !taskOptimizationConsent
           ? blockMessage("task_optimization_consent_required")
-          : optimizer.message ??
-              blockMessage("optimizer_unavailable"),
+          : (optimizer.message ?? blockMessage("optimizer_unavailable")),
       );
       return;
     }
@@ -1040,7 +1038,9 @@ export function CodexFileDraft({
         </div>
         <div>
           <h4 id="codex-file-draft-title">Draf teks dengan model utama</h4>
-          <p>Model utama menyiapkan teks untuk editor. Anda tetap meninjau diff.</p>
+          <p>
+            Model utama menyiapkan teks untuk editor. Anda tetap meninjau diff.
+          </p>
         </div>
       </div>
 

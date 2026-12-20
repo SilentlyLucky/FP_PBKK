@@ -22,6 +22,7 @@ import {
 } from "@promptlab/providers/policy";
 import {
   claudeCliTargetVerificationMatches,
+  vllmTargetVerificationMatches,
   optimizerCredentialFingerprintFromEnvironment,
   optimizerCredentialFingerprintFromSnapshot,
   optimizerModelIsConfigured,
@@ -759,6 +760,12 @@ export async function POST(
           mainOptimizerProvider.data,
           parsed.data.requestedModel,
         ) &&
+        (parsed.data.provider !== "vllm_local" ||
+          parsed.data.purpose !== "target" ||
+          vllmTargetVerificationMatches(
+            connection?.capabilitySnapshot,
+            parsed.data.requestedModel,
+          )) &&
         (parsed.data.provider !== "claude_cli" ||
           parsed.data.purpose !== "target" ||
           claudeCliTargetVerificationMatches(
@@ -957,15 +964,20 @@ export async function POST(
           targetPolicy,
           workspaceTargetConnection,
         ) &&
-        (selectedTargetProvider === "claude_cli"
-          ? claudeCliTargetVerificationMatches(
+        (selectedTargetProvider === "vllm_local"
+          ? vllmTargetVerificationMatches(
               workspaceTargetConnection.capabilitySnapshot,
               selectedTarget.requestedModel,
             )
-          : codexVerificationMatchesConfiguration(
-              workspaceTargetConnection.capabilitySnapshot,
-              selectedTarget.requestedModel,
-            ))
+          : selectedTargetProvider === "claude_cli"
+            ? claudeCliTargetVerificationMatches(
+                workspaceTargetConnection.capabilitySnapshot,
+                selectedTarget.requestedModel,
+              )
+            : codexVerificationMatchesConfiguration(
+                workspaceTargetConnection.capabilitySnapshot,
+                selectedTarget.requestedModel,
+              ))
       ) {
         workspaceChatTarget = {
           provider: selectedTargetProvider,

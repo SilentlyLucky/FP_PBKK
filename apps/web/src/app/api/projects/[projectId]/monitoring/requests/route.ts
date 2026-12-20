@@ -43,6 +43,7 @@ const providers = [
   "campus_gateway",
   "codex_app_server",
   "claude_cli",
+  "vllm_local",
   "fixture",
 ] as const;
 

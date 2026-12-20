@@ -1,3 +1,4 @@
+import { PilotComparison } from "@/components/pilot-comparison";
 import { ExperimentsWorkspace } from "@/components/experiments-workspace";
 import { PageHeading } from "@/components/page-heading";
 
@@ -6,8 +7,9 @@ export default function ExperimentsPage() {
     <>
       <PageHeading
         title="Pengujian"
-        description="Masukkan prompt yang ingin diuji, lalu lihat jawaban baseline dan hasil dengan Flowku berdampingan."
+        description="Bandingkan hasil pilot atau uji prompt sendiri dengan dan tanpa optimasi."
       />
+      <PilotComparison />
       <ExperimentsWorkspace />
     </>
   );

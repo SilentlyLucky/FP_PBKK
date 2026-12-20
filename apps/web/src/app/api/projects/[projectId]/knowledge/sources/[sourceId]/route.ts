@@ -1,9 +1,11 @@
 import {
+  schema,
   deleteKnowledgeSource,
   getKnowledgeSource,
   replaceKnowledgeSource,
   setKnowledgeSourcePermission,
 } from "@promptlab/db";
+import { and, eq, isNull } from "drizzle-orm";
 import { knowledgeSnapshotStoreFromEnvironment } from "@promptlab/tools";
 
 import { databaseOrUnavailable, parseRouteId } from "@/lib/api";
@@ -15,7 +17,7 @@ import {
 export const runtime = "nodejs";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ projectId: string; sourceId: string }> },
 ) {
   const { projectId: rawProjectId, sourceId: rawSourceId } =
@@ -27,6 +29,60 @@ export async function GET(
   const database = databaseOrUnavailable();
   if ("response" in database) return database.response;
   try {
+    const version = new URL(request.url).searchParams.get("original");
+    if (version !== null) {
+      if (!/^[1-9]\d{0,8}$/.test(version))
+        return Response.json({ error: "INVALID_VERSION" }, { status: 400 });
+      const docs = schema.documents;
+      const versions = schema.documentVersions;
+      const [active] = await database.db
+        .select({ digest: versions.rawByteSha256 })
+        .from(docs)
+        .innerJoin(
+          schema.projects,
+          and(
+            eq(schema.projects.id, docs.projectId),
+            isNull(schema.projects.deletedAt),
+          ),
+        )
+        .innerJoin(
+          versions,
+          and(
+            eq(versions.projectId, docs.projectId),
+            eq(versions.documentId, docs.id),
+            eq(versions.id, docs.activeVersionId),
+          ),
+        )
+        .where(
+          and(
+            eq(docs.projectId, projectId),
+            eq(docs.id, sourceId),
+            isNull(docs.deletedAt),
+            eq(versions.eligible, true),
+            eq(versions.version, Number(version)),
+          ),
+        )
+        .limit(1);
+      if (!active?.digest)
+        return Response.json(
+          { error: "ORIGINAL_UNAVAILABLE" },
+          { status: 404 },
+        );
+      const bytes = await knowledgeSnapshotStoreFromEnvironment().read(
+        projectId,
+        active.digest,
+      );
+      return new Response(new Uint8Array(bytes), {
+        headers: {
+          "Cache-Control": "private, no-store",
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": "attachment",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        },
+      });
+    }
     const source = await getKnowledgeSource(database.db, projectId, sourceId);
     return Response.json({ source });
   } catch (error) {

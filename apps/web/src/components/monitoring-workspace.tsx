@@ -1,5 +1,6 @@
 "use client";
 
+import charts from "./charts.module.css";
 import {
   Activity,
   AlertCircle,
@@ -143,15 +144,16 @@ function formatTime(value: string | null): string {
 }
 
 function providerName(provider: string): string {
+  if (provider === "vllm_local") return "Senopati";
   if (provider === "campus_gateway") return "Gateway kampus";
-  if (provider === "codex_app_server") return "Codex app-server";
+  if (provider === "codex_app_server") return "Codex";
   if (provider === "claude_cli") return "Claude Code";
   return provider;
 }
 
 function roleName(role: string): string {
-  if (role === "optimizer") return "Optimizer";
-  if (role === "target") return "Target";
+  if (role === "optimizer") return "Optimasi";
+  if (role === "target") return "Model utama";
   if (role === "evaluator") return "Evaluator";
   if (role === "auxiliary") return "Layanan pendukung";
   return role;
@@ -180,12 +182,12 @@ function capabilityLabel(status: string): string {
 }
 
 function distributionName(item: Distribution): string {
-  return `${providerName(item.provider)} · ${roleName(item.purpose)}`;
+  return `${providerName(item.provider)} / ${roleName(item.purpose)}`;
 }
 
 function formatMilliseconds(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "Tidak tersedia";
-  return `${Math.round(value).toLocaleString("id-ID")} md`;
+  return `${Math.round(value).toLocaleString("id-ID")} ms`;
 }
 
 function formatRate(value: number | null): string {
@@ -230,6 +232,7 @@ export function MonitoringWorkspace() {
   } = useProjectScope();
   const [snapshot, setSnapshot] = useState(emptySnapshot);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [status, setStatus] = useState("all");
   const [range, setRange] = useState("24h");
   const refreshTimer = useRef<number | null>(null);
   const currentSnapshot =
@@ -268,11 +271,11 @@ export function MonitoringWorkspace() {
       const [summaryResult, providersResult] = await Promise.allSettled([
         fetchPayload<SummaryResponse>(
           summaryPath,
-          "Ringkasan telemetry tidak tersedia.",
+          "Ringkasan aktivitas tidak tersedia.",
         ),
         fetchPayload<{ providers?: ProviderRecord[] }>(
-          "/api/providers",
-          "Status provider tidak tersedia.",
+          `/api/providers?projectId=${encodeURIComponent(projectId)}`,
+          "Status koneksi tidak tersedia.",
         ),
       ]);
       if (active) {
@@ -292,7 +295,7 @@ export function MonitoringWorkspace() {
               summaryResult.status === "rejected"
                 ? asError(
                     summaryResult.reason,
-                    "Ringkasan telemetry tidak tersedia.",
+                    "Ringkasan aktivitas tidak tersedia.",
                   )
                 : null,
             providers:
@@ -303,7 +306,7 @@ export function MonitoringWorkspace() {
               providersResult.status === "rejected"
                 ? asError(
                     providersResult.reason,
-                    "Status provider tidak tersedia.",
+                    "Status koneksi tidak tersedia.",
                   )
                 : null,
             refreshedAt:
@@ -347,7 +350,7 @@ export function MonitoringWorkspace() {
             {projectLoading
               ? "Memuat proyek…"
               : activeProject
-                ? `Proyek aktif · ${activeProject.name}`
+                ? `Proyek aktif / ${activeProject.name}`
                 : "Pilih proyek untuk memantau aktivitas"}
           </span>
         </div>
@@ -394,55 +397,55 @@ export function MonitoringWorkspace() {
         </section>
       ) : (
         <>
+          {summary && (
+            <RequestCharts
+              status={status}
+              onSelect={(value) => {
+                setStatus(value);
+                document.getElementById("request-logs-title")?.focus();
+              }}
+              summary={summary}
+            />
+          )}
           <section
             className={styles.metricGrid}
             aria-label="Ringkasan aktivitas"
           >
             <MetricCard
-              label="Permintaan model"
-              value={formatNumber(summary?.requests.total ?? null)}
-              detail={
-                summary
-                  ? `${summary.requests.succeeded} berhasil · ${summary.requests.failed} gagal · ${summary.requests.canceled} dibatalkan`
-                  : "Data tidak tersedia"
-              }
-              icon={<Activity size={17} />}
-            />
-            <MetricCard
-              label="Run aktif"
+              label="Proses aktif"
               value={formatNumber(summary?.activeRuns.total ?? null)}
-              detail="Semua status nonterminal tersimpan"
+              detail="Termasuk yang masih mengantre"
               icon={<Clock3 size={17} />}
             />
             <MetricCard
-              label="Error rate"
+              label="Tingkat kegagalan"
               value={formatPercent(errorRate)}
               detail={
                 errorDenominator > 0
-                  ? `${summary?.requests.failed ?? 0} gagal dari ${errorDenominator} berhasil atau gagal`
-                  : "Belum ada attempt terminal yang memenuhi denominator"
+                  ? `${summary?.requests.failed ?? 0} dari ${errorDenominator} permintaan gagal`
+                  : "Belum ada permintaan yang berhasil atau gagal"
               }
               icon={<AlertCircle size={17} />}
             />
             <MetricCard
-              label="Token input dilaporkan"
+              label="Token masukan"
               value={formatNumber(inputTokens?.reported ?? null)}
               detail={
                 inputTokens?.estimated !== null &&
                 inputTokens?.estimated !== undefined
                   ? `Estimasi terpisah: ${formatNumber(inputTokens.estimated)}`
-                  : "Nilai dari provider yang tersedia"
+                  : "Dilaporkan oleh model"
               }
               icon={<Database size={17} />}
             />
             <MetricCard
-              label="Token output dilaporkan"
+              label="Token keluaran"
               value={formatNumber(outputTokens?.reported ?? null)}
               detail={
                 outputTokens?.estimated !== null &&
                 outputTokens?.estimated !== undefined
                   ? `Estimasi terpisah: ${formatNumber(outputTokens.estimated)}`
-                  : "Nilai dari provider yang tersedia"
+                  : "Dilaporkan oleh model"
               }
               icon={<Database size={17} />}
             />
@@ -450,13 +453,13 @@ export function MonitoringWorkspace() {
 
           {currentSnapshot.summaryError ? (
             <p className={styles.inlineError} role="alert">
-              Ringkasan telemetry tidak tersedia. {currentSnapshot.summaryError}
+              Ringkasan aktivitas tidak tersedia. {currentSnapshot.summaryError}
             </p>
           ) : null}
 
           <section
             className={styles.resourceGrid}
-            aria-label="Kesiapan provider dan diagnostik runtime"
+            aria-label="Koneksi model dan diagnostik runtime"
           >
             <section
               className={styles.panel}
@@ -467,16 +470,15 @@ export function MonitoringWorkspace() {
                   <ShieldCheck size={17} />
                 </span>
                 <div>
-                  <h2 id="provider-health-title">Kesiapan provider</h2>
+                  <h2 id="provider-health-title">Koneksi model</h2>
                   <p>
-                    Status provider berasal dari bukti verifikasi yang
-                    tersimpan.
+                    Status koneksi berasal dari bukti verifikasi yang tersimpan.
                   </p>
                 </div>
               </header>
               {currentSnapshot.providersError ? (
                 <p className={styles.inlineError} role="alert">
-                  Status provider tidak tersedia. Muat ulang untuk mencoba lagi.
+                  Status koneksi tidak tersedia. Muat ulang untuk mencoba lagi.
                 </p>
               ) : currentSnapshot.providers?.length ? (
                 <ul className={styles.providerList}>
@@ -488,7 +490,7 @@ export function MonitoringWorkspace() {
                         <div className={styles.providerMain}>
                           <strong>
                             {providerName(provider.provider)}
-                            <span> · {roleName(provider.role)}</span>
+                            <span> / {roleName(provider.role)}</span>
                           </strong>
                           <span className={styles.providerModel}>
                             {provider.requestedModel ??
@@ -514,13 +516,12 @@ export function MonitoringWorkspace() {
                   })}
                 </ul>
               ) : currentSnapshot.providers ? (
-                <p className={styles.emptyCopy}>Belum ada status provider.</p>
+                <p className={styles.emptyCopy}>Belum ada status koneksi.</p>
               ) : (
-                <p className={styles.emptyCopy}>Memuat status provider…</p>
+                <p className={styles.emptyCopy}>Memuat status koneksi</p>
               )}
               <p className={styles.panelFootnote}>
-                Halaman ini hanya membaca status. Login, inference, dan
-                verifikasi provider tidak dijalankan dari Monitoring.
+                Untuk memeriksa koneksi baru, buka Pengaturan.
               </p>
             </section>
 
@@ -530,7 +531,7 @@ export function MonitoringWorkspace() {
                   <Database size={17} />
                 </span>
                 <div>
-                  <h2 id="runtime-title">Diagnostik bertahap</h2>
+                  <h2 id="runtime-title">Aktivitas layanan</h2>
                   <p>
                     Metrik hanya muncul saat data yang diperlukan tersimpan.
                   </p>
@@ -542,31 +543,23 @@ export function MonitoringWorkspace() {
                     <dt>Aktivitas agen pada rentang ini</dt>
                     <dd>
                       {summary.agentActivity.status === "observed"
-                        ? `${summary.agentActivity.eventsInRange.toLocaleString("id-ID")} event tersimpan`
+                        ? `${summary.agentActivity.eventsInRange.toLocaleString("id-ID")} langkah tercatat`
                         : "Tidak tersedia"}
                     </dd>
                     <small>
-                      Event terakhir:{" "}
+                      Langkah terakhir{" "}
                       {formatTime(summary.agentActivity.lastObservedAt)}
                     </small>
                   </div>
                   <div>
-                    <dt>Health runtime agen</dt>
-                    <dd>Tidak tersedia</dd>
-                    <small>
-                      Ledger mencatat aktivitas run, tetapi belum menyimpan
-                      heartbeat terpisah.
-                    </small>
-                  </div>
-                  <div>
-                    <dt>Worker</dt>
+                    <dt>Pemroses tugas</dt>
                     <dd>
                       {summary.worker.status === "observed"
-                        ? `Heartbeat ${formatTime(summary.worker.lastHeartbeatAt)}`
+                        ? `Terakhir aktif ${formatTime(summary.worker.lastHeartbeatAt)}`
                         : "Tidak tersedia"}
                     </dd>
                     <small>
-                      {summary.worker.reason ?? "Heartbeat worker teramati."}
+                      {summary.worker.reason ?? "Layanan melaporkan statusnya."}
                     </small>
                   </div>
                   <div>
@@ -581,7 +574,7 @@ export function MonitoringWorkspace() {
                 </dl>
               ) : (
                 <p className={styles.emptyCopy}>
-                  Diagnostik runtime tidak tersedia pada rentang ini.
+                  Aktivitas layanan tidak tersedia pada rentang ini.
                 </p>
               )}
               <details className={styles.diagnosticDetails}>
@@ -608,34 +601,15 @@ export function MonitoringWorkspace() {
                     </dl>
                     <p className={styles.panelFootnote}>
                       {summary.tokens.usageRecords.toLocaleString("id-ID")}{" "}
-                      record usage pada{" "}
-                      {summary.requests.total.toLocaleString("id-ID")} attempt.
-                      Nilai unavailable tidak dihitung sebagai nol.
+                      catatan penggunaan dari{" "}
+                      {summary.requests.total.toLocaleString("id-ID")}{" "}
+                      permintaan. Data yang belum tersedia tidak dihitung
+                      sebagai nol.
                     </p>
-                    <h3>Durasi per provider dan tujuan</h3>
-                    {summary.latency.length ? (
-                      <ul className={styles.distributionList}>
-                        {summary.latency.map((item) => (
-                          <li key={`${item.provider}:${item.purpose}`}>
-                            <strong>{distributionName(item)}</strong>
-                            <span>
-                              Median {formatMilliseconds(item.median)} · p95{" "}
-                              {formatMilliseconds(item.p95)} · {item.samples}{" "}
-                              sampel
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className={styles.emptyCopy}>
-                        Durasi tidak tersedia tanpa pasangan waktu mulai dan
-                        selesai.
-                      </p>
-                    )}
-                    <h3>Streaming</h3>
+                    <h3>Kecepatan jawaban</h3>
                     <ul className={styles.distributionList}>
                       <li>
-                        <strong>TTFT</strong>
+                        <strong>Waktu hingga token pertama</strong>
                         <span>
                           {summary.timeToFirstToken.length
                             ? summary.timeToFirstToken
@@ -643,7 +617,7 @@ export function MonitoringWorkspace() {
                                   (item) =>
                                     `${distributionName(item)}: ${formatMilliseconds(item.median)} median`,
                                 )
-                                .join(" · ")
+                                .join(" / ")
                             : "Tidak tersedia; event first token belum tersimpan."}
                         </span>
                       </li>
@@ -656,7 +630,7 @@ export function MonitoringWorkspace() {
                                   (item) =>
                                     `${distributionName(item)}: ${formatRate(item.median)} median`,
                                 )
-                                .join(" · ")
+                                .join(" / ")
                             : "Tidak tersedia; event streaming dan output token terlapor diperlukan."}
                         </span>
                       </li>
@@ -677,6 +651,8 @@ export function MonitoringWorkspace() {
           />
 
           <MonitoringRequestLogs
+            status={status}
+            setStatus={setStatus}
             projectId={activeProjectId}
             range={range}
             refreshSignal={refreshSignal}
@@ -688,9 +664,9 @@ export function MonitoringWorkspace() {
           >
             <header className={styles.liveHeading}>
               <div>
-                <h2 id="live-runs-title">Run aktif dan trace per run</h2>
+                <h2 id="live-runs-title">Proses aktif dan urutan langkah</h2>
                 <p>
-                  Filter run, buka event tersimpan, dan ikuti replay per
+                  Filter run, buka langkah tercatat, dan ikuti replay per
                   sequence.
                 </p>
               </div>
@@ -701,5 +677,103 @@ export function MonitoringWorkspace() {
         </>
       )}
     </div>
+  );
+}
+
+function RequestCharts({
+  summary,
+  status,
+  onSelect,
+}: {
+  summary: MonitoringSummary;
+  status: string;
+  onSelect: (v: string) => void;
+}) {
+  const [slow, setSlow] = useState(false);
+  const key = slow ? "p95" : "median";
+  const rows = summary.latency
+    .filter((r) => r[key] !== null)
+    .sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0));
+  const max = Math.max(1, ...rows.map((r) => r[key] ?? 0));
+  const r = summary.requests;
+  const counts = [
+    ["Berhasil", r.succeeded, "success-text", "succeeded"],
+    ["Gagal", r.failed, "danger-text", "failed"],
+    ["Berjalan", r.byStatus.running ?? 0, "accent-text", "running"],
+    ["Antre", r.byStatus.created ?? 0, "warning-text", "created"],
+    ["Dibatalkan", r.canceled, "muted-foreground", "canceled"],
+    ["Lainnya", r.unknown, "control-boundary", "unknown"],
+  ] as const;
+  let cursor = 0;
+  const stops = counts.map(([, n, color]) => {
+    const start = cursor;
+    cursor += (n / Math.max(1, r.total)) * 100;
+    return "var(--" + color + ") " + start + "% " + cursor + "%";
+  });
+  return (
+    <section className={charts.grid} aria-label="Grafik permintaan">
+      <article>
+        <h3>Status permintaan</h3>
+        <p>Pilih status untuk menyaring riwayat.</p>
+        <div className={charts.breakdown}>
+          <div
+            aria-label={formatNumber(r.total) + " permintaan"}
+            role="img"
+            className={charts.ring}
+            style={{
+              background: r.total
+                ? "conic-gradient(" + stops.join(",") + ")"
+                : "var(--border)",
+            }}
+          >
+            <strong>{formatNumber(r.total)}</strong>
+          </div>
+          <div>
+            {counts.map(([label, n, color, id]) => (
+              <button
+                type="button"
+                aria-pressed={status === id}
+                onClick={() => onSelect(status === id ? "all" : id)}
+                className={charts.head}
+                key={label}
+              >
+                <span>
+                  <i style={{ background: "var(--" + color + ")" }} />
+                  {label}
+                </span>
+                <b>{formatNumber(n)}</b>
+              </button>
+            ))}
+          </div>
+        </div>
+      </article>
+      <article>
+        <div className={charts.head}>
+          <h3>Waktu respons</h3>
+          <select
+            aria-label="Statistik waktu respons"
+            value={key}
+            onChange={(e) => setSlow(e.target.value === "p95")}
+          >
+            <option value="median">Median</option>
+            <option value="p95">P95</option>
+          </select>
+        </div>
+        {rows.length === 0 && <p>Belum ada data waktu untuk periode ini.</p>}
+        {rows.map((row) => (
+          <div key={row.provider + "/" + row.purpose} className={charts.row}>
+            <div className={charts.head}>
+              <span>
+                {distributionName(row)} ({row.samples})
+              </span>
+              <strong>{formatMilliseconds(row[key])}</strong>
+            </div>
+            <div className={charts.track}>
+              <i style={{ width: ((row[key] ?? 0) / max) * 100 + "%" }} />
+            </div>
+          </div>
+        ))}
+      </article>
+    </section>
   );
 }

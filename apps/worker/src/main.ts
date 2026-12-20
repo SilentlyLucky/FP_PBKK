@@ -51,6 +51,7 @@ import {
   campusProviderFromEnvironment,
   campusOptimizerTimeoutMsFromEnvironment,
   claudeCliTargetVerificationMatches,
+  vllmTargetVerificationMatches,
   optimizerChatProviderFromEnvironment,
   optimizerCredentialFingerprintFromEnvironment,
   optimizerCredentialFingerprintFromSnapshot,
@@ -189,10 +190,10 @@ import {
   resolveWorkspaceChatTargetSelection,
 } from "./optimization-target-selection.ts";
 import {
-  executeClaudeTargetTurn,
-  isClaudeTargetSession,
-  openClaudeTarget,
-  type ClaudeTargetSession,
+  executeChatTargetTurn,
+  isChatTargetSession,
+  openChatTarget,
+  type ChatTargetSession,
   type TargetTurnResult,
 } from "./claude-target.ts";
 import { createOptimizationGraphToolHandlers } from "./optimization-graph-tools.ts";
@@ -751,7 +752,7 @@ async function markInterruptedRunAfterRedelivery(input: {
 
 interface PreparedTarget {
   provider: TargetProviderId;
-  session: CodexAppServerSession | ClaudeTargetSession;
+  session: CodexAppServerSession | ChatTargetSession;
   cliVersion: string;
   codexHomeFingerprint: string;
   accountFingerprint: string;
@@ -762,7 +763,11 @@ interface PreparedTarget {
 }
 
 function targetLabel(provider: string | null | undefined): string {
-  return provider === "claude_cli" ? "Claude Code" : "Codex";
+  return provider === "vllm_local"
+    ? "Senopati"
+    : provider === "claude_cli"
+      ? "Claude Code"
+      : "Codex";
 }
 
 function resolveTargetSelectionOrThrow(
@@ -787,6 +792,8 @@ function targetVerificationMatches(
   snapshot: unknown,
   requestedModel: string,
 ): boolean {
+  if (provider === "vllm_local")
+    return vllmTargetVerificationMatches(snapshot, requestedModel);
   return provider === "claude_cli"
     ? claudeCliTargetVerificationMatches(snapshot, requestedModel)
     : codexVerificationMatchesConfiguration(snapshot, requestedModel);
@@ -817,8 +824,8 @@ async function prepareTarget(
   frozenSelection?: OptimizationTargetSelectionEvidence | null,
   recommendation?: OptimizationTargetRecommendation | null,
 ): Promise<PreparedTarget> {
-  if (provider === "claude_cli") {
-    const opened = openClaudeTarget(snapshot, requestedModel);
+  if (provider === "claude_cli" || provider === "vllm_local") {
+    const opened = openChatTarget(provider, snapshot, requestedModel);
     const requestedReasoningEffort =
       selection?.reasoningEffort === "auto" ? undefined : reasoningEffort;
     const targetSelection = resolveTargetSelectionOrThrow(provider, {
@@ -835,7 +842,7 @@ async function prepareTarget(
     return {
       provider,
       session: opened.session,
-      cliVersion: "claude-code",
+      cliVersion: provider === "vllm_local" ? "vllm" : "claude-code",
       codexHomeFingerprint: "",
       accountFingerprint: "",
       resolvedModel: targetSelection.model.id,
@@ -856,11 +863,11 @@ async function prepareTarget(
 
 async function executeTargetTurn(
   input: Omit<Parameters<typeof executeCodexTurn>[0], "session"> & {
-    session: CodexAppServerSession | ClaudeTargetSession;
+    session: CodexAppServerSession | ChatTargetSession;
   },
 ): Promise<TargetTurnResult> {
-  if (isClaudeTargetSession(input.session)) {
-    return executeClaudeTargetTurn(input.session, {
+  if (isChatTargetSession(input.session)) {
+    return executeChatTargetTurn(input.session, {
       requestedModel: input.requestedModel,
       ...(input.reasoningEffort !== undefined
         ? { reasoningEffort: input.reasoningEffort }
@@ -1962,7 +1969,9 @@ async function executeRun(raw: unknown): Promise<void> {
   }
   let codexRuntime: PreparedTarget | null = null;
   const runTargetProvider: TargetProviderId =
-    run.provider === "claude_cli" ? "claude_cli" : "codex_app_server";
+    run.provider === "claude_cli" || run.provider === "vllm_local"
+      ? run.provider
+      : "codex_app_server";
   if (run.provider === "campus_gateway") {
     const apiKey = process.env.PROMPTLAB_CAMPUS_API_KEY?.trim();
     if (
@@ -1978,7 +1987,9 @@ async function executeRun(raw: unknown): Promise<void> {
     }
   } else if (
     run.purpose === "target" &&
-    (run.provider === "codex_app_server" || run.provider === "claude_cli")
+    (run.provider === "codex_app_server" ||
+      run.provider === "claude_cli" ||
+      run.provider === "vllm_local")
   ) {
     try {
       codexRuntime = await prepareTarget(

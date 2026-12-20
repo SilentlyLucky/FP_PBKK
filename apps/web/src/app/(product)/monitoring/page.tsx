@@ -6,7 +6,7 @@ export default function MonitoringPage() {
     <>
       <PageHeading
         title="Monitoring"
-        description="Pantau run yang tersimpan, event langsung, kesiapan provider, dan usage yang benar-benar dilaporkan."
+        description="Pantau aktivitas agen, waktu respons, dan pemakaian token proyek."
       />
       <MonitoringWorkspace />
     </>

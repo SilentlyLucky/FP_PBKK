@@ -1,5 +1,7 @@
 .message {
   display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 12px;
   color: var(--foreground);
@@ -277,4 +279,38 @@
     padding: 12px;
     font-size: 12px;
   }
+}
+
+.syntax :global(.hljs-keyword),
+.syntax :global(.hljs-type) {
+  color: var(--accent-text);
+}
+.syntax :global(.hljs-string) {
+  color: var(--success-text);
+}
+.syntax :global(.hljs-comment) {
+  color: var(--muted-foreground);
+}
+.syntax :global(.hljs-attr),
+.syntax :global(.hljs-title),
+.syntax :global(.hljs-number) {
+  color: var(--focus-ring);
+}
+.displayMath {
+  max-width: 100%;
+  overflow-x: auto;
+  padding-block: 0.5em;
+}
+
+:global(.reader-stage) .message {
+  font-size: inherit;
+}
+:global(.reader-stage) .codeBlock pre {
+  font-size: 0.9em;
+}
+
+.displayMath math {
+  display: block math;
+  width: fit-content;
+  margin-inline: auto;
 }

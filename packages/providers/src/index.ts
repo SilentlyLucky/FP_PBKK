@@ -156,3 +156,9 @@ export {
   claudeCliTargetVerificationSnapshot,
   type ClaudeCliTargetModel,
 } from "./claude-cli-target.js";
+
+export {
+  createVllmTarget,
+  vllmTargetModels,
+  vllmTargetVerificationMatches,
+} from "./vllm-target.js";

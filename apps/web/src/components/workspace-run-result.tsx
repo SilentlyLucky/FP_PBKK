@@ -1074,7 +1074,7 @@ export function WorkspaceRunResult({
               aria-label="Jawaban hasil prompt"
               aria-live="polite"
             >
-              {current.text}
+              <WorkspaceMessage content={current.text} />
             </div>
           ) : (
             <p className="helper" role="status">

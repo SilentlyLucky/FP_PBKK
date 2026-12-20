@@ -30,6 +30,7 @@ import {
 import {
   findMainTarget,
   mainTargetLabel,
+  targetVerificationRequest,
   mainTargetModels,
   mainTargetProviderOf,
   type MainTargetProvider,
@@ -112,9 +113,9 @@ export function WorkspaceEditor() {
   const optimizerConnection = optimizerSettings?.connection ?? null;
   const optimizerReady = Boolean(
     optimizerSelection &&
-      optimizerConnection?.provider === optimizerSelection.provider &&
-      optimizerConnection.requestedModel === optimizerSelection.model &&
-      optimizerConnection.connectionStatus === "verified",
+    optimizerConnection?.provider === optimizerSelection.provider &&
+    optimizerConnection.requestedModel === optimizerSelection.model &&
+    optimizerConnection.connectionStatus === "verified",
   );
   const knowledgeSourcePage = useKnowledgeSourcePage(activeProjectId);
   const [promptList, setPromptList] = useState<{
@@ -316,7 +317,7 @@ export function WorkspaceEditor() {
     : promptBlockers;
   const canRun = runBlockers.length === 0;
   const optimizerBlocker = !optimizerSettings
-    ? optimizerSettingsState.error ?? "Pilihan model optimasi belum dimuat."
+    ? (optimizerSettingsState.error ?? "Pilihan model optimasi belum dimuat.")
     : !optimizerReady
       ? "Periksa koneksi model optimasi di Pengaturan sebelum menjalankan."
       : null;
@@ -619,11 +620,13 @@ export function WorkspaceEditor() {
       const response = await fetch("/api/providers", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          action:
-            mainTarget === "claude_cli" ? "claude-target-verify" : "codex-verify",
-          model: effectiveSelectedCodexModel,
-        }),
+        body: JSON.stringify(
+          targetVerificationRequest(
+            mainTarget,
+            effectiveSelectedCodexModel,
+            activeProjectId,
+          ),
+        ),
       });
       const result = (await response.json()) as ProviderListResponse;
       const codexProvider = findMainTarget(result.providers, mainTarget);
@@ -842,7 +845,9 @@ export function WorkspaceEditor() {
             </div>
           ) : null}
           <div className="field">
-            <label htmlFor="prompt-text">Tugas yang ingin {mainName} kerjakan</label>
+            <label htmlFor="prompt-text">
+              Tugas yang ingin {mainName} kerjakan
+            </label>
             <textarea
               id="prompt-text"
               className="textarea"
@@ -942,7 +947,8 @@ export function WorkspaceEditor() {
                               <span>
                                 <strong>{source.displayName}</strong>
                                 <small>
-                                  {source.permission === "campus_indexer_allowed"
+                                  {source.permission ===
+                                  "campus_indexer_allowed"
                                     ? "izin Campus Gateway saja; bukan izin provider lain"
                                     : "local-only; untuk preview lokal"}
                                 </small>
@@ -1035,8 +1041,8 @@ export function WorkspaceEditor() {
               ) : null}
               {currentSources.length && !selectedSourceIds.length ? (
                 <p className="helper" role="status">
-                  Tidak ada sumber dipilih. {mainName} akan berjalan tanpa konteks
-                  dari knowledge.
+                  Tidak ada sumber dipilih. {mainName} akan berjalan tanpa
+                  konteks dari knowledge.
                 </p>
               ) : null}
               <details className="workspace-disclosure-nested">
@@ -1491,16 +1497,17 @@ export function WorkspaceEditor() {
                 </span>
               </div>
               <p className="helper" style={{ marginTop: 12 }}>
-                {targetProvider?.reason ?? `${mainName} target belum diverifikasi.`}
+                {targetProvider?.reason ??
+                  `${mainName} target belum diverifikasi.`}
               </p>
             </CardContent>
           </Card>
           <Card>
             <CardHeader>
-                <CardTitle>Model untuk optimasi</CardTitle>
-                <CardDescription>
-                  Model ini dipakai untuk permintaan optimasi yang baru.
-                </CardDescription>
+              <CardTitle>Model untuk optimasi</CardTitle>
+              <CardDescription>
+                Model ini dipakai untuk permintaan optimasi yang baru.
+              </CardDescription>
             </CardHeader>
             <CardContent>
               <div className="status-line">
