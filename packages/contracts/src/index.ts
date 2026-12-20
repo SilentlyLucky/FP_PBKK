@@ -186,6 +186,7 @@ export const ChatCompletionRequestSchema = z.strictObject({
   messages: z.array(ChatMessageSchema).min(1).max(100),
   maxOutputTokens: z.number().int().min(1).max(8_000).default(512),
   purpose: RunPurposeSchema,
+  enableThinking: z.boolean().optional(),
   // Optional decoding controls. Only the vLLM provider sends them; other
   // providers ignore them, so callers must not rely on them elsewhere.
   temperature: z.number().min(0).max(2).optional(),

@@ -14,7 +14,7 @@ export function vllmTargetModels(env: NodeJS.ProcessEnv = process.env) {
     displayName:
       status.modelIds.length === 1 ? "Senopati" : "Senopati " + (index + 1),
     defaultReasoningEffort: "none",
-    supportedReasoningEfforts: ["none"],
+    supportedReasoningEfforts: ["none", "thinking"],
     inputModalities: ["text"],
   }));
 }
@@ -61,10 +61,12 @@ export function createVllmTarget(
     text: string,
     maxOutputTokens: number,
     options: Parameters<typeof client.complete>[1],
+    enableThinking = false,
   ) =>
     client.complete(
       {
         purpose: "target",
+        enableThinking,
         model,
         messages: [{ role: "user", content: text }],
         maxOutputTokens,
@@ -109,7 +111,8 @@ export function createVllmTarget(
     ) {
       if (
         input.model !== model ||
-        (input.reasoningEffort && input.reasoningEffort !== "none")
+        (input.reasoningEffort &&
+          !["none", "thinking"].includes(input.reasoningEffort))
       )
         throw new Error("Invalid Senopati selection");
       const timeout = input.timeoutMs
@@ -119,10 +122,15 @@ export function createVllmTarget(
         timeout && options.signal
           ? AbortSignal.any([options.signal, timeout])
           : (timeout ?? options.signal);
-      return complete(input.text, budget, {
-        ...options,
-        ...(signal ? { signal } : {}),
-      });
+      return complete(
+        input.text,
+        budget,
+        {
+          ...options,
+          ...(signal ? { signal } : {}),
+        },
+        input.reasoningEffort === "thinking",
+      );
     },
   };
 }

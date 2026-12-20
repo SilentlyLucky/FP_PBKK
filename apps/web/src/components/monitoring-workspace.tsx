@@ -343,17 +343,15 @@ export function MonitoringWorkspace() {
 
   return (
     <div className={styles.workspace}>
-      <div className={styles.toolbar}>
-        <div className={styles.projectStatus}>
-          <Activity size={16} aria-hidden="true" />
-          <span>
-            {projectLoading
-              ? "Memuat proyek…"
-              : activeProject
-                ? `Proyek aktif / ${activeProject.name}`
-                : "Pilih proyek untuk memantau aktivitas"}
-          </span>
+      <header>
+        <div className="report-label">
+          PROYEK /{" "}
+          {projectLoading ? "Memuat" : (activeProject?.name ?? "Belum dipilih")}
         </div>
+        <h1 className="report-title">Aktivitas agen</h1>
+        <p>Pantau permintaan, waktu respons, dan penggunaan token.</p>
+      </header>
+      <div className={styles.toolbar}>
         <div className={styles.refreshControl}>
           <label className={styles.rangeControl}>
             <span className="sr-only">Rentang waktu monitoring</span>

@@ -3,6 +3,9 @@
 import { CheckCircle2, CircleHelp, Shield } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { AnswerMode } from "./answer-mode";
+import Link from "next/link";
+import { ThemeToggle } from "./theme/theme-toggle";
 import { useProjectScope } from "@/components/project-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -714,47 +717,29 @@ export function ProviderSettings() {
             </p>
           ) : (
             <>
-              <div className={pick.selectedModel}>
-                <span className={pick.selectedEyebrow}>Dipakai sekarang</span>
-                <span className={pick.selectedValue}>
-                  {mainName} <span aria-hidden="true">/</span>{" "}
-                  <code>
-                    {mainTargetState?.status === "verified"
-                      ? mainTarget === "vllm_local"
-                        ? "Siap"
-                        : (mainTargetState.requestedModel ??
-                          "Model belum dipilih")
-                      : "Belum terverifikasi"}
-                  </code>
-                </span>
-              </div>
-              <div className={pick.settingsFields}>
-                <div className="field">
-                  <label htmlFor="main-target-provider">Penyedia</label>
-                  <select
-                    id="main-target-provider"
-                    className="input"
-                    value={mainTarget}
-                    onChange={(event) =>
-                      void selectMainTarget(
-                        event.target.value === "vllm_local"
-                          ? "vllm_local"
-                          : event.target.value === "claude_cli"
-                            ? "claude_cli"
-                            : "codex_app_server",
-                      )
-                    }
-                    disabled={savingMain || codexAction !== null}
-                  >
-                    <option value="vllm_local">Senopati</option>
-                    <option value="codex_app_server">
-                      Codex (akun ChatGPT)
-                    </option>
-                    <option value="claude_cli">
-                      Claude Code (akun Claude)
-                    </option>
-                  </select>
-                </div>
+              <fieldset
+                className="target-list"
+                disabled={savingMain || codexAction !== null}
+              >
+                <legend className="sr-only">Model utama proyek</legend>
+                {(
+                  ["vllm_local", "codex_app_server", "claude_cli"] as const
+                ).map((provider) => (
+                  <label key={provider}>
+                    <input
+                      name="main-target-provider"
+                      type="radio"
+                      value={provider}
+                      checked={mainTarget === provider}
+                      onChange={() => void selectMainTarget(provider)}
+                    />
+                    {mainTargetLabel(provider)}
+                  </label>
+                ))}
+              </fieldset>
+              <div
+                hidden={mainTarget === "vllm_local" && mainModels.length === 1}
+              >
                 <div className="field">
                   <label htmlFor="main-target-model">Model</label>
                   <select
@@ -789,36 +774,37 @@ export function ProviderSettings() {
                   </select>
                 </div>
               </div>
-              <div className={pick.settingsActions}>
-                <div className={pick.actionCopy}>
-                  <span>
-                    {mainTargetState?.reason ??
-                      "Status model utama belum dimuat."}
-                  </span>
-                </div>
-                <div className={pick.actionButtons}>
-                  {selectedCodexModelVerified ? (
-                    <Badge variant="success">Siap dipakai</Badge>
-                  ) : (
-                    <Button
-                      type="button"
-                      onClick={verifyCodexTarget}
-                      disabled={
-                        codexAction !== null ||
-                        savingMain ||
-                        !codexVerificationAvailable
-                      }
-                    >
-                      {codexAction === "verify"
-                        ? "Memverifikasi…"
-                        : `Verifikasi ${mainName}`}
-                    </Button>
-                  )}
-                </div>
-              </div>
-              <p className={pick.usageNote}>
-                Verifikasi mengirim satu permintaan singkat ke {mainName}.
-              </p>
+              {selectedCodexModelVerified ? null : (
+                <>
+                  <div className={pick.settingsActions}>
+                    <div className={pick.actionCopy}>
+                      <span>
+                        {mainTargetState
+                          ? mainTargetState.reason
+                          : "Status model utama belum dimuat."}
+                      </span>
+                    </div>
+                    <div className={pick.actionButtons}>
+                      <Button
+                        type="button"
+                        onClick={verifyCodexTarget}
+                        disabled={
+                          codexAction !== null ||
+                          savingMain ||
+                          !codexVerificationAvailable
+                        }
+                      >
+                        {codexAction === "verify"
+                          ? "Memverifikasi"
+                          : `Verifikasi ${mainName}`}
+                      </Button>
+                    </div>
+                  </div>
+                  <p className={pick.usageNote}>
+                    Verifikasi mengirim satu permintaan singkat ke {mainName}.
+                  </p>
+                </>
+              )}
               {codexMessage ? (
                 <p
                   className={
@@ -835,6 +821,34 @@ export function ProviderSettings() {
         </CardContent>
       </Card>
 
+      <section className="agent-behavior">
+        <h2>Perilaku agen</h2>
+        <div>
+          <span>Cara menjawab</span>
+          {mainTarget === "vllm_local" ? (
+            <AnswerMode projectId={activeProjectId} />
+          ) : (
+            <Link href="/workspace">Atur penalaran di Workspace</Link>
+          )}
+        </div>
+        <div>
+          <span>Sumber yang diizinkan</span>
+          <Link href="/workspace#workspace-context-sources">Pilih sumber</Link>
+        </div>
+        <details>
+          <summary>Bagaimana mode otomatis bekerja?</summary>
+          <p>
+            Agen menilai apakah pertanyaan memerlukan sumber yang dipilih. Mode
+            Langsung mematikan penalaran tambahan Senopati. Thinking penuh
+            mengaktifkannya dengan batas token server. Optimasi prompt tetap
+            berjalan di semua mode.
+          </p>
+        </details>
+      </section>
+      <div className="theme-row">
+        <strong>Tampilan</strong>
+        <ThemeToggle settings />
+      </div>
       <Card className="account-card">
         <CardHeader>
           <CardTitle>Akun</CardTitle>

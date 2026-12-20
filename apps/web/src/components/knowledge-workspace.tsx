@@ -1524,6 +1524,23 @@ export function KnowledgeWorkspace() {
             ? "Tidak ada sumber yang cocok dengan filter ini."
             : "Halaman ini tidak memiliki sumber yang siap. Ubah filter atau buka halaman lain.";
 
+  function openSourceForm(
+    trigger: HTMLElement,
+    mode: "paste" | "upload",
+    file: File | null = null,
+  ) {
+    sourceReturnFocusRef.current = trigger;
+    setReplaceSourceId("");
+    setSelectedFile(file);
+    setFileInputKey((v) => v + 1);
+    setSourceMode(mode);
+    setPasteName("Catatan baru.md");
+    setPasteContent("");
+    setVaultPath("");
+    setSourceError(null);
+    setSourceMessage(null);
+    setSourceFormOpen(true);
+  }
   return (
     <div className={`knowledge-workspace ${styles.workspace}`}>
       {error ? (
@@ -1536,9 +1553,58 @@ export function KnowledgeWorkspace() {
           Pilih proyek untuk melihat dan mengelola file sumber.
         </p>
       ) : null}
+      <section
+        className="source-drop"
+        aria-label="Tambah sumber"
+        onDragOver={(event) => {
+          event.preventDefault();
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (!activeProjectId || sourceFormOpen) return;
+          const files = event.dataTransfer.files;
+          if (files.length !== 1) {
+            setSourceMessage(null);
+            setError(
+              "Tarik satu file setiap kali agar kamu bisa meninjau izin dokumen.",
+            );
+            return;
+          }
+          openSourceForm(
+            event.currentTarget.querySelector("button") ?? event.currentTarget,
+            "upload",
+            files[0],
+          );
+        }}
+      >
+        <Upload size={25} aria-hidden />
+        <h2>Tarik file ke sini</h2>
+        <p>
+          PDF, DOCX, TXT, Markdown, CSV, JSON, dan kode. Tinjau izin sebelum
+          menyimpan.
+        </p>
+        <div>
+          <Button
+            type="button"
+            disabled={!activeProjectId}
+            aria-expanded={sourceFormOpen && sourceMode === "upload"}
+            onClick={(event) => openSourceForm(event.currentTarget, "upload")}
+          >
+            Pilih file
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={!activeProjectId}
+            onClick={(event) => openSourceForm(event.currentTarget, "paste")}
+          >
+            Tambah catatan
+          </Button>
+        </div>
+      </section>
       <section className={styles.sourceOverview} aria-label="Ringkasan sumber">
         <div className={styles.overviewHeading}>
-          <span className="helper">Ringkasan basis pengetahuan proyek</span>
+          <span className="helper">Ringkasan sumber</span>
           <Badge
             variant={
               graphHealthLabel === "Siap"
@@ -1561,7 +1627,7 @@ export function KnowledgeWorkspace() {
           <div>
             <strong>{sourceListData ? indexedSourceCount : "—"}</strong>
             <span>
-              Terindeks di halaman · {sourceListData ? semanticReadyCount : "—"}{" "}
+              Terindeks di halaman, {sourceListData ? semanticReadyCount : "—"}{" "}
               semantik siap
             </span>
           </div>
@@ -1579,30 +1645,9 @@ export function KnowledgeWorkspace() {
                 ? graphRelationCount
                 : "—"}
             </strong>
-            <span>Relasi graph</span>
+            <span>Hubungan antarsumber</span>
           </div>
         </div>
-        <Button
-          type="button"
-          disabled={!activeProjectId}
-          aria-expanded={sourceFormOpen}
-          aria-controls={sourceFormOpen ? "knowledge-add-source" : undefined}
-          onClick={(event) => {
-            sourceReturnFocusRef.current = event.currentTarget;
-            setReplaceSourceId("");
-            setSelectedFile(null);
-            setFileInputKey((current) => current + 1);
-            setSourceMode("upload");
-            setPasteName("Catatan baru.md");
-            setPasteContent("");
-            setVaultPath("");
-            setSourceError(null);
-            setSourceMessage(null);
-            setSourceFormOpen(true);
-          }}
-        >
-          <Upload aria-hidden="true" size={16} /> Tambah sumber
-        </Button>
       </section>
 
       {sourceMessage ? (
@@ -1679,9 +1724,7 @@ export function KnowledgeWorkspace() {
               onSubmit={(event) => void saveSource(event)}
             >
               <p className="helper">
-                Sumber yang disimpan otomatis masuk antrean indexing kampus.
-                Pemrosesan bergantung pada konfigurasi dan ketersediaan
-                penyedia.
+                Setelah disimpan, dokumen masuk antrean pemrosesan di server.
               </p>
               {sourceMode === "paste" ? (
                 <>

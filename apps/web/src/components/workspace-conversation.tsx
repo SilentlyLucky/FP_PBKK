@@ -15,14 +15,17 @@ import {
 import {
   ArrowUp,
   ArrowUpRight,
-  Clock3,
   Eye,
   ChevronDown,
   Pin,
   Ellipsis,
   FolderOpen,
   LoaderCircle,
-  MessageSquarePlus,
+  CodeXml,
+  BookOpen,
+  MessageSquareText,
+  Settings2,
+  Menu as MenuIcon,
   PanelRight,
   Plus,
   Search,
@@ -31,6 +34,9 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { PromptLabMark } from "./app-shell";
+import { AnswerMode, useAnswerMode } from "./answer-mode";
+
 import {
   useCallback,
   useEffect,
@@ -41,6 +47,15 @@ import {
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  PINS_EVENT,
+  conversationCollectionUrl,
+  conversationTime,
+  groupConversations,
+  parsePins,
+  pinStorageKey,
+  subscribePins,
+} from "@/lib/conversation-history";
 
 import { useProjectScope } from "@/components/project-scope";
 import {
@@ -191,10 +206,6 @@ function responseError(
   return fallback;
 }
 
-function conversationCollectionUrl(projectId: string): string {
-  return `/api/projects/${encodeURIComponent(projectId)}/workspace/conversations`;
-}
-
 function conversationRecordUrl(
   projectId: string,
   conversationId: string,
@@ -266,39 +277,6 @@ function formatDate(value: string): string {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
-}
-
-function conversationDateGroup(value: string, now = new Date()): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "Sebelumnya";
-
-  const dayStart = (candidate: Date) =>
-    new Date(
-      candidate.getFullYear(),
-      candidate.getMonth(),
-      candidate.getDate(),
-    ).getTime();
-  const elapsedDays = Math.floor((dayStart(now) - dayStart(date)) / 86_400_000);
-  if (elapsedDays <= 0) return "Hari ini";
-  if (elapsedDays === 1) return "Kemarin";
-  if (elapsedDays < 7) return "7 hari terakhir";
-  return "Sebelumnya";
-}
-
-function conversationTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const today = new Date();
-  const sameDay =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
-  return new Intl.DateTimeFormat(
-    "id-ID",
-    sameDay
-      ? { hour: "2-digit", minute: "2-digit" }
-      : { day: "numeric", month: "short" },
-  ).format(date);
 }
 
 function isRecentPause(turn: WorkspaceTurn) {
@@ -445,15 +423,16 @@ export function WorkspaceConversation() {
   }
 
   useEffect(() => {
-    const contextBreakpoint = window.matchMedia("(max-width: 1360px)");
-    const updateContextVisibility = () =>
-      setContextPanelOpen(!contextBreakpoint.matches);
-    updateContextVisibility();
-    contextBreakpoint.addEventListener("change", updateContextVisibility);
-    return () =>
-      contextBreakpoint.removeEventListener("change", updateContextVisibility);
+    const openSources = () => {
+      if (window.location.hash === "#workspace-context-sources")
+        setContextPanelOpen(true);
+    };
+    openSources();
+    window.addEventListener("hashchange", openSources);
+    return () => window.removeEventListener("hashchange", openSources);
   }, []);
-
+  const [showSearch, setShowSearch] = useState(false);
+  const { mode: answerMode } = useAnswerMode(activeProjectId);
   useEffect(() => {
     const textarea = composerRef.current?.querySelector("textarea");
     if (!textarea) return;
@@ -647,10 +626,17 @@ export function WorkspaceConversation() {
   const supportedThinkingEfforts =
     selectedProviderModel?.supportedReasoningEfforts ?? [];
   const savedThinkingEffort =
-    activeConversation?.reasoningEffort ?? pendingSettings.reasoningEffort;
+    mainTarget === "vllm_local"
+      ? answerMode === "auto"
+        ? null
+        : answerMode
+      : (activeConversation?.reasoningEffort ??
+        pendingSettings.reasoningEffort);
   const selectedThinkingEffortMode =
     mainTarget === "vllm_local"
-      ? "auto"
+      ? answerMode === "auto"
+        ? "auto"
+        : "selected"
       : (activeConversation?.reasoningEffortMode ??
         pendingSettings.reasoningEffortMode);
   const selectedThinkingEffort =
@@ -1986,7 +1972,7 @@ export function WorkspaceConversation() {
       )
     );
   });
-  const pinKey = "promptlab.pinned." + activeProjectId;
+  const pinKey = pinStorageKey(activeProjectId);
   const storedPins = useSyncExternalStore(
     subscribePins,
     () => {
@@ -1998,43 +1984,18 @@ export function WorkspaceConversation() {
     },
     () => null,
   );
-  const pinned = useMemo(() => {
-    try {
-      const ids: unknown = JSON.parse(storedPins ?? "[]");
-      return new Set(
-        Array.isArray(ids)
-          ? ids.filter((id): id is string => typeof id === "string")
-          : [],
-      );
-    } catch {
-      return new Set<string>();
-    }
-  }, [storedPins]);
+  const pinned = useMemo(() => parsePins(storedPins), [storedPins]);
   function togglePin(id: string) {
     const next = new Set(pinned);
     if (!next.delete(id)) next.add(id);
     try {
       localStorage.setItem(pinKey, JSON.stringify([...next]));
-      window.dispatchEvent(new Event("promptlab:pins"));
+      window.dispatchEvent(new Event(PINS_EVENT));
     } catch {
       setHistoryActionError("Sematan tidak dapat disimpan di peramban ini.");
     }
   }
-  const conversationGroups = [
-    "Disematkan",
-    "Hari ini",
-    "Kemarin",
-    "7 hari terakhir",
-    "Sebelumnya",
-  ].map((label) => ({
-    label,
-    conversations: filteredConversations.filter(
-      (conversation) =>
-        (pinned.has(conversation.id)
-          ? "Disematkan"
-          : conversationDateGroup(conversation.updatedAt)) === label,
-    ),
-  }));
+  const conversationGroups = groupConversations(filteredConversations, pinned);
   const unavailableSources = sources.filter(
     (source) => !source.deleted && (!source.eligible || !source.versionId),
   );
@@ -2125,7 +2086,7 @@ export function WorkspaceConversation() {
                   !activeProjectId || conversationHistoryStatus !== "ready"
                 }
               >
-                <MessageSquarePlus aria-hidden="true" size={17} />
+                <Plus aria-hidden="true" size={17} />
                 <span className="nav-label">Percakapan baru</span>
               </button>,
               sidebarNewSlot,
@@ -2139,22 +2100,41 @@ export function WorkspaceConversation() {
                 aria-label="Riwayat percakapan"
               >
                 <div className={styles.historyHeader}>
-                  <label
-                    className={styles.historySearch}
-                    htmlFor="conversation-search"
-                  >
-                    <Search aria-hidden="true" size={16} />
-                    <span className="sr-only">Cari percakapan</span>
-                    <input
-                      id="conversation-search"
-                      type="search"
-                      value={conversationSearch}
-                      placeholder="Cari percakapan…"
-                      onChange={(event) =>
-                        setConversationSearch(event.target.value)
+                  <div className={styles.historyTitle}>
+                    Riwayat
+                    <button
+                      type="button"
+                      aria-label={
+                        showSearch ? "Tutup pencarian" : "Cari percakapan"
                       }
-                    />
-                  </label>
+                      aria-expanded={showSearch}
+                      onClick={() => {
+                        setShowSearch(!showSearch);
+                        setConversationSearch("");
+                      }}
+                    >
+                      {showSearch ? <X size={17} /> : <Search size={17} />}
+                    </button>
+                  </div>
+                  {showSearch && (
+                    <label
+                      className={styles.historySearch}
+                      htmlFor="conversation-search"
+                    >
+                      <Search aria-hidden="true" size={16} />
+                      <span className="sr-only">Cari percakapan</span>
+                      <input
+                        autoFocus
+                        id="conversation-search"
+                        type="search"
+                        value={conversationSearch}
+                        placeholder="Cari judul atau pesan"
+                        onChange={(event) =>
+                          setConversationSearch(event.target.value)
+                        }
+                      />
+                    </label>
+                  )}
                 </div>
                 <div className={styles.historyList}>
                   {conversationHistoryStatus === "ready" &&
@@ -2307,34 +2287,19 @@ export function WorkspaceConversation() {
 
         <div className={styles.chatPanel} data-testid="workspace-chat-panel">
           <header className={styles.chatHeader}>
-            <div className={styles.chatTitle}>
-              <h1 id="workspace-title">Workspace</h1>
-              <p className={styles.chatMeta}>
-                {activeProject?.name ?? "Pilih atau buat proyek untuk memulai"}
-                {selectedSourceIds.length
-                  ? ` · ${selectedSourceIds.length} sumber dipilih`
-                  : ""}
-              </p>
-              <span className={styles.crumbSep} aria-hidden="true">
-                /
-              </span>
-              <span className={styles.crumbSepTitle} aria-hidden="true">
-                /
-              </span>
-              <h2>{activeConversation?.title ?? "Percakapan baru"}</h2>
-            </div>
+            <h1 id="workspace-title" className="sr-only">
+              {activeConversation?.title ?? "Workspace"}
+            </h1>
             <div className={styles.chatHeaderActions}>
-              <Button
+              <button
                 type="button"
-                variant="ghost"
                 className={styles.mobileHistoryButton}
+                aria-label="Buka navigasi dan riwayat"
                 aria-expanded={historyOpen}
-                aria-controls="workspace-history"
                 onClick={() => setHistoryOpen(!historyOpen)}
               >
-                <Clock3 aria-hidden="true" size={16} />
-                <span className={styles.buttonLabel}>Riwayat</span>
-              </Button>
+                <MenuIcon size={20} />
+              </button>
               <label className={styles.targetPicker}>
                 <select
                   aria-label="Model utama proyek"
@@ -2365,16 +2330,30 @@ export function WorkspaceConversation() {
                 </select>
                 <ChevronDown aria-hidden size={18} />
               </label>
+              <span className={styles.readyBadge}>
+                {!activeProjectId
+                  ? "Pilih proyek"
+                  : providerLoading
+                    ? "Memuat"
+                    : codexTargetReady && optimizerReady
+                      ? "Siap"
+                      : "Perlu pengaturan"}
+              </span>
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
+                size="icon"
+                title="Konteks dan opsi lanjutan"
+                aria-label="Konteks dan opsi lanjutan"
                 aria-expanded={contextPanelOpen}
                 aria-controls="workspace-context"
                 onClick={() => setContextPanelOpen((open) => !open)}
               >
                 <PanelRight aria-hidden="true" size={16} />
-                <span className={styles.buttonLabel}>Konteks</span>
               </Button>
+              <Link href="/settings" aria-label="Pengaturan proyek">
+                <Settings2 size={18} />
+              </Link>
             </div>
           </header>
 
@@ -2399,11 +2378,48 @@ export function WorkspaceConversation() {
               conversationHistoryStatus === "ready" &&
               !activeConversation?.turns.length ? (
                 <div className={`${styles.emptyState} ${styles.emptyGreeting}`}>
-                  <h3>Apa yang ingin Anda kerjakan?</h3>
-                  <p>
-                    Tulis pertanyaan atau tugas. PromptLab akan membantu
-                    mengoptimalkan dan menjalankannya.
-                  </p>
+                  <PromptLabMark />
+                  <h3>Apa yang ingin kamu kerjakan?</h3>
+                  <p>Pilih contoh untuk melihat langkah agen.</p>
+                  <div className={styles.starters}>
+                    {[
+                      {
+                        title: "Tulis dan uji kode",
+                        icon: CodeXml,
+                        text: "Buat fungsi Python untuk mencari bilangan terbesar kedua yang berbeda. Kembalikan None jika tidak ada.",
+                      },
+                      {
+                        title: "Hubungkan dua sumber",
+                        icon: BookOpen,
+                        text: "Apa hubungan jadwal peluncuran dengan hasil uji proyek?",
+                        sources: true,
+                      },
+                      {
+                        title: "Tanya langsung",
+                        icon: MessageSquareText,
+                        text: "Jelaskan cara kerja Senopati.",
+                      },
+                    ].map(({ title, icon: Icon, text, sources }) => (
+                      <button
+                        type="button"
+                        key={title}
+                        onClick={() => {
+                          updateDraft(text);
+                          if (sources) openSourceContext();
+                          else
+                            document
+                              .getElementById("workspace-message")
+                              ?.focus();
+                        }}
+                      >
+                        <Icon size={18} />
+                        <strong>{title}</strong>
+                        <small>
+                          {sources ? "Pilih sumber yang boleh dibaca." : text}
+                        </small>
+                      </button>
+                    ))}
+                  </div>
                   {providerError ? (
                     <p className={styles.unavailableText} role="status">
                       Tidak dapat memeriksa koneksi model. Muat ulang halaman
@@ -2702,7 +2718,13 @@ export function WorkspaceConversation() {
                   id="workspace-message"
                   value={draft}
                   maxLength={MAX_WORKSPACE_MESSAGE_CHARACTERS}
-                  placeholder="Ketik pesan Anda…"
+                  rows={2}
+                  placeholder={
+                    selectedSourceIds.length
+                      ? "Cari di dokumen terpilih"
+                      : "Tanyakan sesuatu kepada " +
+                        (currentProviderSnapshot ? mainName : "agen")
+                  }
                   onChange={(event) => updateDraft(event.target.value)}
                   onKeyDown={(event) => {
                     if (
@@ -2717,9 +2739,7 @@ export function WorkspaceConversation() {
                   disabled={
                     sending ||
                     !activeProjectId ||
-                    conversationHistoryStatus !== "ready" ||
-                    !optimizerReady ||
-                    !codexTargetReady
+                    conversationHistoryStatus !== "ready"
                   }
                   aria-describedby="workspace-composer-help"
                 />
@@ -2737,7 +2757,7 @@ export function WorkspaceConversation() {
                 <div className={styles.composerBar}>
                   <button
                     type="button"
-                    className={styles.plusButton}
+                    className={styles.sourceButton}
                     aria-label={
                       selectedSourceIds.length
                         ? `Sumber · ${selectedSourceIds.length}`
@@ -2749,32 +2769,17 @@ export function WorkspaceConversation() {
                     onClick={openSourceContext}
                   >
                     <Plus aria-hidden="true" size={18} />
+                    Sumber
+                    {selectedSourceIds.length
+                      ? " (" + selectedSourceIds.length + ")"
+                      : ""}
                   </button>
-                  <button
-                    className={styles.plusButton}
-                    type="button"
-                    title="Pratinjau pesan"
-                    aria-label="Pratinjau pesan"
-                    disabled={!draft.trim()}
-                    onClick={() => draftDialog.current?.showModal()}
-                  >
-                    <Eye size={18} />
-                  </button>
-                  <OptimizerModelQuickPicker />
-                  <ComposerChoicePill
-                    id="workspace-preference"
-                    name="Gaya jawaban"
-                    value={preference}
-                    disabled={
-                      sending ||
-                      conversationHistoryStatus !== "ready" ||
-                      selectedSourceValidation.issues.length > 0
-                    }
-                    options={preferenceOptions}
-                    onValueChange={(value) =>
-                      updatePreference(value as WorkspacePreference)
-                    }
-                  />
+                  {mainTarget === "vllm_local" && (
+                    <AnswerMode
+                      projectId={activeProjectId}
+                      disabled={sending || Boolean(blockingTurn)}
+                    />
+                  )}{" "}
                   {mainTarget !== "vllm_local" &&
                   codexTargetReady &&
                   (supportedThinkingEfforts.length > 0 ||
@@ -2801,6 +2806,16 @@ export function WorkspaceConversation() {
                     />
                   ) : null}
                   <span className={styles.composerSpacer} />
+                  <button
+                    className={styles.plusButton}
+                    type="button"
+                    title="Pratinjau pesan"
+                    aria-label="Pratinjau pesan"
+                    disabled={!draft.trim()}
+                    onClick={() => draftDialog.current?.showModal()}
+                  >
+                    <Eye size={18} />
+                  </button>
                   <button
                     type="submit"
                     className={styles.sendButton}
@@ -2836,9 +2851,9 @@ export function WorkspaceConversation() {
                 <WorkspaceMessage content={draft} />
               </dialog>
               <p id="workspace-composer-help" className={styles.composerHelp}>
-                Enter untuk mengirim. Shift + Enter untuk baris baru. Maksimal{" "}
-                {MAX_WORKSPACE_MESSAGE_CHARACTERS.toLocaleString("id-ID")}{" "}
-                karakter
+                {selectedSourceIds.length
+                  ? "Agen hanya dapat membaca sumber yang kamu pilih."
+                  : "Pilih sumber untuk mencari di dokumen proyek."}
               </p>
             </div>
           </div>
@@ -2873,6 +2888,23 @@ export function WorkspaceConversation() {
             </Button>
           </header>
           <div className={styles.contextScroll}>
+            <section className={styles.contextSection}>
+              <h3>Optimasi dan gaya jawaban</h3> <OptimizerModelQuickPicker />
+              <ComposerChoicePill
+                id="workspace-preference"
+                name="Gaya jawaban"
+                value={preference}
+                disabled={
+                  sending ||
+                  conversationHistoryStatus !== "ready" ||
+                  selectedSourceValidation.issues.length > 0
+                }
+                options={preferenceOptions}
+                onValueChange={(value) =>
+                  updatePreference(value as WorkspacePreference)
+                }
+              />
+            </section>
             <section
               id="workspace-context-sources"
               className={styles.contextSection}
@@ -3231,13 +3263,4 @@ export function WorkspaceConversation() {
       </div>
     </section>
   );
-}
-
-function subscribePins(refresh: () => void) {
-  window.addEventListener("storage", refresh);
-  window.addEventListener("promptlab:pins", refresh);
-  return () => {
-    window.removeEventListener("storage", refresh);
-    window.removeEventListener("promptlab:pins", refresh);
-  };
 }

@@ -1503,3 +1503,18 @@
     justify-self: start;
   }
 }
+
+/* Ringkasan di ponsel: dua kolom tanpa panah alur agar kata tidak terpotong. */
+@media (max-width: 680px) {
+  .overviewMetrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .overviewMetrics > div:not(:last-child)::after {
+    content: none;
+  }
+
+  .overviewMetrics span {
+    overflow-wrap: normal;
+  }
+}

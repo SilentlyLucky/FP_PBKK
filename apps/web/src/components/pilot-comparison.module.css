@@ -1,0 +1,632 @@
+.section {
+  --sheet: var(--sidebar);
+  margin-block: 4px 28px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+:global([data-theme="light"]) .section {
+  --sheet: #fff;
+}
+.section h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+  margin: 0 0 4px;
+}
+.section small {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+.head h1 {
+  flex: 1 1 280px;
+  margin-block: 8px;
+}
+.grow {
+  flex: 1 1 0;
+  min-width: min(100%, 260px);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.outline,
+.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 13px;
+  border: 1px solid var(--control-boundary);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  cursor: pointer;
+}
+.outline:hover {
+  background: var(--hover);
+  border-color: var(--accent-text);
+}
+.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+}
+.primary:hover {
+  filter: brightness(1.06);
+}
+.lead {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 4px 0 14px;
+}
+
+.switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--sheet);
+}
+.switch button {
+  min-height: 36px;
+  padding: 6px 13px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: none;
+  font-size: 13px;
+  cursor: pointer;
+}
+.switch button:hover {
+  background: var(--hover);
+}
+.switch button[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: inset 3px 0 var(--accent-text);
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--sheet);
+  min-width: 0;
+}
+.stats b {
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.3;
+}
+.accent {
+  color: var(--accent-text);
+}
+.good {
+  color: var(--success-text) !important;
+}
+.warn {
+  color: var(--warning-text) !important;
+}
+
+.sheet {
+  margin: 16px 0;
+  padding: clamp(14px, 2vw, 22px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--sheet);
+  min-width: 0;
+}
+.sheet > small {
+  display: block;
+}
+.duo {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.duo > .sheet {
+  margin: 0;
+}
+
+/* Grafik sebar akurasi terhadap waktu */
+.chartBox {
+  width: 100%;
+  min-width: 0;
+}
+.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 10px 0 4px;
+}
+.grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.tick {
+  fill: var(--muted-foreground);
+  font-size: 12px;
+}
+.front {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 5;
+  opacity: 0.75;
+}
+.whisker {
+  stroke: var(--c);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+.dot {
+  fill: var(--c);
+}
+.hollow {
+  fill: var(--sheet);
+  stroke: var(--c);
+  stroke-width: 2;
+}
+.halo {
+  fill: var(--c);
+  opacity: 0.18;
+}
+.labelTitle,
+.labelDetail {
+  paint-order: stroke;
+  stroke: var(--sheet);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.labelTitle {
+  fill: var(--foreground);
+  font-size: 13px;
+  font-weight: 650;
+}
+.labelDetail {
+  fill: var(--muted-foreground);
+  font-size: 12px;
+}
+.oursLabel .labelTitle {
+  fill: var(--accent-text);
+}
+.verdict {
+  margin: 10px 0 0;
+  padding: 4px 0 4px 12px;
+  border-left: 3px solid var(--accent-text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* Papan peringkat */
+.board {
+  margin: 10px 0 8px;
+}
+.boardRow {
+  display: grid;
+  grid-template-columns:
+    minmax(150px, 1.3fr) minmax(180px, 2.2fr)
+    0.7fr 0.7fr 0.9fr;
+  gap: 12px;
+  align-items: center;
+  padding: 11px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.boardRow > span:nth-child(n + 3) {
+  text-align: right;
+}
+.boardRow > span:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+}
+.boardHead {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  padding-block: 6px;
+}
+.boardRow.ours {
+  background: color-mix(in srgb, var(--accent-text) 9%, transparent);
+  border-radius: 10px;
+  border-bottom-color: transparent;
+}
+.boardBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.boardBar > b {
+  min-width: 52px;
+  text-align: right;
+}
+.swatch {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.pill {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: 20px;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.mobile {
+  display: none;
+}
+
+/* Titik akurasi dengan pita IK 95% */
+.range {
+  position: relative;
+  display: block;
+  flex: 1;
+  height: 16px;
+}
+.range::before {
+  content: "";
+  position: absolute;
+  inset: 7px 0;
+  border-radius: 2px;
+  background: var(--raised);
+}
+.range i {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--c);
+  opacity: 0.55;
+}
+.range em {
+  position: absolute;
+  top: 2px;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c) 30%, transparent);
+}
+.range b {
+  position: absolute;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 0 2.5px var(--sheet);
+}
+
+/* Kartu metode dan alur */
+.methods {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.method {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+}
+.method.ours {
+  border-color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent-text) 7%, transparent);
+}
+.method p {
+  margin: 6px 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.method small {
+  display: block;
+}
+.methodHead {
+  display: flex;
+  align-items: baseline;
+}
+.methodHead .pill {
+  flex: none;
+}
+.methodHead .grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.flow {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.flow li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.flow li > span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent-text);
+  color: var(--sheet);
+  font-size: 13px;
+  font-weight: 700;
+}
+.flow small {
+  display: block;
+  margin-top: 2px;
+}
+
+/* Heatmap per kelompok */
+.heat {
+  display: grid;
+  grid-template-columns: minmax(84px, 1.1fr) repeat(3, 1fr);
+  gap: 6px;
+  margin: 12px 0 10px;
+  font-size: 13px;
+}
+.heatRow {
+  display: contents;
+}
+.heatHead {
+  align-self: end;
+  padding-bottom: 2px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: center;
+}
+.heatName {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.section .heatName small {
+  font-size: 12px;
+}
+.heatCell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 4px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--success) var(--h), var(--sheet));
+  border: 1px solid
+    color-mix(in srgb, var(--success) calc(var(--h) + 6%), var(--sheet));
+}
+.heatCell b {
+  font-size: 14px;
+}
+.section .heatCell small {
+  font-size: 12px;
+  color: var(--foreground);
+  opacity: 0.75;
+}
+.heatCell.top {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in srgb, var(--foreground) 70%, transparent);
+}
+.heatCell.top b::after,
+.topKey {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--foreground);
+}
+.heatCell.top b::after {
+  margin-left: 6px;
+  vertical-align: 2px;
+}
+.topKey {
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+.scale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.scale i {
+  width: 90px;
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--success) 6%, var(--sheet)),
+    color-mix(in srgb, var(--success) 55%, var(--sheet))
+  );
+}
+
+/* Sumber data uji */
+.sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.sources a {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--foreground);
+  text-decoration: none;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+.sources a:hover {
+  border-color: var(--accent-text);
+  background: var(--hover);
+}
+.sources a:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.sources a span {
+  color: var(--accent-text);
+  font: 12px var(--font-code);
+  overflow-wrap: anywhere;
+}
+
+/* Pratinjau tabel gaya spreadsheet */
+.dialog {
+  width: min(96vw, 1180px);
+  max-height: 90vh;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface-muted);
+  color: var(--foreground);
+  box-shadow: var(--shadow-float);
+}
+.dialog::backdrop {
+  background: var(--scrim);
+}
+.dialogHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.dialogHead h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+  margin: 0;
+}
+.icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.icon:hover {
+  background: var(--hover);
+}
+.sheetTable {
+  max-height: 62vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--canvas);
+}
+.sheetTable table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.sheetTable th,
+.sheetTable td {
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.sheetTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  color: var(--muted-foreground);
+  font-weight: 500;
+  text-align: center;
+}
+.sheetTable .rowNo {
+  position: sticky;
+  left: 0;
+  min-width: 36px;
+  background: var(--surface);
+  color: var(--muted-foreground);
+  text-align: center;
+}
+.sheetTable thead .rowNo {
+  z-index: 2;
+}
+.num {
+  text-align: right;
+}
+.headCell {
+  background: var(--sidebar);
+  font-weight: 650;
+}
+.ourRow td:not(.rowNo) {
+  background: color-mix(in srgb, var(--accent-text) 10%, transparent);
+}
+.dialogFoot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+@media (max-width: 900px) {
+  .duo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 700px) {
+  .boardHead {
+    display: none;
+  }
+  .boardRow {
+    grid-template-columns: repeat(3, 1fr);
+    row-gap: 6px;
+    font-size: 13px;
+  }
+  .boardRow > span:nth-child(1),
+  .boardRow > span:nth-child(2) {
+    grid-column: 1 / -1;
+  }
+  .boardRow > span:nth-child(n + 3) {
+    text-align: left;
+  }
+  .mobile {
+    display: inline;
+  }
+  .stats b {
+    font-size: 22px;
+  }
+  .dialog {
+    padding: 14px;
+  }
+}
