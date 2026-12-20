@@ -222,6 +222,13 @@ test("Workspace optimizes every message before Codex runs", async ({
     }
 
     if (
+      pathname === `/api/projects/${projectId}/runs/${runId}/usage` &&
+      method === "GET"
+    ) {
+      await respond(route, { steps: [], totals: { calls: 0 } });
+      return;
+    }
+    if (
       pathname === `/api/projects/${projectId}/runs/${runId}/events` &&
       method === "GET"
     ) {
@@ -294,7 +301,7 @@ test("Workspace optimizes every message before Codex runs", async ({
   await expect(page.getByText(answer, { exact: true })).toBeVisible();
   await expect(
     page.getByText(
-      "Senopati menilai prompt sudah memadai; prompt asli otomatis dikirim ke Codex. Prompt ini belum dinilai pada contoh uji.",
+      "Senopati meneruskan pertanyaan asli ke Codex tanpa perubahan. Belum diuji dengan contoh.",
       { exact: true },
     ),
   ).toBeVisible();

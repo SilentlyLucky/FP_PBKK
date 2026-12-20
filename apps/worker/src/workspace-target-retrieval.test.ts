@@ -500,4 +500,29 @@ describe("retrieveWorkspaceTargetSourceContext", () => {
     expect(searchGraph).toHaveBeenCalledTimes(1);
     expect(searchKnowledge).not.toHaveBeenCalled();
   });
+  it("reports automatic graph fallback and the subsequent search failure in order", async () => {
+    const onSearch = vi.fn().mockResolvedValue(undefined);
+    await expect(
+      ensureWorkspaceTargetSourceRetrieval({
+        requestedStrategy: "auto",
+        sourceIds: [sourceId],
+        retrievalCompleted: false,
+        originalTask: "Check a document.",
+        context: {} as never,
+        onSearch,
+        handlers: {
+          search_graph_entities: vi
+            .fn()
+            .mockResolvedValue({ available: false }),
+          search_knowledge: vi.fn().mockRejectedValue(new Error("unavailable")),
+        },
+      }),
+    ).rejects.toThrow("unavailable");
+    expect(onSearch.mock.calls).toEqual([
+      ["search_graph_entities", "started"],
+      ["search_graph_entities", "unavailable"],
+      ["search_knowledge", "started"],
+      ["search_knowledge", "failed"],
+    ]);
+  });
 });

@@ -23,7 +23,7 @@ export interface RunActivityPresentation {
   title: string;
   summary: string;
   toolName?: string;
-  toolState?: "started" | "completed" | "failed";
+  toolState?: "started" | "completed" | "failed" | "unavailable";
   selectedToolNames?: string[];
   provider?: string;
   model?: string;
@@ -1047,22 +1047,22 @@ function statusPresentation(
     case "created":
       return {
         title: "Menunggu giliran",
-        summary: "Run masuk antrean dan belum mulai diproses.",
+        summary: "Permintaan Anda masuk antrean.",
       };
     case "running":
       return {
         title: "Run mulai diproses",
-        summary: "Worker mulai menjalankan run.",
+        summary: "Permintaan Anda mulai diproses.",
       };
     case "succeeded":
       return {
         title: "Run berhasil",
-        summary: "Run berakhir dengan status berhasil.",
+        summary: "Permintaan selesai diproses.",
       };
     case "failed":
       return {
         title: "Run gagal",
-        summary: "Run berakhir dengan status gagal.",
+        summary: "Permintaan tidak dapat diselesaikan.",
       };
     case "cancel_requested":
       return {
@@ -1547,6 +1547,20 @@ export function describeRunActivity(
           title = "Prompt sederhana langsung digunakan";
           summary = "Panggilan optimizer dilewati; prompt asli diteruskan.";
           break;
+        case "graph_fallback":
+          title = "Beralih ke pencarian dokumen";
+          summary =
+            "Peta hubungan tidak tersedia. Pencarian dilanjutkan di isi dokumen.";
+          break;
+        case "planning":
+          title = "Memeriksa permintaan";
+          summary = "Senopati memeriksa pertanyaan dan sumber yang Anda pilih.";
+          break;
+        case "answering":
+          title = "Menyusun jawaban";
+          summary = "Permintaan sudah diteruskan ke model.";
+          break;
+        case "optimizer_decision":
         case "senopati_decision":
           title = "Senopati menganalisis hasil";
           summary = "Menentukan langkah optimasi berikutnya.";
@@ -1606,10 +1620,10 @@ export function describeRunActivity(
               ? "Pemeriksa menerima kandidat rewrite."
               : "Pemeriksa menilai kandidat rewrite. Isi prompt tidak ditampilkan.";
           break;
+        case "senopati_rewrite":
         case "optimizer_rewrite":
-          title = "Optimizer menyusun rewrite";
-          summary =
-            "Kandidat teks pengganti disusun; isinya tidak ditampilkan.";
+          title = "Menyusun ulang pertanyaan";
+          summary = "Senopati menyiapkan versi pertanyaan yang lebih jelas.";
           break;
         case "chunk_optimization":
           title = "Prompt panjang dipecah per bagian";
@@ -1620,14 +1634,15 @@ export function describeRunActivity(
           break;
         case "resource_planner":
           title = "Jumlah agen paralel dipilih";
-          summary = "Dipilih sesuai beban CPU, RAM, dan GPU host.";
+          summary =
+            "Jumlah bagian yang diperiksa bersamaan disesuaikan dengan kapasitas yang tersedia.";
           break;
         case "target_context_budget":
-          title = "Batas konteks target dicek";
-          summary = "Panjang prompt dibandingkan dengan batas konteks target.";
+          title = "Memeriksa panjang pertanyaan";
+          summary = "Memastikan pertanyaan dan kutipan muat dalam batas model.";
           break;
         case "senopati_provider_telemetry":
-          title = "Telemetri penyedia dicatat";
+          title = "Pemakaian model dicatat";
           summary = "Data pemakaian penyedia model dicatat.";
           break;
         case "agent.finished":
@@ -1670,7 +1685,9 @@ export function describeRunActivity(
           ? "started"
           : failed
             ? "failed"
-            : "completed";
+            : result?.available === false
+              ? "unavailable"
+              : "completed";
       if (toolName) {
         visibleToolName = toolName;
         const tool = tools[toolName];

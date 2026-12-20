@@ -45,7 +45,15 @@
   line-height: 1.65;
 }
 
+.activeTool {
+  display: inline-block;
+  font-size: 12px;
+  margin-inline-start: 8px;
+  overflow-wrap: anywhere;
+}
+
 .dots {
+  flex: none;
   display: inline-flex;
   height: 16px;
   align-items: center;
@@ -80,23 +88,88 @@
   }
 }
 
-.chatActionSummary {
-  display: grid;
-  gap: 2px;
-  border-left: 2px solid var(--border-strong);
-  padding: 4px 0 4px 12px;
-  color: var(--muted-foreground);
+.steps {
+  min-width: 0;
   font-size: 13px;
-  line-height: 1.55;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 
-.chatActionSummary strong {
+.steps summary {
+  cursor: pointer;
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 5px;
+  line-height: 1.5;
+}
+
+.steps summary:hover,
+.steps summary:focus-visible {
   color: var(--foreground);
-  font-weight: 500;
 }
 
-.chatActionSummary p {
-  margin: 0;
+.steps ol {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0 6px;
+}
+
+.steps li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 0 0 12px 18px;
+  line-height: 1.45;
+  color: var(--foreground);
+}
+
+.steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  bottom: -9px;
+  left: 0;
+  border-left: 1px solid var(--border-strong);
+}
+
+.steps li::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+
+.steps li[data-state="done"]::after {
+  background: var(--accent-text);
+}
+
+.steps li[data-state="failed"]::after,
+.steps li[data-state="warning"]::after {
+  background: var(--danger-text);
+}
+
+.steps code,
+.steps small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.steps li:last-child {
+  padding-bottom: 0;
+}
+.chatGraphEvidence details {
+  overflow-wrap: anywhere;
+}
+.chatGraphEvidence summary {
+  cursor: pointer;
+  font-size: 13px;
 }
 
 /* Blok lipat "Dioptimasi Senopati": prompt hasil susunan dan bukti retrieval. */

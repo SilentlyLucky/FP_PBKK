@@ -34,7 +34,9 @@ export function RunActivityDescription({
               ? "Dimulai"
               : activity.toolState === "failed"
                 ? "Gagal"
-                : "Selesai"}
+                : activity.toolState === "unavailable"
+                  ? "Tidak tersedia"
+                  : "Selesai"}
           </span>
         ) : null}
         {activity.selectedToolNames?.map((name) => (

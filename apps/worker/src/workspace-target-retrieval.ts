@@ -189,6 +189,34 @@ export async function retrieveWorkspaceTargetSourceContext(input: {
   ];
 }
 
+export type WorkspaceSearchReporter = (
+  tool: "search_knowledge" | "search_graph_entities",
+  state: "started" | "completed" | "unavailable" | "failed",
+) => Promise<void>;
+
+// These calls bypass the agent's normal tool event loop.
+export async function trackWorkspaceSearch<T>(
+  onSearch: WorkspaceSearchReporter | undefined,
+  name: "search_knowledge" | "search_graph_entities",
+  search: () => Promise<T>,
+): Promise<T> {
+  await onSearch?.(name, "started");
+  let result: T;
+  try {
+    result = await search();
+  } catch (error) {
+    await onSearch?.(name, "failed").catch(() => undefined);
+    throw error;
+  }
+  const unavailable =
+    result !== null &&
+    typeof result === "object" &&
+    "available" in result &&
+    result.available === false;
+  await onSearch?.(name, unavailable ? "unavailable" : "completed");
+  return result;
+}
+
 /**
  * Ensure selected-source context has been retrieved before the Workspace
  * target is called. Auto prefers GraphRAG when its frozen snapshot is
@@ -199,6 +227,7 @@ export async function ensureWorkspaceTargetSourceRetrieval(input: {
   requestedStrategy: WorkspaceRetrievalStrategy;
   sourceIds: readonly string[];
   retrievalCompleted: boolean;
+  onSearch?: WorkspaceSearchReporter;
   originalTask: string;
   handlers: Pick<ToolHandlers, "search_knowledge" | "search_graph_entities">;
   context: ToolContext;
@@ -214,9 +243,11 @@ export async function ensureWorkspaceTargetSourceRetrieval(input: {
       throw new Error("WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE");
     }
     try {
-      const result = await searchGraph(
-        { query: input.originalTask, limit: 5 },
-        input.context,
+      const result = await trackWorkspaceSearch(
+        input.onSearch,
+        "search_graph_entities",
+        () =>
+          searchGraph({ query: input.originalTask, limit: 5 }, input.context),
       );
       if (
         typeof result === "object" &&
@@ -245,8 +276,10 @@ export async function ensureWorkspaceTargetSourceRetrieval(input: {
   if (!searchKnowledge) {
     throw new Error("WORKSPACE_CHAT_SOURCE_RETRIEVAL_UNAVAILABLE");
   }
-  await searchKnowledge(
-    { query: input.originalTask, sourceIds: [...input.sourceIds], limit: 5 },
-    input.context,
+  await trackWorkspaceSearch(input.onSearch, "search_knowledge", () =>
+    searchKnowledge(
+      { query: input.originalTask, sourceIds: [...input.sourceIds], limit: 5 },
+      input.context,
+    ),
   );
 }

@@ -25,6 +25,10 @@ const RETRIEVE_TOOLS = new Set([
   "search_verified_memory",
   "get_source",
   "search_graph",
+  "search_graph_entities",
+  "get_graph_evidence",
+  "traverse_graph",
+  "get_graph_status",
 ]);
 const CHECK_TOOLS = new Set([
   "estimate_tokens",
@@ -88,9 +92,10 @@ export function traceStepForEvent(
         ...(input ? { input } : {}),
       };
     }
+    const result = payload.resultSummary as
+      { executionStatus?: unknown; status?: unknown } | undefined;
     const failed =
-      (payload.resultSummary as { executionStatus?: unknown } | undefined)
-        ?.executionStatus === "failed";
+      result?.executionStatus === "failed" || result?.status === "failed";
     const output = compactTraceRecord(payload.resultSummary);
     return {
       step,
@@ -102,6 +107,46 @@ export function traceStepForEvent(
   }
   if (eventType === "agent.action") {
     const phase = typeof payload.phase === "string" ? payload.phase : "";
+    if (
+      [
+        "planning",
+        "optimizer_decision",
+        "senopati_decision",
+        "optimizer_rewrite",
+        "senopati_rewrite",
+        "rewrite_review",
+        "rewrite_validation",
+        "chunk_optimization",
+        "resource_planner",
+        "graph_fallback",
+        "knowledge_retrieval",
+        "target_context_budget",
+        "answering",
+        "optimizer_fast_path",
+        "clarification_required",
+      ].includes(phase)
+    ) {
+      const output = compactTraceRecord(
+        Object.fromEntries(
+          [
+            "decision",
+            "strategyUsed",
+            "fallbackReason",
+            "evidenceCount",
+            "evidenceTruncated",
+          ]
+            .filter((key) => payload[key] !== undefined)
+            .map((key) => [key, payload[key]]),
+        ),
+      );
+      return {
+        step,
+        kind: "other",
+        name: phase,
+        status: "decided",
+        ...(output ? { output } : {}),
+      };
+    }
     if (phase === "optimization_decision") {
       const retry = payload.decision === "retry_invalid_format";
       return {
