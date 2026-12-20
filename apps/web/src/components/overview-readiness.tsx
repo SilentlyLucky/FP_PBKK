@@ -99,7 +99,7 @@ export function OverviewReadiness() {
           if (active)
             setCampus(
               result?.providers?.find(
-                (provider) => provider.provider === "campus_gateway",
+                (provider) => provider.provider === "vllm_local",
               ) ?? null,
             );
         })
@@ -168,7 +168,7 @@ export function OverviewReadiness() {
         : "Lexical fallback siap";
   const items: Item[] = [
     {
-      label: "Provider kampus",
+      label: "Senopati",
       state: providerReady
         ? "Terverifikasi"
         : campus?.status === "configured_unverified"

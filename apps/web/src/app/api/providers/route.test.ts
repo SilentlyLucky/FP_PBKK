@@ -1,515 +1,172 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  database: null as unknown,
-  connectCodexAppServer: vi.fn(),
-  readCodexAccount: vi.fn(),
-  listCodexModels: vi.fn(),
-  executeCodexTurn: vi.fn(),
-  campusComplete: vi.fn(),
-  campusStreamCapabilityProbe: vi.fn(),
-  campusToolCall: vi.fn(),
-  campusProviderConfig: vi.fn(),
-  reserveInferenceCalls: vi.fn(),
-  reserveInferenceCall: vi.fn(),
-  recordInferenceOutcome: vi.fn(),
-  providerRequest: vi.fn(),
-  closeSession: vi.fn(),
+  verifyTarget: vi.fn(),
+  verifyPlanner: vi.fn(),
+  saved: [] as unknown[],
+  projectRows: [{ id: "project-1" }] as Array<{ id: string }>,
 }));
 
 vi.mock("@/lib/api", () => ({
-  databaseOrUnavailable: () => ({ db: mocks.database }),
+  databaseOrUnavailable: () => ({ db: createDatabase() }),
 }));
 
-vi.mock("@/lib/codex-runtime", () => ({
-  codexLoginStatus: vi.fn(() => null),
-  codexReceiptMatchesRuntime: vi.fn(() => false),
-  inspectCodexRuntime: vi.fn(),
-  startCodexLogin: vi.fn(),
+vi.mock("@/lib/server/optimizer-settings", () => ({
+  optimizerSettingsPayload: vi.fn(async () => ({
+    selection: { provider: "vllm_local", model: "Qwen/Qwen3.5-9B" },
+  })),
 }));
 
-vi.mock("@/lib/provider-settings-guards", () => ({
-  isSelectedCodexModelVerified: vi.fn(() => false),
+vi.mock("@/lib/server/optimizer-verify", () => ({
+  verifyOptimizerConnectionNow: mocks.verifyPlanner,
 }));
 
-vi.mock("@promptlab/providers/provider-smoke-ledger", () => ({
-  isProviderVerificationCampaignConfigured: () =>
-    Boolean(process.env.PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN?.trim()),
-  recordInferenceOutcome: mocks.recordInferenceOutcome,
-  reserveInferenceCalls: mocks.reserveInferenceCalls,
-  reserveInferenceCall: mocks.reserveInferenceCall,
-}));
-
-vi.mock("@promptlab/providers/campus", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@promptlab/providers/campus")>();
+vi.mock("@promptlab/providers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@promptlab/providers")>();
   return {
     ...actual,
-    CampusChatProvider: class {
-      constructor(config: unknown) {
-        mocks.campusProviderConfig(config);
-      }
-
-      complete(...args: unknown[]) {
-        return mocks.campusComplete(...args);
-      }
-
-      streamCapabilityProbe(...args: unknown[]) {
-        return mocks.campusStreamCapabilityProbe(...args);
-      }
-
-      probeToolCall(...args: unknown[]) {
-        return mocks.campusToolCall(...args);
-      }
-    },
+    vllmTargetModels: () => [{ id: "Qwen/Qwen3.5-9B" }],
+    createVllmTarget: () => ({ verify: mocks.verifyTarget }),
   };
 });
 
-vi.mock("@promptlab/providers/codex", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@promptlab/providers/codex")>();
-  return {
-    ...actual,
-    connectCodexAppServer: mocks.connectCodexAppServer,
-    executeCodexTurn: mocks.executeCodexTurn,
-    listCodexModels: mocks.listCodexModels,
-    readCodexAccount: mocks.readCodexAccount,
-  };
-});
-
-import { schema } from "@promptlab/db";
-import { ProviderRequestError } from "@promptlab/providers/campus";
-import { POST } from "./route.js";
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
-
-const projectId = "6a20dbe3-d59b-4a58-a8c1-5269bdc29a8c";
-const requestedModel = "codex-test-model";
-const campaignId = "flow1-live-20261018-000000000000";
+function chain(result: unknown) {
+  const query: Record<string, unknown> = {};
+  for (const name of ["from", "where", "limit"])
+    query[name] = () => Object.assign(Promise.resolve(result), query);
+  return Object.assign(Promise.resolve(result), query);
+}
 
 function createDatabase() {
-  const makeSelect = () =>
-    vi.fn(() => {
-      let table: unknown;
-      const query = {
-        from(value: unknown) {
-          table = value;
-          return query;
-        },
-        where: vi.fn(async () =>
-          table === schema.projects ? [{ id: projectId }] : [],
-        ),
-      };
-      return query;
-    });
-  const transaction = {
-    select: makeSelect(),
-    update: vi.fn(() => ({
-      set: vi.fn(() => ({ where: vi.fn(async () => undefined) })),
-    })),
-    insert: vi.fn(() => ({ values: vi.fn(async () => undefined) })),
-  };
-
   return {
-    select: makeSelect(),
-    transaction: vi.fn(
-      async (callback: (value: typeof transaction) => Promise<unknown>) =>
-        callback(transaction),
-    ),
+    select: (fields: Record<string, unknown>) =>
+      "connectionStatus" in fields ? chain([]) : chain(mocks.projectRows),
+    transaction: async (run: (tx: unknown) => Promise<void>) =>
+      run({
+        select: () => chain([]),
+        insert: () => ({
+          values: async (value: unknown) => {
+            mocks.saved.push(value);
+          },
+        }),
+        update: () => ({ set: () => ({ where: async () => undefined }) }),
+      }),
   };
 }
 
-function verificationRequest(): Request {
-  return new Request("http://localhost/api/providers", {
+function post(body: unknown) {
+  return new Request("http://127.0.0.1:3000/api/providers", {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: "codex-verify", model: requestedModel }),
+    headers: {
+      "content-type": "application/json",
+      origin: "http://127.0.0.1:3000",
+      "sec-fetch-site": "same-origin",
+    },
+    body: JSON.stringify(body),
   });
 }
 
-function campusVerificationRequest(): Request {
-  return new Request("http://localhost/api/providers", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
-}
-
-function campusCapabilityCampaignRequest(): Request {
-  return new Request("http://localhost/api/providers", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: "campus-capability-campaign" }),
-  });
-}
-
-function successfulCampusStream(text: string) {
-  return {
-    text,
-    responseModel: "mock-campus-model",
-    textDeltaObserved: true,
-    usage: { inputTokens: 8, outputTokens: 6 },
-  };
-}
-
-type CampaignResponse = {
-  campaign: {
-    status: string;
-    attemptedInferenceCalls: number;
-    reason: string;
-    capabilities: Record<
-      string,
-      { status: string; reason: string } | undefined
-    >;
-  };
-};
-
-function campaignCapability(
-  campaign: CampaignResponse["campaign"],
-  name: string,
-) {
-  const capability = campaign.capabilities[name];
-  if (!capability) throw new Error(`Missing campaign capability: ${name}`);
-  return capability;
-}
-
-describe("provider verification campaign gate", () => {
+describe("Senopati provider route", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubEnv("PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN", "");
-    vi.stubEnv("PROMPTLAB_CAMPUS_API_KEY", "");
-    vi.stubEnv("PROMPTLAB_CAMPUS_MODEL", "");
-    mocks.database = createDatabase();
-    mocks.recordInferenceOutcome.mockResolvedValue(undefined);
-    mocks.connectCodexAppServer.mockResolvedValue({
-      session: { close: mocks.closeSession },
-      cliVersion: "0.160.1",
-      codexHomeFingerprint: "a".repeat(64),
-      isolationPolicyVersion: "codex-bwrap-bounded-native-v2",
+    mocks.saved.length = 0;
+    mocks.projectRows = [{ id: "project-1" }];
+    mocks.verifyTarget.mockResolvedValue({
+      checkedAt: new Date("2026-12-21T00:00:00Z"),
+      responseModel: "Qwen/Qwen3.5-9B",
+      snapshot: { verification: { status: "verified" } },
     });
-    mocks.readCodexAccount.mockResolvedValue({
-      type: "chatgpt",
-      planType: "plus",
-      identityFingerprint: "b".repeat(64),
+    mocks.verifyPlanner.mockResolvedValue({
+      ok: true,
+      checkedAt: new Date(),
+      responseModel: "Qwen/Qwen3.5-9B",
     });
-    mocks.listCodexModels.mockResolvedValue([
-      {
-        id: requestedModel,
-        displayName: "Mock Codex",
-        defaultReasoningEffort: "medium",
-        supportedReasoningEfforts: ["medium"],
-        inputModalities: ["text"],
-      },
-    ]);
-    mocks.executeCodexTurn.mockImplementation(
-      async (input: { beforeGeneration?: () => Promise<void> }) => {
-        await input.beforeGeneration?.();
-        mocks.providerRequest();
-        throw new Error("Mock provider turn should not continue in this test");
-      },
-    );
   });
 
-  it.each([
-    {
-      error:
-        "Inference call cap reached for codex_app_server at 2; no call was made",
-      expectedStatus: 409,
-      expectedOutcome: "budget_exhausted",
-      expectedRecordedOutcome: "blocked_budget_exhausted",
-    },
-    {
-      error: "Provider call ledger is locked; no inference call was made",
-      expectedStatus: 503,
-      expectedOutcome: "safety_ledger_unavailable",
-      expectedRecordedOutcome: null,
-    },
-  ])(
-    "blocks the provider turn when ledger reservation fails ($expectedOutcome)",
-    async ({
-      error,
-      expectedStatus,
-      expectedOutcome,
-      expectedRecordedOutcome,
-    }) => {
-      vi.stubEnv("PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN", campaignId);
-      mocks.reserveInferenceCall.mockRejectedValue(new Error(error));
-
-      const response = await POST(verificationRequest());
-      const body = (await response.json()) as {
-        outcome: string;
-        message: string;
-      };
-
-      expect(response.status).toBe(expectedStatus);
-      expect(body.outcome).toBe(expectedOutcome);
-      expect(body.message).toContain("Tidak ada inference");
-      expect(mocks.reserveInferenceCall).toHaveBeenCalledOnce();
-      expect(mocks.reserveInferenceCall).toHaveBeenCalledWith(
-        "codex_app_server",
-      );
-      expect(mocks.providerRequest).not.toHaveBeenCalled();
-      if (expectedRecordedOutcome) {
-        expect(mocks.recordInferenceOutcome).toHaveBeenCalledWith(
-          "codex_app_server",
-          { outcome: expectedRecordedOutcome },
-        );
-      } else {
-        expect(mocks.recordInferenceOutcome).not.toHaveBeenCalled();
-      }
-      expect(mocks.closeSession).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each([
-    {
-      error:
-        "Inference call cap reached for campus_gateway at 2; no call was made",
-      expectedStatus: 429,
-      expectedOutcome: "budget_exhausted",
-      expectedRecordedOutcome: "blocked_budget_exhausted",
-    },
-    {
-      error: "Provider call ledger is locked; no inference call was made",
-      expectedStatus: 503,
-      expectedOutcome: "safety_ledger_unavailable",
-      expectedRecordedOutcome: null,
-    },
-  ])(
-    "blocks the Campus request when ledger reservation fails ($expectedOutcome)",
-    async ({
-      error,
-      expectedStatus,
-      expectedOutcome,
-      expectedRecordedOutcome,
-    }) => {
-      vi.stubEnv("PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN", campaignId);
-      vi.stubEnv("PROMPTLAB_CAMPUS_API_KEY", "mock-campus-key");
-      vi.stubEnv("PROMPTLAB_CAMPUS_MODEL", "mock-campus-model");
-      mocks.reserveInferenceCall.mockRejectedValue(new Error(error));
-
-      const response = await POST(campusVerificationRequest());
-      const body = (await response.json()) as {
-        outcome: string;
-        message: string;
-      };
-
-      expect(response.status).toBe(expectedStatus);
-      expect(body.outcome).toBe(expectedOutcome);
-      expect(body.message).toContain("Tidak ada request");
-      expect(mocks.reserveInferenceCall).toHaveBeenCalledOnce();
-      expect(mocks.reserveInferenceCall).toHaveBeenCalledWith("campus_gateway");
-      expect(mocks.campusComplete).not.toHaveBeenCalled();
-      if (expectedRecordedOutcome) {
-        expect(mocks.recordInferenceOutcome).toHaveBeenCalledWith(
-          "campus_gateway",
-          { outcome: expectedRecordedOutcome },
-        );
-      } else {
-        expect(mocks.recordInferenceOutcome).not.toHaveBeenCalled();
-      }
-      expect(mocks.connectCodexAppServer).not.toHaveBeenCalled();
-    },
-  );
-
-  it("uses a bounded output budget and timeout for a manual Campus check", async () => {
-    vi.stubEnv("PROMPTLAB_CAMPUS_API_KEY", "mock-campus-key");
-    vi.stubEnv("PROMPTLAB_CAMPUS_MODEL", "mock-campus-model");
-    mocks.campusComplete.mockRejectedValue(
-      new Error("Mock provider failure after request dispatch"),
+  it("reports only Senopati", async () => {
+    const { GET } = await import("./route");
+    const response = await GET(
+      new Request("http://127.0.0.1:3000/api/providers?projectId=project-1"),
     );
-
-    const response = await POST(campusVerificationRequest());
-    const body = (await response.json()) as { outcome: string };
-
-    expect(response.status).toBe(502);
-    expect(body.outcome).toBe("failed");
-    expect(mocks.campusProviderConfig).toHaveBeenCalledWith({
-      apiKey: "mock-campus-key",
-      timeoutMs: 15_000,
-      disableThinking: true,
+    const body = await response.json();
+    expect(body.mainTargetProvider).toBe("vllm_local");
+    expect(body.providers).toHaveLength(1);
+    expect(body.providers[0]).toMatchObject({
+      provider: "vllm_local",
+      role: "target",
+      status: "configured_unverified",
     });
-    expect(mocks.campusComplete).toHaveBeenCalledOnce();
-    expect(mocks.campusComplete).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: "mock-campus-model",
-        purpose: "optimizer",
-        maxOutputTokens: 16,
-        messages: [
-          {
-            role: "user",
-            content: "Reply exactly: PromptLab provider smoke OK.",
-          },
-        ],
+    expect(body).not.toHaveProperty("codexModels");
+    expect(body).not.toHaveProperty("claudeModels");
+  });
+
+  it("verifies the answer role and the planner role with one action", async () => {
+    const { POST } = await import("./route");
+    const response = await POST(
+      post({
+        action: "vllm-target-verify",
+        projectId: "project-1",
+        model: "Qwen/Qwen3.5-9B",
       }),
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    expect(mocks.reserveInferenceCall).not.toHaveBeenCalled();
-    expect(mocks.recordInferenceOutcome).not.toHaveBeenCalled();
-  });
-
-  it("reaches Codex for a manual check without a named campaign", async () => {
-    const response = await POST(verificationRequest());
-    const body = (await response.json()) as { outcome: string };
-
-    expect(response.status).toBe(502);
-    expect(body.outcome).toBe("verification_failed");
-    expect(mocks.providerRequest).toHaveBeenCalledOnce();
-    expect(mocks.reserveInferenceCall).not.toHaveBeenCalled();
-    expect(mocks.recordInferenceOutcome).not.toHaveBeenCalled();
-    expect(mocks.closeSession).toHaveBeenCalledOnce();
-  });
-
-  it("caps campaign probe time and skips dependent requests after a stream failure", async () => {
-    vi.stubEnv("PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN", campaignId);
-    vi.stubEnv("PROMPTLAB_CAMPUS_API_KEY", "mock-campus-key");
-    vi.stubEnv("PROMPTLAB_CAMPUS_MODEL", "mock-campus-model");
-    vi.stubEnv("PROMPTLAB_CAMPUS_OPTIMIZER_TIMEOUT_MS", "90000");
-    mocks.reserveInferenceCalls.mockResolvedValue(4);
-    mocks.campusStreamCapabilityProbe.mockRejectedValue(
-      new ProviderRequestError(
-        "PROVIDER_HTTP_ERROR",
-        "Campus gateway returned HTTP 429",
-      ),
-    );
-
-    const response = await POST(campusCapabilityCampaignRequest());
-    const body = (await response.json()) as CampaignResponse;
-
     expect(response.status).toBe(200);
-    expect(mocks.reserveInferenceCalls).toHaveBeenCalledOnce();
-    expect(mocks.reserveInferenceCalls).toHaveBeenCalledWith(
-      "campus_gateway",
-      4,
+    expect((await response.json()).outcome).toBe("verified");
+    expect(mocks.verifyTarget).toHaveBeenCalledTimes(1);
+    expect(mocks.verifyPlanner).toHaveBeenCalledWith(
+      expect.anything(),
+      "project-1",
+      "vllm_local",
+      "Qwen/Qwen3.5-9B",
     );
-    expect(mocks.campusProviderConfig).toHaveBeenCalledWith({
-      apiKey: "mock-campus-key",
-      timeoutMs: 15_000,
-      disableThinking: true,
+    expect(mocks.saved).toHaveLength(1);
+  });
+
+  it("reports a planner failure instead of claiming Senopati is ready", async () => {
+    mocks.verifyPlanner.mockResolvedValue({
+      ok: false,
+      checkedAt: new Date(),
+      reason: "request_failed",
     });
-    expect(mocks.campusStreamCapabilityProbe).toHaveBeenCalledOnce();
-    expect(mocks.campusToolCall).not.toHaveBeenCalled();
-    expect(mocks.campusComplete).not.toHaveBeenCalled();
-    expect(body.campaign.status).toBe("partial");
-    expect(body.campaign.attemptedInferenceCalls).toBe(1);
-    expect(body.campaign.reason).toContain("3 probe dilewati");
-    expect(mocks.recordInferenceOutcome).toHaveBeenCalledWith(
-      "campus_gateway",
-      expect.objectContaining({ outcome: "failed" }),
+    const { POST } = await import("./route");
+    const response = await POST(
+      post({
+        action: "vllm-target-verify",
+        projectId: "project-1",
+        model: "Qwen/Qwen3.5-9B",
+      }),
     );
-    expect(campaignCapability(body.campaign, "streamText").status).toBe(
-      "failed",
-    );
-    expect(campaignCapability(body.campaign, "streamText").reason).toContain(
-      "HTTP 429",
-    );
-    expect(campaignCapability(body.campaign, "structuredOutput").status).toBe(
-      "blocked",
-    );
-    expect(campaignCapability(body.campaign, "reportedUsage").status).toBe(
-      "blocked",
-    );
-    expect(campaignCapability(body.campaign, "cacheReadReporting").status).toBe(
-      "blocked",
-    );
-    expect(campaignCapability(body.campaign, "toolCalls").status).toBe(
-      "blocked",
-    );
-    expect(campaignCapability(body.campaign, "cancellation").status).toBe(
-      "blocked",
-    );
+    expect(response.status).toBe(502);
+    expect((await response.json()).outcome).toBe("verification_failed");
   });
 
-  it("runs independent probes but skips cache repeats when the stream schema is invalid", async () => {
-    vi.stubEnv("PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN", campaignId);
-    vi.stubEnv("PROMPTLAB_CAMPUS_API_KEY", "mock-campus-key");
-    vi.stubEnv("PROMPTLAB_CAMPUS_MODEL", "mock-campus-model");
-    mocks.reserveInferenceCalls.mockResolvedValue(4);
-    mocks.campusStreamCapabilityProbe.mockResolvedValue(
-      successfulCampusStream("not a JSON object"),
-    );
-    mocks.campusToolCall.mockResolvedValue(true);
-    mocks.campusComplete.mockRejectedValue(
-      new ProviderRequestError("PROVIDER_ABORTED", "Request was canceled"),
-    );
-
-    const response = await POST(campusCapabilityCampaignRequest());
-    const body = (await response.json()) as CampaignResponse;
-
-    expect(response.status).toBe(200);
-    expect(mocks.campusStreamCapabilityProbe).toHaveBeenCalledOnce();
-    expect(mocks.campusToolCall).toHaveBeenCalledOnce();
-    expect(mocks.campusComplete).toHaveBeenCalledOnce();
-    expect(body.campaign.status).toBe("partial");
-    expect(body.campaign.attemptedInferenceCalls).toBe(3);
-    expect(campaignCapability(body.campaign, "cacheReadReporting").status).toBe(
-      "blocked",
-    );
-    expect(
-      campaignCapability(body.campaign, "cacheReadReporting").reason,
-    ).toContain("dilewati");
-    expect(campaignCapability(body.campaign, "toolCalls").status).toBe(
-      "supported",
-    );
-    expect(campaignCapability(body.campaign, "cancellation").status).toBe(
-      "supported",
-    );
+  it.each([
+    "codex-login-start",
+    "claude-target-verify",
+    "campus-capability-campaign",
+  ])("rejects the removed action %s", async (action) => {
+    const { POST } = await import("./route");
+    const response = await POST(post({ action }));
+    expect(response.status).toBe(410);
+    expect(mocks.verifyTarget).not.toHaveBeenCalled();
   });
 
-  it("stops after the repeated stream times out and records the timeout category", async () => {
-    vi.stubEnv("PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN", campaignId);
-    vi.stubEnv("PROMPTLAB_CAMPUS_API_KEY", "mock-campus-key");
-    vi.stubEnv("PROMPTLAB_CAMPUS_MODEL", "mock-campus-model");
-    mocks.reserveInferenceCalls.mockResolvedValue(4);
-    mocks.campusStreamCapabilityProbe
-      .mockResolvedValueOnce(
-        successfulCampusStream('{"answer":"PROMPTLAB CAPABILITY READY"}'),
-      )
-      .mockRejectedValueOnce(
-        new ProviderRequestError(
-          "PROVIDER_TIMEOUT",
-          "Provider request timed out",
-          false,
-          {
-            phase: "response_body",
-            elapsedMs: 15_000,
-            responseStatus: 200,
-            responseHeadersMs: 180,
-            firstChunkMs: 410,
-            finishReasonSeen: true,
-            doneMarkerSeen: false,
-          },
-        ),
-      );
-
-    const response = await POST(campusCapabilityCampaignRequest());
-    const body = (await response.json()) as CampaignResponse;
-
-    expect(response.status).toBe(200);
-    expect(mocks.campusStreamCapabilityProbe).toHaveBeenCalledTimes(2);
-    expect(mocks.campusToolCall).not.toHaveBeenCalled();
-    expect(mocks.campusComplete).not.toHaveBeenCalled();
-    expect(body.campaign.status).toBe("partial");
-    expect(body.campaign.attemptedInferenceCalls).toBe(2);
-    expect(campaignCapability(body.campaign, "structuredOutput").status).toBe(
-      "supported",
+  it("blocks cross-origin verification", async () => {
+    const { POST } = await import("./route");
+    const response = await POST(
+      new Request("http://127.0.0.1:3000/api/providers", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://example.invalid",
+        },
+        body: JSON.stringify({
+          action: "vllm-target-verify",
+          projectId: "project-1",
+          model: "Qwen/Qwen3.5-9B",
+        }),
+      }),
     );
-    expect(campaignCapability(body.campaign, "cacheReadReporting").status).toBe(
-      "failed",
-    );
-    expect(
-      campaignCapability(body.campaign, "cacheReadReporting").reason,
-    ).toContain("PROVIDER_TIMEOUT");
-    expect(
-      campaignCapability(body.campaign, "cacheReadReporting").reason,
-    ).toContain("finish_reason terlihat, DONE belum terlihat");
-    expect(campaignCapability(body.campaign, "toolCalls").status).toBe(
-      "blocked",
-    );
-    expect(campaignCapability(body.campaign, "cancellation").status).toBe(
-      "blocked",
-    );
+    expect(response.status).toBe(403);
+    expect(mocks.verifyTarget).not.toHaveBeenCalled();
   });
 });

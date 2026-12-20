@@ -76,12 +76,6 @@ services:
       PROMPTLAB_DEEPSEEK_API_KEY: ${PROMPTLAB_DEEPSEEK_API_KEY:-}
       PROMPTLAB_DEEPSEEK_MODEL: ${PROMPTLAB_DEEPSEEK_MODEL:-}
       PROMPTLAB_DEEPSEEK_MODELS: ${PROMPTLAB_DEEPSEEK_MODELS:-}
-      PROMPTLAB_CLAUDE_CLI_OAUTH_TOKEN: ${PROMPTLAB_CLAUDE_CLI_OAUTH_TOKEN:-}
-      PROMPTLAB_CLAUDE_CLI_AUTH_DIR: /var/lib/promptlab/claude-auth
-      PROMPTLAB_CLAUDE_CLI_MODEL: ${PROMPTLAB_CLAUDE_CLI_MODEL:-sonnet}
-      PROMPTLAB_CLAUDE_CLI_MODELS: ${PROMPTLAB_CLAUDE_CLI_MODELS:-sonnet,opus,haiku}
-      PROMPTLAB_CLAUDE_CLI_TIMEOUT_MS: ${PROMPTLAB_CLAUDE_CLI_TIMEOUT_MS:-150000}
-      PROMPTLAB_CLAUDE_CLI_MAX_CONCURRENT: ${PROMPTLAB_CLAUDE_CLI_MAX_CONCURRENT:-2}
       PROMPTLAB_CAMPUS_OPTIMIZER_TIMEOUT_MS: ${PROMPTLAB_CAMPUS_OPTIMIZER_TIMEOUT_MS:-150000}
       PROMPTLAB_CAMPUS_MAX_REQUEST_BYTES: ${PROMPTLAB_CAMPUS_MAX_REQUEST_BYTES:-2097152}
       PROMPTLAB_CAMPUS_MAX_RESPONSE_BYTES: ${PROMPTLAB_CAMPUS_MAX_RESPONSE_BYTES:-2097152}
@@ -130,7 +124,6 @@ services:
     volumes:
       - app-data:/var/lib/promptlab/data
       - provider-ledger-data:/var/lib/promptlab/provider-ledger
-      - claude-auth:/var/lib/promptlab/claude-auth
 
   worker:
     build:
@@ -166,12 +159,6 @@ services:
       PROMPTLAB_DEEPSEEK_API_KEY: ${PROMPTLAB_DEEPSEEK_API_KEY:-}
       PROMPTLAB_DEEPSEEK_MODEL: ${PROMPTLAB_DEEPSEEK_MODEL:-}
       PROMPTLAB_DEEPSEEK_MODELS: ${PROMPTLAB_DEEPSEEK_MODELS:-}
-      PROMPTLAB_CLAUDE_CLI_OAUTH_TOKEN: ${PROMPTLAB_CLAUDE_CLI_OAUTH_TOKEN:-}
-      PROMPTLAB_CLAUDE_CLI_AUTH_DIR: /var/lib/promptlab/claude-auth
-      PROMPTLAB_CLAUDE_CLI_MODEL: ${PROMPTLAB_CLAUDE_CLI_MODEL:-sonnet}
-      PROMPTLAB_CLAUDE_CLI_MODELS: ${PROMPTLAB_CLAUDE_CLI_MODELS:-sonnet,opus,haiku}
-      PROMPTLAB_CLAUDE_CLI_TIMEOUT_MS: ${PROMPTLAB_CLAUDE_CLI_TIMEOUT_MS:-150000}
-      PROMPTLAB_CLAUDE_CLI_MAX_CONCURRENT: ${PROMPTLAB_CLAUDE_CLI_MAX_CONCURRENT:-2}
       PROMPTLAB_CAMPUS_OPTIMIZER_TIMEOUT_MS: ${PROMPTLAB_CAMPUS_OPTIMIZER_TIMEOUT_MS:-150000}
       PROMPTLAB_CAMPUS_MAX_REQUEST_BYTES: ${PROMPTLAB_CAMPUS_MAX_REQUEST_BYTES:-2097152}
       PROMPTLAB_CAMPUS_MAX_RESPONSE_BYTES: ${PROMPTLAB_CAMPUS_MAX_RESPONSE_BYTES:-2097152}
@@ -218,28 +205,9 @@ services:
     volumes:
       - app-data:/var/lib/promptlab/data
       - provider-ledger-data:/var/lib/promptlab/provider-ledger
-      - claude-auth:/var/lib/promptlab/claude-auth
-
-  codex-auth-volume:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: app-runtime
-    command: ["node", "-e", "setInterval(() => {}, 2147483647)"]
-    network_mode: none
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-    volumes:
-      - codex-auth:/home/promptlab/.local/share/promptlab/codex-auth:ro
 
 volumes:
   postgres-data:
   redis-data:
   app-data:
   provider-ledger-data:
-  codex-auth:
-  claude-auth:

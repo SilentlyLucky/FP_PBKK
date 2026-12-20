@@ -57,6 +57,13 @@
       "when": 1797158146957,
       "tag": "0007_pale_sentinel",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797792673090,
+      "tag": "0008_senopati_only",
+      "breakpoints": true
     }
   ]
 }

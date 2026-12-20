@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { schema, type Database } from "@promptlab/db";
 import { optimizerCredentialFingerprintFromEnvironment } from "@promptlab/providers";
 
@@ -6,12 +6,14 @@ import { optimizerSettingsPayload } from "./optimizer-settings.js";
 
 const projectId = "0d5a5412-7abe-4a48-b733-4e41508c9fc0";
 const connectionId = "1d5a5412-7abe-4a48-b733-4e41508c9fc0";
-const secret = "openai-server-only-test-secret";
-const originalKey = process.env.PROMPTLAB_OPENAI_API_KEY;
-const originalModel = process.env.PROMPTLAB_OPENAI_MODEL;
-const originalModels = process.env.PROMPTLAB_OPENAI_MODELS;
+const secret = "vllm-server-only-test-secret";
+const model = "Qwen/Qwen3.5-9B";
+const otherModel = "Qwen/Qwen3-14B";
 
-function fakeDatabase(fingerprint: string): Database {
+function fakeDatabase(
+  fingerprint: string,
+  storedProvider = "vllm_local",
+): Database {
   const db = {
     select: () => {
       let table: unknown;
@@ -27,8 +29,8 @@ function fakeDatabase(fingerprint: string): Database {
           if (table === schema.projects) {
             return [
               {
-                optimizerProvider: "openai_api",
-                optimizerModel: "gpt-4.1-mini",
+                optimizerProvider: storedProvider,
+                optimizerModel: model,
               },
             ];
           }
@@ -36,14 +38,14 @@ function fakeDatabase(fingerprint: string): Database {
             return [
               {
                 id: connectionId,
-                provider: "openai_api",
-                requestedModel: "gpt-4.1-mini",
+                provider: "vllm_local",
+                requestedModel: model,
                 connectionStatus: "verified",
                 checkedAt: new Date("2026-11-17T00:00:00.000Z"),
                 capabilitySnapshot: {
                   optimizerVerification: {
                     credentialFingerprint: fingerprint,
-                    requestedModel: "gpt-4.1-mini",
+                    requestedModel: model,
                   },
                 },
               },
@@ -58,22 +60,21 @@ function fakeDatabase(fingerprint: string): Database {
   return db as unknown as Database;
 }
 
+beforeEach(() => {
+  vi.stubEnv("PROMPTLAB_VLLM_BASE_URL", "http://vllm.test/v1");
+});
+
 afterEach(() => {
-  if (originalKey === undefined) delete process.env.PROMPTLAB_OPENAI_API_KEY;
-  else process.env.PROMPTLAB_OPENAI_API_KEY = originalKey;
-  if (originalModel === undefined) delete process.env.PROMPTLAB_OPENAI_MODEL;
-  else process.env.PROMPTLAB_OPENAI_MODEL = originalModel;
-  if (originalModels === undefined) delete process.env.PROMPTLAB_OPENAI_MODELS;
-  else process.env.PROMPTLAB_OPENAI_MODELS = originalModels;
+  vi.unstubAllEnvs();
 });
 
 describe("safe optimizer settings response", () => {
   it("does not expose API key values in the provider or connection response", async () => {
-    process.env.PROMPTLAB_OPENAI_API_KEY = secret;
-    process.env.PROMPTLAB_OPENAI_MODEL = "gpt-4.1-mini";
-    process.env.PROMPTLAB_OPENAI_MODELS = "gpt-4.1-mini";
+    vi.stubEnv("PROMPTLAB_VLLM_API_KEY", secret);
+    vi.stubEnv("PROMPTLAB_VLLM_MODEL", model);
+    vi.stubEnv("PROMPTLAB_VLLM_MODELS", model);
     const fingerprint =
-      optimizerCredentialFingerprintFromEnvironment("openai_api");
+      optimizerCredentialFingerprintFromEnvironment("vllm_local");
     expect(fingerprint).not.toBeNull();
     const payload = await optimizerSettingsPayload(
       fakeDatabase(fingerprint!),
@@ -81,31 +82,31 @@ describe("safe optimizer settings response", () => {
     );
 
     expect(payload).toMatchObject({
-      selection: { provider: "openai_api", model: "gpt-4.1-mini" },
+      selection: { provider: "vllm_local", model: model },
       connection: {
         id: connectionId,
-        provider: "openai_api",
-        requestedModel: "gpt-4.1-mini",
+        provider: "vllm_local",
+        requestedModel: model,
         connectionStatus: "verified",
         checkedAt: "2026-11-17T00:00:00.000Z",
       },
     });
     expect(
-      payload?.providers.find((provider) => provider.provider === "openai_api"),
+      payload?.providers.find((provider) => provider.provider === "vllm_local"),
     ).toMatchObject({
-      defaultModel: "gpt-4.1-mini",
-      models: ["gpt-4.1-mini"],
+      defaultModel: model,
+      models: [model],
       modelListConfigured: true,
     });
     expect(JSON.stringify(payload)).not.toContain(secret);
   });
 
   it("distinguishes a default model from an explicit one-model allow-list", async () => {
-    process.env.PROMPTLAB_OPENAI_API_KEY = secret;
-    process.env.PROMPTLAB_OPENAI_MODEL = "gpt-4.1-mini";
-    delete process.env.PROMPTLAB_OPENAI_MODELS;
+    vi.stubEnv("PROMPTLAB_VLLM_API_KEY", secret);
+    vi.stubEnv("PROMPTLAB_VLLM_MODEL", model);
+    vi.stubEnv("PROMPTLAB_VLLM_MODELS", "");
     const fingerprint =
-      optimizerCredentialFingerprintFromEnvironment("openai_api");
+      optimizerCredentialFingerprintFromEnvironment("vllm_local");
 
     const payload = await optimizerSettingsPayload(
       fakeDatabase(fingerprint!),
@@ -114,9 +115,9 @@ describe("safe optimizer settings response", () => {
 
     expect(payload?.providers).toContainEqual(
       expect.objectContaining({
-        provider: "openai_api",
-        defaultModel: "gpt-4.1-mini",
-        models: ["gpt-4.1-mini"],
+        provider: "vllm_local",
+        defaultModel: model,
+        models: [model],
         modelListConfigured: false,
       }),
     );
@@ -126,28 +127,22 @@ describe("safe optimizer settings response", () => {
     [
       "model is no longer allowed",
       "server-key",
-      "gpt-4.1",
+      otherModel,
       `sha256:${"a".repeat(64)}`,
     ],
-    [
-      "credential rotated",
-      "rotated-key",
-      "gpt-4.1-mini",
-      `sha256:${"a".repeat(64)}`,
-    ],
+    ["credential rotated", "rotated-key", model, `sha256:${"a".repeat(64)}`],
     [
       "credential configuration is missing",
       null,
-      "gpt-4.1-mini",
+      model,
       `sha256:${"a".repeat(64)}`,
     ],
   ])(
     "does not report a saved connection as verified when %s",
     async (_case, key, allowedModels, storedFingerprint) => {
-      if (key === null) delete process.env.PROMPTLAB_OPENAI_API_KEY;
-      else process.env.PROMPTLAB_OPENAI_API_KEY = key;
-      process.env.PROMPTLAB_OPENAI_MODEL = "gpt-4.1-mini";
-      process.env.PROMPTLAB_OPENAI_MODELS = allowedModels;
+      vi.stubEnv("PROMPTLAB_VLLM_API_KEY", key ?? "");
+      vi.stubEnv("PROMPTLAB_VLLM_MODEL", model);
+      vi.stubEnv("PROMPTLAB_VLLM_MODELS", allowedModels);
 
       const payload = await optimizerSettingsPayload(
         fakeDatabase(storedFingerprint),
@@ -159,4 +154,19 @@ describe("safe optimizer settings response", () => {
       );
     },
   );
+
+  it("treats a project that still stores an old provider as Senopati", async () => {
+    vi.stubEnv("PROMPTLAB_VLLM_API_KEY", secret);
+    vi.stubEnv("PROMPTLAB_VLLM_MODEL", model);
+    const fingerprint =
+      optimizerCredentialFingerprintFromEnvironment("vllm_local");
+    const payload = await optimizerSettingsPayload(
+      fakeDatabase(fingerprint!, "campus_gateway"),
+      projectId,
+    );
+    expect(payload?.selection).toEqual({ provider: "vllm_local", model });
+    expect(payload?.providers.map((item) => item.provider)).toEqual([
+      "vllm_local",
+    ]);
+  });
 });

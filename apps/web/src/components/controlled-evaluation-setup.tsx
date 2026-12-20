@@ -59,7 +59,7 @@ function sourceMatchesGraphSnapshot(
 
 export function ControlledEvaluationSetup({
   projectId,
-  targetProvider = "codex_app_server",
+  targetProvider = "vllm_local",
   prompts,
   models,
   selectedModelId,
@@ -237,9 +237,9 @@ export function ControlledEvaluationSetup({
   } else if (baselinePrompt.text === candidatePrompt.text) {
     formBlocker =
       "Teks baseline dan kandidat identik; pilih versi dengan teks berbeda.";
-  } else if (!selectedModel) formBlocker = "Pilih model utama.";
+  } else if (!selectedModel) formBlocker = "Senopati belum tersedia.";
   else if (!modelVerified) {
-    formBlocker = "Verifikasi model utama yang dipilih di Pengaturan.";
+    formBlocker = "Verifikasi Senopati di Pengaturan.";
   } else if (!validEffort) {
     formBlocker = "Kedalaman berpikir tidak didukung model yang dipilih.";
   } else if (sourceLoadError || sourcePage.error) {
@@ -481,7 +481,7 @@ export function ControlledEvaluationSetup({
         </div>
         <div className={styles.step}>
           <div className="field">
-            <label htmlFor="controlled-model">Model utama</label>
+            <label htmlFor="controlled-model">Model</label>
             <select
               id="controlled-model"
               className="select"
@@ -706,123 +706,125 @@ function SourceSelection({
       <legend>Sumber bersama untuk RAG dan GraphRAG</legend>
       <div className={styles.sourceSelectionBody}>
         {sourceLoadError ? (
-        <p className="error-message" role="alert">
-          {sourceLoadError}
+          <p className="error-message" role="alert">
+            {sourceLoadError}
+          </p>
+        ) : null}
+        {sourcePage.error ? (
+          <p className="error-message" role="alert">
+            {sourcePage.error}
+          </p>
+        ) : null}
+        {sourceSelectionError ? (
+          <p className="error-message" role="alert">
+            {sourceSelectionError}
+          </p>
+        ) : null}
+        <KnowledgeSourcePageControls
+          state={sourcePage}
+          idPrefix="controlled-evaluation-source"
+          disabled={disabled || validating}
+        />
+        <p className="helper" role="status">
+          {selectedIds.length} sumber dipilih dari seluruh halaman.
+          {selectedSources.length !== selectedIds.length
+            ? " Sebagian pilihan sedang diperiksa."
+            : ""}
         </p>
-      ) : null}
-      {sourcePage.error ? (
-        <p className="error-message" role="alert">
-          {sourcePage.error}
-        </p>
-      ) : null}
-      {sourceSelectionError ? (
-        <p className="error-message" role="alert">
-          {sourceSelectionError}
-        </p>
-      ) : null}
-      <KnowledgeSourcePageControls
-        state={sourcePage}
-        idPrefix="controlled-evaluation-source"
-        disabled={disabled || validating}
-      />
-      <p className="helper" role="status">
-        {selectedIds.length} sumber dipilih dari seluruh halaman.
-        {selectedSources.length !== selectedIds.length
-          ? " Sebagian pilihan sedang diperiksa."
-          : ""}
-      </p>
-      {selectedIds.length ? (
-        <div>
-          <p className="helper">Sumber yang dipilih</p>
+        {selectedIds.length ? (
+          <div>
+            <p className="helper">Sumber yang dipilih</p>
+            <div className={styles.sourceList}>
+              {selectedIds.map((id) => {
+                const source = selectedSources.find(
+                  (candidate) => candidate.id === id,
+                );
+                return (
+                  <label key={id}>
+                    <input
+                      type="checkbox"
+                      checked
+                      disabled={disabled || validating}
+                      aria-label={`Hapus pilihan ${source?.displayName ?? id}`}
+                      onChange={() => onRemoveSelected(id)}
+                    />
+                    <span>
+                      <strong>
+                        {source?.displayName ?? "Sumber tersimpan"}
+                      </strong>
+                      <small>
+                        {source
+                          ? `v${source.version ?? "tidak tersedia"} · checksum ${source.checksum?.slice(0, 12) ?? "tidak tersedia"}`
+                          : `ID ${id} · metadata belum tersedia`}
+                      </small>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+        {sources.length ? (
           <div className={styles.sourceList}>
-            {selectedIds.map((id) => {
-              const source = selectedSources.find(
-                (candidate) => candidate.id === id,
+            {sources.map((source) => {
+              const selectable = sourceMatchesGraphSnapshot(
+                source,
+                graphSourcesById,
               );
+              const unavailableReason =
+                !source.eligible || source.deleted
+                  ? `Belum siap (${source.extractStatus})`
+                  : source.permission !== "campus_indexer_allowed"
+                    ? "Local-only; izin provider belum diberikan"
+                    : !graphSnapshotId
+                      ? "Snapshot graph aktif tidak tersedia"
+                      : "Versi ini tidak tercakup pada snapshot graph aktif";
               return (
-                <label key={id}>
+                <label key={source.id}>
                   <input
                     type="checkbox"
-                    checked
-                    disabled={disabled || validating}
-                    aria-label={`Hapus pilihan ${source?.displayName ?? id}`}
-                    onChange={() => onRemoveSelected(id)}
+                    checked={selectedIds.includes(source.id)}
+                    disabled={
+                      disabled ||
+                      validating ||
+                      (!selectable && !selectedIds.includes(source.id))
+                    }
+                    onChange={(event) => onToggle(source, event.target.checked)}
                   />
                   <span>
-                    <strong>{source?.displayName ?? "Sumber tersimpan"}</strong>
+                    <strong>{source.displayName}</strong>
                     <small>
-                      {source
-                        ? `v${source.version ?? "tidak tersedia"} · checksum ${source.checksum?.slice(0, 12) ?? "tidak tersedia"}`
-                        : `ID ${id} · metadata belum tersedia`}
+                      {selectable
+                        ? `v${source.version} · checksum ${source.checksum?.slice(0, 12)} · versi ini dipakai oleh kedua metode`
+                        : unavailableReason}
                     </small>
                   </span>
                 </label>
               );
             })}
           </div>
-        </div>
-      ) : null}
-      {sources.length ? (
-        <div className={styles.sourceList}>
-          {sources.map((source) => {
-            const selectable = sourceMatchesGraphSnapshot(
-              source,
-              graphSourcesById,
-            );
-            const unavailableReason =
-              !source.eligible || source.deleted
-                ? `Belum siap (${source.extractStatus})`
-                : source.permission !== "campus_indexer_allowed"
-                  ? "Local-only; izin provider belum diberikan"
-                  : !graphSnapshotId
-                    ? "Snapshot graph aktif tidak tersedia"
-                    : "Versi ini tidak tercakup pada snapshot graph aktif";
-            return (
-              <label key={source.id}>
-                <input
-                  type="checkbox"
-                  checked={selectedIds.includes(source.id)}
-                  disabled={
-                    disabled ||
-                    validating ||
-                    (!selectable && !selectedIds.includes(source.id))
-                  }
-                  onChange={(event) => onToggle(source, event.target.checked)}
-                />
-                <span>
-                  <strong>{source.displayName}</strong>
-                  <small>
-                    {selectable
-                      ? `v${source.version} · checksum ${source.checksum?.slice(0, 12)} · versi ini dipakai oleh kedua metode`
-                      : unavailableReason}
-                  </small>
-                </span>
-              </label>
-            );
-          })}
-        </div>
-      ) : sourcePage.loading ? (
-        <p className="helper" role="status">
-          Memuat halaman sumber…
-        </p>
-      ) : sourcePage.total === 0 ? (
+        ) : sourcePage.loading ? (
+          <p className="helper" role="status">
+            Memuat halaman sumber…
+          </p>
+        ) : sourcePage.total === 0 ? (
+          <p className="helper">
+            {sourcePage.search.trim()
+              ? "Tidak ada sumber yang cocok dengan pencarian ini."
+              : sourcePage.projectTotal === 0
+                ? "Belum ada sumber knowledge di proyek ini."
+                : "Tidak ada hasil pada halaman ini."}
+          </p>
+        ) : (
+          <p className="helper">
+            Tidak ada hasil pada halaman ini. Cari sumber atau buka halaman
+            berikutnya.
+          </p>
+        )}
         <p className="helper">
-          {sourcePage.search.trim()
-            ? "Tidak ada sumber yang cocok dengan pencarian ini."
-            : sourcePage.projectTotal === 0
-              ? "Belum ada sumber knowledge di proyek ini."
-              : "Tidak ada hasil pada halaman ini."}
+          Pilihan versi dan checksum yang sama dibekukan untuk retrieval
+          leksikal RAG dan retrieval graph pada snapshot aktif.
         </p>
-      ) : (
-        <p className="helper">
-          Tidak ada hasil pada halaman ini. Cari sumber atau buka halaman
-          berikutnya.
-        </p>
-      )}
-      <p className="helper">
-        Pilihan versi dan checksum yang sama dibekukan untuk retrieval leksikal
-        RAG dan retrieval graph pada snapshot aktif.
-      </p>
       </div>
     </fieldset>
   );

@@ -2,7 +2,6 @@ import { HardDrive } from "lucide-react";
 
 import { PageHeading } from "@/components/page-heading";
 import { LocalWorkspaceStatus } from "@/components/local-workspace-status";
-import { OptimizerModelSettings } from "@/components/optimizer-model-picker";
 import { ProviderSettings } from "@/components/provider-settings";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -19,14 +18,10 @@ export default function SettingsPage() {
     <>
       <PageHeading
         title="Pengaturan"
-        description="Atur model proyek dan periksa koneksinya."
+        description="Periksa koneksi Senopati dan atur cara agen menjawab."
       />
       <div className={styles.page}>
         <ProviderSettings />
-        <details className="advanced-options">
-          <summary>Model optimasi dan opsi lanjutan</summary>
-          <OptimizerModelSettings />
-        </details>
         <LocalWorkspaceStatus />
 
         <div className={styles.secondaryGrid}>
@@ -96,8 +91,7 @@ export default function SettingsPage() {
           <p>
             Pemeriksaan koneksi hanya berjalan setelah Anda menekan tombol.
             Kunci API hanya dibaca dari konfigurasi server dan tidak pernah
-            ditampilkan di halaman ini. Claude Code dapat dipakai sebagai model
-            optimasi maupun model utama setelah login.
+            ditampilkan di halaman ini.
           </p>
         </aside>
       </div>

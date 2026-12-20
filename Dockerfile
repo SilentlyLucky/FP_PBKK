@@ -15,19 +15,12 @@ RUN corepack pnpm --filter @promptlab/web build
 
 FROM dependencies AS app-runtime
 
-# Claude Code CLI for the claude_cli optimizer provider. Pinned like Codex.
-ARG CLAUDE_CODE_VERSION=2.1.337
-ENV DISABLE_AUTOUPDATER=1
-RUN npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-  && claude --version
-
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends ca-certificates git \
   && rm -rf /var/lib/apt/lists/* \
-  && mkdir -p /var/lib/promptlab/data /var/lib/promptlab/provider-ledger /var/lib/promptlab/claude-auth /home/promptlab/.local/share/promptlab/codex-auth \
+  && mkdir -p /var/lib/promptlab/data /var/lib/promptlab/provider-ledger \
   && install -o promptlab -g promptlab -m 0600 /workspace/docs/PROVIDER_SMOKE_LEDGER.json /var/lib/promptlab/provider-ledger/PROVIDER_SMOKE_LEDGER.json \
-  && chown -R promptlab:promptlab /workspace/apps/web/.next /var/lib/promptlab /home/promptlab \
-  && chmod 0700 /home/promptlab/.local/share/promptlab/codex-auth /var/lib/promptlab/claude-auth
+  && chown -R promptlab:promptlab /workspace/apps/web/.next /var/lib/promptlab /home/promptlab
 
 ENV HOME=/home/promptlab \
   NODE_ENV=production \

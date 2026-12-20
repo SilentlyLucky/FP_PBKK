@@ -30,7 +30,7 @@ export function buildPromptOptimizationRunRequest(input: {
   return {
     projectId: input.projectId,
     promptVersionId: input.promptVersionId,
-    provider: input.provider ?? ("codex_app_server" as const),
+    provider: input.provider ?? ("vllm_local" as const),
     requestedModel: input.requestedModel,
     purpose: "target" as const,
     intent: "prompt_optimization" as const,

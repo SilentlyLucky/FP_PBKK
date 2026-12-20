@@ -1,11 +1,11 @@
 "use client";
 
 import {
+  MAIN_TARGET,
   findMainTarget,
   mainTargetModels,
-  mainTargetProviderOf,
-  type MainTargetProvider,
 } from "@/lib/main-target";
+import { useOptimizerSettings } from "@/components/optimizer-model-picker";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Download, RefreshCw } from "lucide-react";
@@ -66,14 +66,7 @@ interface PromptVersionSummary {
 
 interface ProviderPayload {
   providers?: ProviderConnectionState[];
-  mainTargetProvider?: string;
-  claudeModels?: Array<{
-    id: string;
-    displayName: string;
-    supportedReasoningEfforts?: string[];
-    defaultReasoningEffort?: string | null;
-  }>;
-  codexModels?: Array<{
+  vllmModels?: Array<{
     id: string;
     displayName: string;
     supportedReasoningEfforts?: string[];
@@ -336,10 +329,9 @@ function ExperimentsWorkspaceForProject({
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [decisionMessage, setDecisionMessage] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderConnectionState[]>([]);
-  const [mainTarget, setMainTarget] =
-    useState<MainTargetProvider>("codex_app_server");
+  const mainTarget = MAIN_TARGET;
   const [codexModels, setCodexModels] = useState<
-    NonNullable<ProviderPayload["codexModels"]>
+    NonNullable<ProviderPayload["vllmModels"]>
   >([]);
   const [prompts, setPrompts] = useState<PromptSummary[]>([]);
   const [experiments, setExperiments] = useState<ExperimentRecord[]>([]);
@@ -374,11 +366,8 @@ function ExperimentsWorkspaceForProject({
     (version) => version.id === selectedPromptVersionId,
   );
   const pilotModel = codexModels.find((model) => model.id === pilotModelId);
-  const targetProvider = findMainTarget(providers, mainTarget);
-  const optimizerProvider = providers.find(
-    (provider) =>
-      provider.provider === "campus_gateway" && provider.role === "optimizer",
-  );
+  const targetProvider = findMainTarget(providers);
+  const optimizerSettings = useOptimizerSettings(activeProjectId).data;
   const selectedExperiment = activeProjectId
     ? experiments.find(
         (experiment) => experiment.experimentId === selectedExperimentId,
@@ -528,15 +517,12 @@ function ExperimentsWorkspaceForProject({
           );
 
         setPageError(null);
-        const main = mainTargetProviderOf(providerPayload);
-        setMainTarget(main);
         setProviders(providerPayload.providers ?? []);
         setCodexModels(mainTargetModels(providerPayload));
         const availablePrompts = promptPayload.prompts ?? [];
         const availableModels = mainTargetModels(providerPayload);
         const configuredTargetModelId = findMainTarget(
           providerPayload.providers,
-          main,
         )?.requestedModel;
         const defaultModelId =
           availableModels.find((model) => model.id === configuredTargetModelId)
@@ -777,7 +763,13 @@ function ExperimentsWorkspaceForProject({
     targetProvider?.status === "verified" &&
     targetProvider.requestedModel === controlledModelId,
   );
-  const optimizerReady = optimizerProvider?.status === "verified";
+  const optimizerReady = Boolean(
+    optimizerSettings?.connection?.provider ===
+      optimizerSettings?.selection.provider &&
+    optimizerSettings?.connection?.requestedModel ===
+      optimizerSettings?.selection.model &&
+    optimizerSettings?.connection?.connectionStatus === "verified",
+  );
   const reportResult = reportMatches?.result ?? null;
   let runBlocker: string | null = null;
   if (!activeProjectId)
@@ -791,9 +783,9 @@ function ExperimentsWorkspaceForProject({
   else if (!selectedPromptVersion)
     runBlocker = "Simpan prompt di Workspace untuk dipakai sebagai baseline.";
   else if (!pilotModel)
-    runBlocker = "Model utama belum tersedia. Atur koneksi di Pengaturan.";
+    runBlocker = "Senopati belum tersedia. Periksa koneksi di Pengaturan.";
   else if (!pilotModelVerified)
-    runBlocker = "Verifikasi model utama di Pengaturan sebelum membandingkan.";
+    runBlocker = "Verifikasi Senopati di Pengaturan sebelum membandingkan.";
   else if (!optimizerReady)
     runBlocker = "Hubungkan Flowku di Pengaturan sebelum membandingkan.";
   else if (!pilotInput.trim()) runBlocker = "Masukkan prompt yang mau diuji.";

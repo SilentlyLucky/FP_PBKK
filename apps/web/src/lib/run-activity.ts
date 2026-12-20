@@ -84,8 +84,8 @@ const tools = {
     purpose: "Meminta ekstraksi graf untuk potongan sumber yang disetujui.",
   },
   call_codex_target: {
-    label: "Memanggil Codex",
-    purpose: "Menjalankan prompt hasil keputusan Senopati di model Codex.",
+    label: "Meminta jawaban",
+    purpose: "Senopati menjawab dengan bukti sumber yang sudah dipilih.",
   },
 } as const;
 
@@ -928,7 +928,7 @@ function retrievalFallbackLabel(value: unknown): string | null {
     case "auto_graph_unavailable_during_retrieval":
       return "Snapshot GraphRAG berubah saat pencarian; Auto beralih ke retrieval hybrid bila embedding siap, lalu leksikal.";
     case "workspace_target_preflight":
-      return "Server menyiapkan bukti sumber terpilih sebelum Codex dijalankan.";
+      return "Server menyiapkan bukti sumber terpilih sebelum Senopati menjawab.";
     case "senopati_selected_lexical":
       return "Senopati memilih pencarian leksikal dari opsi Auto.";
     case "senopati_selected_hybrid":
@@ -1143,19 +1143,19 @@ function toolResultSummary(
     return "Ekstraksi graf selesai; hasil tercatat untuk diproses.";
   if (toolName === "call_codex_target" && result?.available === true) {
     const responseCharacters = countLabel(result.responseCharacters);
-    return `Codex mengembalikan jawaban${responseCharacters !== null ? ` sepanjang ${responseCharacters} karakter` : ""}; isi jawaban tidak ditampilkan.`;
+    return `Senopati mengembalikan jawaban${responseCharacters !== null ? ` sepanjang ${responseCharacters} karakter` : ""}; isi jawaban tidak ditampilkan.`;
   }
   if (
     toolName === "call_codex_target" &&
     result?.status === "target_call_limit_reached"
   )
-    return "Codex tidak dipanggil karena batas pemanggilan target sudah tercapai.";
+    return "Senopati tidak diminta menjawab karena batas pemanggilan sudah tercapai.";
   if (toolName === "call_codex_target" && result?.available === false) {
     if (result.status === "target_not_configured")
-      return "Codex tidak dipanggil karena target belum dikonfigurasi.";
+      return "Senopati tidak diminta menjawab karena belum dikonfigurasi.";
     if (result.status === "target_not_verified")
-      return "Codex tidak dipanggil karena koneksi target belum terverifikasi.";
-    return "Codex tidak dipanggil karena target tidak tersedia.";
+      return "Senopati tidak diminta menjawab karena koneksinya belum terverifikasi.";
+    return "Senopati tidak diminta menjawab karena tidak tersedia.";
   }
   if (!result) return "Tool selesai; ringkasan hasil tidak tersedia.";
   if (toolName === "search_graph_entities") {
@@ -1303,7 +1303,7 @@ function analysisInputDetails(value: unknown): RunActivityDetail[] {
   if (typeof input.targetAvailable === "boolean") {
     details.push(
       detail(
-        "Target Codex",
+        "Model penjawab",
         input.targetAvailable ? "tersedia" : "tidak tersedia",
       ),
     );
