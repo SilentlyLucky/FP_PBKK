@@ -1,0 +1,163 @@
+.section {
+  margin-block: 16px 28px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+.grid article {
+  padding: clamp(14px, 2vw, 24px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  min-width: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.grid h3,
+.section h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+  margin: 0;
+}
+.grid p,
+.section > p {
+  font-size: 14px;
+  color: var(--muted-foreground);
+  margin: 6px 0 14px;
+  line-height: 1.6;
+}
+.head,
+.controls,
+.breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+.controls {
+  justify-content: flex-start;
+  margin: 12px 0;
+}
+.head a,
+.grid summary {
+  color: var(--accent-text);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  font-size: 14px;
+}
+.controls button,
+.controls select,
+.head select {
+  border: 1px solid var(--control-boundary);
+  border-radius: 10px;
+  padding: 7px 12px;
+  min-height: 40px;
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 14px;
+}
+.controls button:hover,
+.head select:hover {
+  background: var(--hover);
+  border-color: var(--accent-text);
+}
+.controls button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.row {
+  margin-block: 16px;
+}
+.track {
+  background: var(--surface-muted);
+  height: 9px;
+  border-radius: 6px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+.track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-text);
+}
+.grid table {
+  width: 100%;
+  margin-block: 14px;
+  font-size: 12px;
+  text-align: right;
+  table-layout: fixed;
+}
+.grid th:first-child {
+  text-align: left;
+}
+.grid td,
+.grid th {
+  border-bottom: 1px solid var(--border);
+  padding-block: 6px;
+}
+.breakdown {
+  margin-top: 18px;
+  gap: 22px;
+  justify-content: center;
+}
+.breakdown > div:last-child {
+  flex: 1 1 145px;
+  line-height: 2;
+}
+.head i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 8px;
+}
+.ring {
+  width: 134px;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+.ring strong {
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  width: 78%;
+  height: 78%;
+  border-radius: 50%;
+  font-size: 20px;
+}
+
+.breakdown button {
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.breakdown button:hover,
+.breakdown button[aria-pressed="true"] {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+@media (max-width: 600px) {
+  .breakdown {
+    gap: 10px;
+  }
+  .ring {
+    width: 110px;
+  }
+  .breakdown button {
+    min-height: 40px;
+  }
+}

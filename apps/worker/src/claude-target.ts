@@ -1,5 +1,8 @@
 import {
   ApiModelProviderError,
+  createVllmTarget,
+  vllmTargetModels,
+  vllmTargetVerificationMatches,
   claudeCliProviderFromEnvironment,
   claudeCliTargetModels,
   claudeCliTargetVerificationMatches,
@@ -97,7 +100,10 @@ export function claudeTargetError(error: unknown): unknown {
 export function openClaudeTarget(
   snapshot: unknown,
   requestedModel: string,
-): { session: ClaudeTargetSession; models: ReturnType<typeof claudeCliTargetModels> } {
+): {
+  session: ClaudeTargetSession;
+  models: ReturnType<typeof claudeCliTargetModels>;
+} {
   if (!claudeCliTargetVerificationMatches(snapshot, requestedModel)) {
     throw new CodexProviderError(
       "codex_policy_unverified",
@@ -117,8 +123,49 @@ export function openClaudeTarget(
   };
 }
 
-export async function executeClaudeTargetTurn(
-  session: ClaudeTargetSession,
+interface VllmSession {
+  kind: "vllm_local";
+  provider: NonNullable<ReturnType<typeof createVllmTarget>>;
+  close(): Promise<void>;
+}
+export type ChatTargetSession = ClaudeTargetSession | VllmSession;
+export function isChatTargetSession(
+  session: unknown,
+): session is ChatTargetSession {
+  return (
+    isClaudeTargetSession(session) ||
+    (session as { kind?: string } | null)?.kind === "vllm_local"
+  );
+}
+export function openChatTarget(
+  provider: "vllm_local" | "claude_cli",
+  snapshot: unknown,
+  model: string,
+) {
+  if (provider === "claude_cli") return openClaudeTarget(snapshot, model);
+  if (!vllmTargetVerificationMatches(snapshot, model))
+    throw new CodexProviderError(
+      "codex_policy_unverified",
+      "Verifikasi Senopati tidak cocok.",
+    );
+  const client = createVllmTarget(model);
+  if (!client)
+    throw new CodexProviderError(
+      "codex_model_unavailable",
+      "Senopati tidak tersedia.",
+    );
+  const session: VllmSession = {
+    kind: "vllm_local",
+    provider: client,
+    close: async () => {},
+  };
+  return {
+    session,
+    models: vllmTargetModels().filter((item) => item.id === model),
+  };
+}
+export async function executeChatTargetTurn(
+  session: ChatTargetSession,
   input: {
     requestedModel: string;
     reasoningEffort?: string;
@@ -134,7 +181,9 @@ export async function executeClaudeTargetTurn(
         model: input.requestedModel,
         reasoningEffort: input.reasoningEffort ?? null,
         text: input.text,
-        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        ...(input.timeoutMs !== undefined
+          ? { timeoutMs: input.timeoutMs }
+          : {}),
       },
       {
         ...(input.signal ? { signal: input.signal } : {}),
@@ -147,7 +196,7 @@ export async function executeClaudeTargetTurn(
       value.status === "reported" && typeof value.value === "number"
         ? value.value
         : undefined;
-    const usage: CodexUsageObservation = { source: "claude_cli" };
+    const usage: CodexUsageObservation = { source: session.kind };
     const inputTokens = metric(completion.usage.inputTokens);
     const outputTokens = metric(completion.usage.outputTokens);
     const cacheRead = metric(completion.usage.cacheReadTokens);
@@ -163,11 +212,39 @@ export async function executeClaudeTargetTurn(
       text: completion.text,
       turnId:
         completion.responseId ??
-        `claude-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        `${session.kind === "claude_cli" ? "claude" : "senopati"}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
       responseModel: completion.responseModel ?? input.requestedModel,
       usage: Object.keys(usage).length > 1 ? usage : null,
     };
   } catch (error) {
+    if (session.kind === "vllm_local") {
+      if (
+        error instanceof ApiModelProviderError &&
+        error.code === "REQUEST_ABORTED" &&
+        input.signal?.aborted
+      )
+        throw new CodexProviderError(
+          "codex_turn_interrupted",
+          "Permintaan Senopati dibatalkan.",
+          true,
+        );
+      if (
+        error instanceof ApiModelProviderError &&
+        (error.code === "REQUEST_TIMEOUT" || error.code === "REQUEST_ABORTED")
+      )
+        throw new CodexProviderError(
+          "codex_turn_timeout",
+          "Waktu respons Senopati habis.",
+          true,
+        );
+      if (!(error instanceof ApiModelProviderError)) throw error;
+      throw new CodexProviderError(
+        "codex_turn_failed",
+        "Senopati gagal menjawab.",
+      );
+    }
     throw claudeTargetError(error);
   }
 }
+
+export const executeClaudeTargetTurn = executeChatTargetTurn;

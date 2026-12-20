@@ -187,9 +187,12 @@
 }
 
 .quickPicker select {
-  width: min(100%, 230px);
-  min-height: 34px;
-  border: 1px solid var(--border);
+  --select-chevron: none;
+  appearance: none;
+  width: 100%;
+  cursor: pointer;
+  min-height: 40px;
+  border: 1px solid var(--control-boundary);
   border-radius: 7px;
   background: var(--control-bg);
   padding: 0 28px 0 9px;
@@ -242,5 +245,26 @@
   .quickPicker,
   .quickPicker select {
     width: 100%;
+  }
+}
+
+.quickSelect {
+  position: relative;
+  max-width: 230px;
+}
+.quickSelect svg {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.quickSelect select:enabled:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+}
+@media (max-width: 640px) {
+  .quickSelect {
+    max-width: none;
   }
 }

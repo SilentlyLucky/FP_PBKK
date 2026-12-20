@@ -11,277 +11,9 @@ import {
 
 import styles from "./workspace-message.module.css";
 
-type MathTag =
-  | "mi"
-  | "mn"
-  | "mo"
-  | "mtext"
-  | "mrow"
-  | "mfrac"
-  | "msqrt"
-  | "mroot"
-  | "msub"
-  | "msup"
-  | "msubsup"
-  | "mspace";
-
-interface MathNode {
-  tag: MathTag;
-  text?: string;
-  children?: MathNode[];
-  attributes?: Record<string, string>;
-}
-
-function mathNode(
-  tag: MathTag,
-  children: MathNode[] = [],
-  text?: string,
-  attributes?: Record<string, string>,
-): MathNode {
-  return {
-    tag,
-    children,
-    ...(text === undefined ? {} : { text }),
-    ...(attributes ? { attributes } : {}),
-  };
-}
-
-const mathCommands: Record<string, { value: string; tag: "mi" | "mo" }> = {
-  alpha: { value: "α", tag: "mi" },
-  beta: { value: "β", tag: "mi" },
-  gamma: { value: "γ", tag: "mi" },
-  delta: { value: "δ", tag: "mi" },
-  epsilon: { value: "ε", tag: "mi" },
-  theta: { value: "θ", tag: "mi" },
-  lambda: { value: "λ", tag: "mi" },
-  mu: { value: "μ", tag: "mi" },
-  pi: { value: "π", tag: "mi" },
-  sigma: { value: "σ", tag: "mi" },
-  phi: { value: "φ", tag: "mi" },
-  omega: { value: "ω", tag: "mi" },
-  Gamma: { value: "Γ", tag: "mi" },
-  Delta: { value: "Δ", tag: "mi" },
-  Theta: { value: "Θ", tag: "mi" },
-  Lambda: { value: "Λ", tag: "mi" },
-  Pi: { value: "Π", tag: "mi" },
-  Sigma: { value: "Σ", tag: "mi" },
-  Omega: { value: "Ω", tag: "mi" },
-  times: { value: "×", tag: "mo" },
-  cdot: { value: "·", tag: "mo" },
-  div: { value: "÷", tag: "mo" },
-  pm: { value: "±", tag: "mo" },
-  le: { value: "≤", tag: "mo" },
-  leq: { value: "≤", tag: "mo" },
-  ge: { value: "≥", tag: "mo" },
-  geq: { value: "≥", tag: "mo" },
-  neq: { value: "≠", tag: "mo" },
-  ne: { value: "≠", tag: "mo" },
-  approx: { value: "≈", tag: "mo" },
-  infty: { value: "∞", tag: "mi" },
-  partial: { value: "∂", tag: "mi" },
-  nabla: { value: "∇", tag: "mi" },
-  to: { value: "→", tag: "mo" },
-  rightarrow: { value: "→", tag: "mo" },
-  leftarrow: { value: "←", tag: "mo" },
-  Rightarrow: { value: "⇒", tag: "mo" },
-  forall: { value: "∀", tag: "mo" },
-  exists: { value: "∃", tag: "mo" },
-  in: { value: "∈", tag: "mo" },
-  notin: { value: "∉", tag: "mo" },
-  subset: { value: "⊂", tag: "mo" },
-  subseteq: { value: "⊆", tag: "mo" },
-  cup: { value: "∪", tag: "mo" },
-  cap: { value: "∩", tag: "mo" },
-  sum: { value: "∑", tag: "mo" },
-  prod: { value: "∏", tag: "mo" },
-  int: { value: "∫", tag: "mo" },
-};
-
-function readRawGroup(source: string, cursor: { value: number }): string {
-  while (/\s/u.test(source[cursor.value] ?? "")) cursor.value += 1;
-  if (source[cursor.value] !== "{") return source[cursor.value++] ?? "";
-  cursor.value += 1;
-  let depth = 1;
-  const start = cursor.value;
-  while (cursor.value < source.length && depth > 0) {
-    const char = source[cursor.value];
-    if (char === "\\") {
-      cursor.value += 2;
-      continue;
-    }
-    if (char === "{") depth += 1;
-    if (char === "}") depth -= 1;
-    cursor.value += 1;
-  }
-  return source.slice(start, Math.max(start, cursor.value - 1));
-}
-
-function plainTextMath(value: string): string {
-  return value.replace(/\\([{}%$#&_])/gu, "$1").replace(/\\ /gu, " ");
-}
-
-function parseLatex(expression: string): MathNode[] {
-  const source = expression.replace(
-    /\\(?:left|right|displaystyle|textstyle)(?![A-Za-z])/gu,
-    "",
-  );
-  const cursor = { value: 0 };
-
-  function parseArgument(): MathNode[] {
-    while (/\s/u.test(source[cursor.value] ?? "")) cursor.value += 1;
-    if (source[cursor.value] === "{") {
-      cursor.value += 1;
-      const children = parseSequence(true);
-      if (source[cursor.value] === "}") cursor.value += 1;
-      return children;
-    }
-    return parseSequence(false, true);
-  }
-
-  function parseCommand(): MathNode | null {
-    cursor.value += 1;
-    const commandStart = cursor.value;
-    while (/[A-Za-z]/u.test(source[cursor.value] ?? "")) cursor.value += 1;
-    if (commandStart === cursor.value) {
-      const escaped = source[cursor.value] ?? "";
-      cursor.value += 1;
-      if (escaped === "," || escaped === ";" || escaped === ":")
-        return mathNode("mspace", [], undefined, { width: "0.25em" });
-      return escaped ? mathNode("mo", [], escaped) : null;
-    }
-
-    const command = source.slice(commandStart, cursor.value);
-    if (
-      command === "frac" ||
-      command === "dfrac" ||
-      command === "tfrac" ||
-      command === "binom"
-    ) {
-      const numerator = parseArgument();
-      const denominator = parseArgument();
-      const fraction = mathNode(
-        "mfrac",
-        [mathNode("mrow", numerator), mathNode("mrow", denominator)],
-        undefined,
-        command === "binom" ? { linethickness: "0" } : undefined,
-      );
-      return command === "binom"
-        ? mathNode("mrow", [
-            mathNode("mo", [], "("),
-            fraction,
-            mathNode("mo", [], ")"),
-          ])
-        : fraction;
-    }
-    if (command === "sqrt") {
-      while (/\s/u.test(source[cursor.value] ?? "")) cursor.value += 1;
-      if (source[cursor.value] === "[") {
-        cursor.value += 1;
-        const indexStart = cursor.value;
-        while (cursor.value < source.length && source[cursor.value] !== "]")
-          cursor.value += 1;
-        const index = parseLatex(source.slice(indexStart, cursor.value));
-        if (source[cursor.value] === "]") cursor.value += 1;
-        return mathNode("mroot", [
-          mathNode("mrow", parseArgument()),
-          mathNode("mrow", index),
-        ]);
-      }
-      return mathNode("msqrt", [mathNode("mrow", parseArgument())]);
-    }
-    if (
-      command === "text" ||
-      command === "mathrm" ||
-      command === "mathbf" ||
-      command === "mathit" ||
-      command === "operatorname"
-    ) {
-      return mathNode("mtext", [], plainTextMath(readRawGroup(source, cursor)));
-    }
-    if (command === "quad" || command === "qquad")
-      return mathNode("mspace", [], undefined, {
-        width: command === "quad" ? "1em" : "2em",
-      });
-    const symbol = mathCommands[command];
-    if (symbol) return mathNode(symbol.tag, [], symbol.value);
-    return mathNode("mtext", [], `\\${command}`);
-  }
-
-  function parseAtom(): MathNode | null {
-    const char = source[cursor.value];
-    if (char === "\\") return parseCommand();
-    if (char === "{") {
-      cursor.value += 1;
-      const children = parseSequence(true);
-      if (source[cursor.value] === "}") cursor.value += 1;
-      return mathNode("mrow", children);
-    }
-    if (char === " ") {
-      while (source[cursor.value] === " ") cursor.value += 1;
-      return mathNode("mspace", [], undefined, { width: "0.25em" });
-    }
-    if (char === undefined) return null;
-    cursor.value += 1;
-    if (/\d/u.test(char)) return mathNode("mn", [], char);
-    if (/[A-Za-z]/u.test(char)) return mathNode("mi", [], char);
-    return mathNode("mo", [], char);
-  }
-
-  function parseSequence(stopAtBrace: boolean, oneAtom = false): MathNode[] {
-    const nodes: MathNode[] = [];
-    while (cursor.value < source.length) {
-      const char = source[cursor.value];
-      if (char === "}" && stopAtBrace) break;
-      if (char === "_" || char === "^") {
-        cursor.value += 1;
-        const script = mathNode("mrow", parseArgument());
-        const base = nodes.pop() ?? mathNode("mtext", [], "_");
-        const hasSub = base.tag === "msub" || base.tag === "msubsup";
-        const hasSup = base.tag === "msup" || base.tag === "msubsup";
-        const baseChild =
-          base.tag === "msub" || base.tag === "msup" || base.tag === "msubsup"
-            ? (base.children?.[0] ?? base)
-            : base;
-        const subChild =
-          base.tag === "msub" || base.tag === "msubsup"
-            ? base.children?.[1]
-            : undefined;
-        const supChild =
-          base.tag === "msup"
-            ? base.children?.[1]
-            : base.tag === "msubsup"
-              ? base.children?.[2]
-              : undefined;
-        if (char === "_" && hasSup)
-          nodes.push(
-            mathNode("msubsup", [baseChild, script, supChild ?? script]),
-          );
-        else if (char === "^" && hasSub)
-          nodes.push(
-            mathNode("msubsup", [baseChild, subChild ?? script, script]),
-          );
-        else if (char === "_") nodes.push(mathNode("msub", [base, script]));
-        else nodes.push(mathNode("msup", [base, script]));
-      } else {
-        const node = parseAtom();
-        if (node) nodes.push(node);
-      }
-      if (oneAtom && nodes.length) break;
-    }
-    return nodes;
-  }
-
-  return parseSequence(false);
-}
-
-function renderMathNode(node: MathNode, key: string): ReactNode {
-  const children =
-    node.text ??
-    node.children?.map((child, index) =>
-      renderMathNode(child, `${key}-${index}`),
-    );
-  return createElement(node.tag, { key, ...node.attributes }, children);
-}
+import dynamic from "next/dynamic";
+const Formula = dynamic(() => import("./formula"));
+const Highlight = dynamic(() => import("./highlight"));
 
 function MathExpression({
   expression,
@@ -290,21 +22,9 @@ function MathExpression({
   expression: string;
   display?: boolean;
 }) {
-  const className = display ? styles.displayMath : styles.inlineMath;
   return (
-    <span className={className}>
-      {createElement(
-        "math",
-        {
-          xmlns: "http://www.w3.org/1998/Math/MathML",
-          display: display ? "block" : "inline",
-          role: "math",
-          "aria-label": expression,
-        },
-        ...parseLatex(expression).map((node, index) =>
-          renderMathNode(node, `math-${index}`),
-        ),
-      )}
+    <span className={display ? styles.displayMath : styles.inlineMath}>
+      <Formula expression={expression} display={display} />
     </span>
   );
 }
@@ -377,7 +97,13 @@ function renderInline(value: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+export function CodeBlock({
+  language,
+  code,
+}: {
+  language: string;
+  code: string;
+}) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
     "idle",
   );
@@ -426,13 +152,13 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
             Pratinjau hanya tersedia untuk diagram alur sederhana. Sintaks tetap
             bisa disalin di atas.
             <pre>
-              <code>{code}</code>
+              <Highlight language={label} code={code} />
             </pre>
           </div>
         )
       ) : (
         <pre>
-          <code>{code}</code>
+          <Highlight language={label} code={code} />
         </pre>
       )}
     </div>

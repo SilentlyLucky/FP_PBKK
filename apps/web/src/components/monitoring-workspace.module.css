@@ -75,7 +75,7 @@
 
 .metricGrid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -471,7 +471,7 @@
 
 @media (max-width: 1050px) {
   .metricGrid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .resourceGrid {
@@ -510,7 +510,6 @@
     width: 100%;
   }
 
-  .metricGrid,
   .usageFacts,
   .liveSection :global(.monitoring-run-filters) {
     grid-template-columns: minmax(0, 1fr);
@@ -576,4 +575,23 @@
 .rangeControl select {
   border-color: var(--control-boundary);
   border-radius: 10px;
+}
+
+@media (max-width: 600px) {
+  .metricGrid {
+    gap: 8px;
+  }
+  .metricCard {
+    padding: 12px;
+    gap: 6px;
+  }
+  .metricHeading {
+    flex-wrap: wrap;
+  }
+  .metricValue {
+    font-size: 23px;
+  }
+  .metricDetail {
+    font-size: 12px;
+  }
 }

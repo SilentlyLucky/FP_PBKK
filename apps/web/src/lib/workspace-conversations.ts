@@ -30,7 +30,7 @@ export interface WorkspaceRunCreateRequest {
   workspaceChat?: {
     format: "promptlab-workspace-chat-v1";
     target: {
-      provider?: "codex_app_server" | "claude_cli";
+      provider?: import("@promptlab/contracts").TargetProviderId;
       requestedModel: string;
       reasoningEffort: string | null;
       reasoningEffortMode?: "selected" | "auto";
@@ -52,6 +52,7 @@ export const MAX_WORKSPACE_MESSAGE_CHARACTERS = 10_000;
 const MAX_CONVERSATION_PROMPT_CHARACTERS = 24_000;
 
 export interface WorkspaceTurn {
+  targetProvider?: import("@promptlab/contracts").TargetProviderId;
   id: string;
   userText: string;
   assistantText: string | null;
@@ -225,6 +226,7 @@ function parseRunCreateRequest(
         ) &&
         (workspaceChat.target.provider === undefined ||
           workspaceChat.target.provider === "codex_app_server" ||
+          workspaceChat.target.provider === "vllm_local" ||
           workspaceChat.target.provider === "claude_cli") &&
         typeof workspaceChat.target.requestedModel === "string" &&
         (typeof workspaceChat.target.reasoningEffort === "string" ||
@@ -242,6 +244,7 @@ function parseRunCreateRequest(
       value.provider !== "anthropic_api" &&
       value.provider !== "gemini_api" &&
       value.provider !== "deepseek_api" &&
+      value.provider !== "vllm_local" &&
       value.provider !== "claude_cli" &&
       value.provider !== "codex_app_server") ||
     typeof value.requestedModel !== "string" ||
@@ -277,6 +280,11 @@ function parseRunCreateRequest(
             format: "promptlab-workspace-chat-v1" as const,
             target: isRecord(workspaceChat.target)
               ? {
+                  ...(workspaceChat.target.provider === "vllm_local" ||
+                  workspaceChat.target.provider === "claude_cli" ||
+                  workspaceChat.target.provider === "codex_app_server"
+                    ? { provider: workspaceChat.target.provider }
+                    : {}),
                   requestedModel: workspaceChat.target.requestedModel as string,
                   reasoningEffort: workspaceChat.target.reasoningEffort as
                     string | null,
@@ -318,6 +326,7 @@ function parseTurn(value: unknown): WorkspaceTurn | null {
     value.provider === "anthropic_api" ||
     value.provider === "gemini_api" ||
     value.provider === "deepseek_api" ||
+    value.provider === "vllm_local" ||
     value.provider === "claude_cli" ||
     value.provider === "codex_app_server"
       ? value.provider
@@ -334,6 +343,11 @@ function parseTurn(value: unknown): WorkspaceTurn | null {
     promptText: stringOrNull(value.promptText)?.slice(0, 100_000) ?? null,
     provider,
     requestedModel: stringOrNull(value.requestedModel),
+    ...(value.targetProvider === "vllm_local" ||
+    value.targetProvider === "claude_cli" ||
+    value.targetProvider === "codex_app_server"
+      ? { targetProvider: value.targetProvider }
+      : {}),
     runCreateRequest: parseRunCreateRequest(value.runCreateRequest),
     ...(value.followUpWithoutResult === true
       ? { followUpWithoutResult: true }

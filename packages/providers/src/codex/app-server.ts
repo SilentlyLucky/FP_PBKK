@@ -96,7 +96,7 @@ export interface CodexUsageObservation {
   cacheWriteInputTokens?: number;
   totalTokens?: number;
   /** Reporting source; Claude CLI usage is normalized to include cache tokens in input. */
-  source?: "codex_app_server" | "claude_cli";
+  source?: "codex_app_server" | "claude_cli" | "vllm_local";
 }
 
 export interface CodexTurnResult {
@@ -1226,26 +1226,31 @@ export function codexUsageSnapshot(
   responseId: string | null,
   observedAt: string,
 ) {
+  const vllm = usage?.source === "vllm_local";
   const claude = usage?.source === "claude_cli";
   const reported = (value: number | undefined, codexMethod: string) =>
     value === undefined
       ? {
           status: "unknown" as const,
           value: null,
-          reason: claude
-            ? "Claude CLI did not report this metric."
-            : "Codex app-server did not report this metric.",
+          reason: vllm
+            ? "Senopati tidak melaporkan metrik ini."
+            : claude
+              ? "Claude CLI did not report this metric."
+              : "Codex app-server did not report this metric.",
         }
       : {
           status: "reported" as const,
           value,
           observedAt,
-          method: claude
-            ? codexMethod.replace(
-                "app-server thread/tokenUsage/updated last.",
-                "claude-cli result.usage normalized ",
-              )
-            : codexMethod,
+          method: vllm
+            ? "vllm usage " + codexMethod.split(".").at(-1)
+            : claude
+              ? codexMethod.replace(
+                  "app-server thread/tokenUsage/updated last.",
+                  "claude-cli result.usage normalized ",
+                )
+              : codexMethod,
         };
   const inputTokens = reported(
     usage?.inputTokens,
@@ -1284,7 +1289,9 @@ export function codexUsageSnapshot(
           ? ("unknown" as const)
           : ("partial" as const),
     responseId,
-    mapperVersion: `codex-app-server-${CODEX_PROTOCOL_VERSION}-usage-v1`,
+    mapperVersion: vllm
+      ? "vllm-usage-v1"
+      : `codex-app-server-${CODEX_PROTOCOL_VERSION}-usage-v1`,
   };
 }
 

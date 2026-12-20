@@ -3,6 +3,7 @@
 import {
   findMainTarget,
   mainTargetLabel,
+  saveMainTarget,
   mainTargetModels,
   mainTargetProviderOf,
   type MainTargetProvider,
@@ -15,6 +16,9 @@ import {
   ArrowUp,
   ArrowUpRight,
   Clock3,
+  Eye,
+  ChevronDown,
+  Pin,
   Ellipsis,
   FolderOpen,
   LoaderCircle,
@@ -50,7 +54,6 @@ import { LocalSourceBrowser } from "@/components/local-source-browser";
 import { ResizeHandle } from "@/components/resize-handle";
 import {
   OptimizerModelQuickPicker,
-  optimizerProviderLabel,
   useOptimizerSettings,
 } from "@/components/optimizer-model-picker";
 import { useSidebar } from "@/components/sidebar-slot";
@@ -60,7 +63,6 @@ import {
   type ComposerChoiceOption,
 } from "@/components/workspace-composer-controls";
 import { WorkspaceRunResult } from "@/components/workspace-run-result";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { createBrowserUuid } from "@/lib/browser-uuid";
 import { withWorkspaceSendLock } from "@/lib/workspace-send-lock";
@@ -88,6 +90,7 @@ import {
   WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
 } from "@/lib/workspace-conversation-consent";
 
+import { WorkspaceMessage } from "./workspace-message";
 import styles from "./workspace-conversation.module.css";
 
 interface ProviderPayload {
@@ -326,6 +329,8 @@ export function WorkspaceConversation() {
   const optimizerSettingsState = useOptimizerSettings(activeProjectId);
   const optimizerSettings = optimizerSettingsState.data;
   const knowledgeSourcePage = useKnowledgeSourcePage(activeProjectId);
+  const [targetRevision, setTargetRevision] = useState(0);
+  const [savingTarget, setSavingTarget] = useState(false);
   const [providerSnapshot, setProviderSnapshot] =
     useState<ProviderSnapshot | null>(null);
   const [sourceSnapshot, setSourceSnapshot] = useState<SourceSnapshot | null>(
@@ -397,6 +402,7 @@ export function WorkspaceConversation() {
     retrievalStrategy: "auto",
     sourceIds: [],
   });
+  const draftDialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState("");
   const draftRevisionRef = useRef(0);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -643,8 +649,10 @@ export function WorkspaceConversation() {
   const savedThinkingEffort =
     activeConversation?.reasoningEffort ?? pendingSettings.reasoningEffort;
   const selectedThinkingEffortMode =
-    activeConversation?.reasoningEffortMode ??
-    pendingSettings.reasoningEffortMode;
+    mainTarget === "vllm_local"
+      ? "auto"
+      : (activeConversation?.reasoningEffortMode ??
+        pendingSettings.reasoningEffortMode);
   const selectedThinkingEffort =
     selectedThinkingEffortMode !== "auto" && savedThinkingEffort
       ? savedThinkingEffort
@@ -786,7 +794,27 @@ export function WorkspaceConversation() {
       current = false;
       controller.abort();
     };
-  }, [activeProjectId]);
+  }, [activeProjectId, targetRevision]);
+  async function switchTarget(next: MainTargetProvider) {
+    if (
+      !activeProjectId ||
+      savingTarget ||
+      sending ||
+      blockingTurn ||
+      next === mainTarget
+    )
+      return;
+    setSavingTarget(true);
+    try {
+      await saveMainTarget(activeProjectId, next);
+      setProviderSnapshot(null);
+      setTargetRevision((v) => v + 1);
+    } catch {
+      setSendError("Model utama gagal diubah. Coba lagi.");
+    } finally {
+      setSavingTarget(false);
+    }
+  }
 
   useEffect(() => {
     if (!activeProjectId) return;
@@ -1457,6 +1485,7 @@ export function WorkspaceConversation() {
     if (
       !userText ||
       !activeProjectId ||
+      savingTarget ||
       !optimizerReady ||
       !codexTargetReady ||
       sendingRef.current
@@ -1590,6 +1619,7 @@ export function WorkspaceConversation() {
             promptId: null,
             promptVersionId: null,
             promptText,
+            targetProvider: mainTarget,
             provider: optimizerSelection?.provider ?? null,
             requestedModel: optimizerSelection?.model ?? null,
             runCreateRequest: null,
@@ -1956,7 +1986,42 @@ export function WorkspaceConversation() {
       )
     );
   });
+  const pinKey = "promptlab.pinned." + activeProjectId;
+  const storedPins = useSyncExternalStore(
+    subscribePins,
+    () => {
+      try {
+        return localStorage.getItem(pinKey);
+      } catch {
+        return null;
+      }
+    },
+    () => null,
+  );
+  const pinned = useMemo(() => {
+    try {
+      const ids: unknown = JSON.parse(storedPins ?? "[]");
+      return new Set(
+        Array.isArray(ids)
+          ? ids.filter((id): id is string => typeof id === "string")
+          : [],
+      );
+    } catch {
+      return new Set<string>();
+    }
+  }, [storedPins]);
+  function togglePin(id: string) {
+    const next = new Set(pinned);
+    if (!next.delete(id)) next.add(id);
+    try {
+      localStorage.setItem(pinKey, JSON.stringify([...next]));
+      window.dispatchEvent(new Event("promptlab:pins"));
+    } catch {
+      setHistoryActionError("Sematan tidak dapat disimpan di peramban ini.");
+    }
+  }
   const conversationGroups = [
+    "Disematkan",
     "Hari ini",
     "Kemarin",
     "7 hari terakhir",
@@ -1964,7 +2029,10 @@ export function WorkspaceConversation() {
   ].map((label) => ({
     label,
     conversations: filteredConversations.filter(
-      (conversation) => conversationDateGroup(conversation.updatedAt) === label,
+      (conversation) =>
+        (pinned.has(conversation.id)
+          ? "Disematkan"
+          : conversationDateGroup(conversation.updatedAt)) === label,
     ),
   }));
   const unavailableSources = sources.filter(
@@ -1988,6 +2056,7 @@ export function WorkspaceConversation() {
   }
 
   const composerDisabled =
+    savingTarget ||
     !activeProjectId ||
     conversationHistoryStatus !== "ready" ||
     sending ||
@@ -2179,6 +2248,21 @@ export function WorkspaceConversation() {
                                   <div>
                                     <button
                                       type="button"
+                                      className={styles.pin}
+                                      onClick={(e) => {
+                                        e.currentTarget
+                                          .closest("details")
+                                          ?.removeAttribute("open");
+                                        togglePin(conversation.id);
+                                      }}
+                                    >
+                                      <Pin size={16} aria-hidden />
+                                      {pinned.has(conversation.id)
+                                        ? "Lepas sematan"
+                                        : "Sematkan"}
+                                    </button>
+                                    <button
+                                      type="button"
                                       disabled={deletingConversationId !== null}
                                       onClick={() =>
                                         void deleteConversation(conversation)
@@ -2251,19 +2335,36 @@ export function WorkspaceConversation() {
                 <Clock3 aria-hidden="true" size={16} />
                 <span className={styles.buttonLabel}>Riwayat</span>
               </Button>
-              <span className={styles.chatHeaderStatus}>
-                {optimizerSettingsState.loading ? (
-                  <Badge variant="muted">Memuat model optimasi</Badge>
-                ) : optimizerReady && optimizerSelection ? (
-                  <Badge variant="success">
-                    {optimizerProviderLabel(optimizerSelection.provider)} siap
-                  </Badge>
-                ) : (
-                  <Badge variant="warning">
-                    Model optimasi perlu diperiksa
-                  </Badge>
-                )}
-              </span>
+              <label className={styles.targetPicker}>
+                <select
+                  aria-label="Model utama proyek"
+                  value={currentProviderSnapshot ? mainTarget : ""}
+                  disabled={
+                    !activeProjectId ||
+                    savingTarget ||
+                    sending ||
+                    Boolean(blockingTurn) ||
+                    !currentProviderSnapshot
+                  }
+                  onChange={(e) =>
+                    void switchTarget(
+                      mainTargetProviderOf({
+                        mainTargetProvider: e.target.value,
+                      }),
+                    )
+                  }
+                >
+                  {!currentProviderSnapshot && <option value="">Memuat</option>}
+                  {(
+                    ["vllm_local", "codex_app_server", "claude_cli"] as const
+                  ).map((provider) => (
+                    <option key={provider} value={provider}>
+                      {mainTargetLabel(provider)}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown aria-hidden size={18} />
+              </label>
               <Button
                 type="button"
                 variant="secondary"
@@ -2316,7 +2417,10 @@ export function WorkspaceConversation() {
                 <article className={styles.exchange} key={turn.id}>
                   <div className={styles.userMessage}>
                     <p className={styles.messageLabel}>Anda</p>
-                    <p className={styles.userText}>{turn.userText}</p>
+                    <WorkspaceMessage
+                      className={styles.userText}
+                      content={turn.userText}
+                    />
                     <time dateTime={turn.createdAt}>
                       {formatDate(turn.createdAt)}
                     </time>
@@ -2330,7 +2434,11 @@ export function WorkspaceConversation() {
                       projectId={activeProjectId}
                       runId={turn.runId}
                       initialStatus={turn.status}
-                      providerLabel={mainName}
+                      providerLabel={
+                        turn.targetProvider
+                          ? mainTargetLabel(turn.targetProvider)
+                          : "Model utama"
+                      }
                       focusOnMount={false}
                       chatPresentation
                       userPrompt={turn.userText}
@@ -2642,6 +2750,16 @@ export function WorkspaceConversation() {
                   >
                     <Plus aria-hidden="true" size={18} />
                   </button>
+                  <button
+                    className={styles.plusButton}
+                    type="button"
+                    title="Pratinjau pesan"
+                    aria-label="Pratinjau pesan"
+                    disabled={!draft.trim()}
+                    onClick={() => draftDialog.current?.showModal()}
+                  >
+                    <Eye size={18} />
+                  </button>
                   <OptimizerModelQuickPicker />
                   <ComposerChoicePill
                     id="workspace-preference"
@@ -2657,7 +2775,8 @@ export function WorkspaceConversation() {
                       updatePreference(value as WorkspacePreference)
                     }
                   />
-                  {codexTargetReady &&
+                  {mainTarget !== "vllm_local" &&
+                  codexTargetReady &&
                   (supportedThinkingEfforts.length > 0 ||
                     selectedThinkingEffortUnavailable) ? (
                     <ComposerChoicePill
@@ -2700,8 +2819,24 @@ export function WorkspaceConversation() {
                   </button>
                 </div>
               </form>
+              <dialog
+                ref={draftDialog}
+                className="reader-dialog draft-reader"
+                aria-label="Pratinjau pesan"
+              >
+                <div className="reader-tools">
+                  <strong>Pratinjau pesan</strong>
+                  <Button
+                    type="button"
+                    onClick={() => draftDialog.current?.close()}
+                  >
+                    Lanjut menulis
+                  </Button>
+                </div>
+                <WorkspaceMessage content={draft} />
+              </dialog>
               <p id="workspace-composer-help" className={styles.composerHelp}>
-                Enter kirim · Shift + Enter baris baru · Maks.{" "}
+                Enter untuk mengirim. Shift + Enter untuk baris baru. Maksimal{" "}
                 {MAX_WORKSPACE_MESSAGE_CHARACTERS.toLocaleString("id-ID")}{" "}
                 karakter
               </p>
@@ -3068,9 +3203,7 @@ export function WorkspaceConversation() {
               <div className={styles.modelSummary}>
                 <span className={styles.statusDot} aria-hidden="true" />
                 <span>
-                  <strong>
-                    {codexModel?.displayName ?? `${mainName} target`}
-                  </strong>
+                  <strong>{codexModel?.displayName ?? mainName}</strong>
                   <small>
                     {codexTargetReady
                       ? "Model siap digunakan"
@@ -3078,7 +3211,7 @@ export function WorkspaceConversation() {
                   </small>
                 </span>
                 <Button asChild variant="ghost" size="sm">
-                  <Link href="/settings" aria-label="Atur model target">
+                  <Link href="/settings" aria-label="Atur model utama">
                     Atur
                   </Link>
                 </Button>
@@ -3098,4 +3231,13 @@ export function WorkspaceConversation() {
       </div>
     </section>
   );
+}
+
+function subscribePins(refresh: () => void) {
+  window.addEventListener("storage", refresh);
+  window.addEventListener("promptlab:pins", refresh);
+  return () => {
+    window.removeEventListener("storage", refresh);
+    window.removeEventListener("promptlab:pins", refresh);
+  };
 }

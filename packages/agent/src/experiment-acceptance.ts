@@ -421,6 +421,7 @@ export function hasExperimentAcceptanceEvidence(input: {
   if (
     input.run.promptVersionId !== metadata.promptVersionId ||
     (input.run.provider !== "codex_app_server" &&
+      input.run.provider !== "vllm_local" &&
       input.run.provider !== "claude_cli") ||
     input.run.purpose !== "target" ||
     input.run.requestedModel !== metadata.requestedModel

@@ -365,7 +365,7 @@ export function WorkspacePromptOptimization({
   promptText: string;
   modelId: string;
   modelName: string | null;
-  targetProvider?: "codex_app_server" | "claude_cli";
+  targetProvider?: import("@promptlab/contracts").TargetProviderId;
   reasoningEffort: string | null;
   defaultReasoningEffort: string | null;
   optimizerModel: string | null;

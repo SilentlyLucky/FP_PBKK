@@ -19,7 +19,7 @@ export default function SettingsPage() {
     <>
       <PageHeading
         title="Pengaturan"
-        description="Pilih satu model optimasi dan satu model utama untuk proyek, lalu sambungkan akun."
+        description="Atur model proyek dan periksa koneksinya."
       />
       <div className={styles.page}>
         <Card className={styles.providerSection}>
@@ -30,7 +30,7 @@ export default function SettingsPage() {
                 Model optimasi memperbaiki prompt. Model utama menjawabnya.
               </CardDescription>
             </div>
-            <Badge variant="muted">Status dari backend lokal</Badge>
+            <Badge variant="muted">Status koneksi</Badge>
           </CardHeader>
           <CardContent className={styles.providerBody}>
             <OptimizerModelSettings />
@@ -90,7 +90,7 @@ export default function SettingsPage() {
                 <Badge variant="muted">Jika penyedia memberi info</Badge>
               </div>
               <div>
-                <span>Root workspace</span>
+                <span>Folder kerja</span>
                 <Badge variant="muted">Akses hanya membaca</Badge>
               </div>
               <p>

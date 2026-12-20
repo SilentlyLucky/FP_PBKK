@@ -1,5 +1,8 @@
 import { aggregateUsageProvenance } from "@promptlab/providers/usage-provenance";
 import {
+  createVllmTarget,
+  vllmTargetModels,
+  vllmTargetVerificationMatches,
   CLAUDE_CLI_ENDPOINT_LABEL,
   ClaudeCliLoginError,
   optimizerCredentialFingerprintFromEnvironment,
@@ -375,7 +378,10 @@ function claudeCliTargetState(
       row.requestedModel === requestedModel &&
       row.connectionStatus === "verified" &&
       requestedModel !== null &&
-      claudeCliTargetVerificationMatches(row.capabilitySnapshot, requestedModel),
+      claudeCliTargetVerificationMatches(
+        row.capabilitySnapshot,
+        requestedModel,
+      ),
   );
   const ready = status.keyConfigured && !status.configurationError;
   const verified =
@@ -390,7 +396,11 @@ function claudeCliTargetState(
   return {
     provider: "claude_cli",
     role: "target",
-    status: !ready ? "unavailable" : verified ? "verified" : "configured_unverified",
+    status: !ready
+      ? "unavailable"
+      : verified
+        ? "verified"
+        : "configured_unverified",
     requestedModel,
     responseModel: verified ? (newest?.responseModel ?? null) : null,
     endpointLabel: CLAUDE_CLI_ENDPOINT_LABEL,
@@ -442,6 +452,7 @@ async function providerStates(
               "campus_gateway",
               "codex_app_server",
               "claude_cli",
+              "vllm_local",
             ]),
             inArray(schema.providerConnections.role, [
               ...CAMPUS_ROLES,
@@ -475,6 +486,7 @@ async function providerStates(
       connectionRows.filter((row) => row.provider === "claude_cli"),
     ),
     claudeCliTargetState(projectRows, connectionRows),
+    vllmTargetState(projectRows, connectionRows),
   ];
 }
 
@@ -842,7 +854,7 @@ async function saveCodexReceipt(
   db: Database,
   projectIds: string[],
   values: {
-    provider?: "codex_app_server" | "claude_cli";
+    provider?: import("@promptlab/contracts").TargetProviderId;
     endpointLabel?: string;
     requestedModel: string;
     responseModel: string | null;
@@ -855,7 +867,10 @@ async function saveCodexReceipt(
     for (const projectId of projectIds) {
       const conditions = and(
         eq(schema.providerConnections.projectId, projectId),
-        eq(schema.providerConnections.provider, values.provider ?? "codex_app_server"),
+        eq(
+          schema.providerConnections.provider,
+          values.provider ?? "codex_app_server",
+        ),
         eq(schema.providerConnections.role, "target"),
       );
       const existing = await transaction
@@ -865,7 +880,10 @@ async function saveCodexReceipt(
       const connectionValues = {
         provider: values.provider ?? ("codex_app_server" as const),
         role: "target" as const,
-        authKind: "official_cli",
+        authKind:
+          values.provider === "vllm_local"
+            ? "environment_bearer"
+            : "official_cli",
         secretRef: null,
         endpointLabel: values.endpointLabel ?? "Codex CLI · app-server stdio",
         requestedModel: values.requestedModel,
@@ -2125,7 +2143,7 @@ async function runCodexCapabilityCampaign(
 async function mainTargetProviderFor(
   db: Database,
   projectId: string | null,
-): Promise<"codex_app_server" | "claude_cli"> {
+): Promise<import("@promptlab/contracts").TargetProviderId> {
   if (!projectId) return "codex_app_server";
   const [project] = await db
     .select({ targetProvider: schema.projects.targetProvider })
@@ -2133,6 +2151,7 @@ async function mainTargetProviderFor(
     .where(eq(schema.projects.id, projectId))
     .limit(1)
     .catch(() => []);
+  if (project?.targetProvider === "vllm_local") return "vllm_local";
   return project?.targetProvider === "claude_cli"
     ? "claude_cli"
     : "codex_app_server";
@@ -2159,6 +2178,7 @@ export async function GET(request: Request) {
       providers: unavailableProviderStates(environment),
       codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
       claudeModels: claudeCliTargetModels(),
+      vllmModels: vllmTargetModels(),
       mainTargetProvider: "codex_app_server",
       claudeAccount,
       projectPrerequisite: "unknown" satisfies ProjectPrerequisite,
@@ -2200,6 +2220,7 @@ export async function GET(request: Request) {
       ),
       codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
       claudeModels: claudeCliTargetModels(),
+      vllmModels: vllmTargetModels(),
       mainTargetProvider: await mainTargetProviderFor(database.db, projectId),
       claudeAccount,
       projectPrerequisite,
@@ -2209,6 +2230,7 @@ export async function GET(request: Request) {
       providers: unavailableProviderStates(environment),
       codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
       claudeModels: claudeCliTargetModels(),
+      vllmModels: vllmTargetModels(),
       mainTargetProvider: "codex_app_server",
       claudeAccount,
       projectPrerequisite,
@@ -2223,7 +2245,10 @@ async function claudeTargetVerifyAction(
 ): Promise<Response> {
   if (!isSameOriginMutationRequest(request)) {
     return noStoreJson(
-      { outcome: "invalid_request", message: "Permintaan lintas origin ditolak." },
+      {
+        outcome: "invalid_request",
+        message: "Permintaan lintas origin ditolak.",
+      },
       { status: 403 },
     );
   }
@@ -2329,6 +2354,7 @@ async function claudeTargetVerifyAction(
       ),
       codexModels: codexRuntime.status === "ready" ? codexRuntime.models : [],
       claudeModels: claudeCliTargetModels(),
+      vllmModels: vllmTargetModels(),
     });
   } catch {
     return noStoreJson(
@@ -2722,6 +2748,8 @@ export async function POST(request: Request) {
     return runCampusCapabilityCampaign(body);
   if (body.action === "codex-capability-campaign")
     return runCodexCapabilityCampaign(body);
+  if (body.action === "vllm-target-verify")
+    return verifyVllmTarget(request, body);
   if (body.action === "claude-target-verify")
     return claudeTargetVerifyAction(request, body);
   if (
@@ -2952,4 +2980,118 @@ export async function POST(request: Request) {
       unavailableProviderStates(environment),
     ),
   });
+}
+
+function vllmTargetState(
+  projects: CampusProjectRow[],
+  rows: PersistedProviderRow[],
+): ProviderConnectionState {
+  const models = vllmTargetModels();
+  const targets = rows.filter(
+    (row) => row.provider === "vllm_local" && row.role === "target",
+  );
+  const requestedModel =
+    targets.find((row) => models.some((m) => m.id === row.requestedModel))
+      ?.requestedModel ??
+    models[0]?.id ??
+    null;
+  const valid = targets.filter(
+    (row) =>
+      requestedModel &&
+      row.requestedModel === requestedModel &&
+      row.connectionStatus === "verified" &&
+      vllmTargetVerificationMatches(row.capabilitySnapshot, requestedModel),
+  );
+  const verified =
+    projects.length > 0 &&
+    projects.every((project) =>
+      valid.some((row) => row.projectId === project.id),
+    );
+  return {
+    provider: "vllm_local",
+    role: "target",
+    requestedModel,
+    status: !requestedModel
+      ? "unavailable"
+      : verified
+        ? "verified"
+        : "configured_unverified",
+    responseModel: verified ? (valid[0]?.responseModel ?? null) : null,
+    endpointLabel: "Senopati",
+    checkedAt: verified ? (valid[0]?.checkedAt?.toISOString() ?? null) : null,
+    reason: !requestedModel
+      ? "Senopati belum tersedia di server."
+      : verified
+        ? "Senopati siap menjawab pesan."
+        : "Verifikasi Senopati untuk proyek ini.",
+    capabilities: unknownCampusCapabilities("Kemampuan tambahan belum diuji."),
+  };
+}
+
+async function verifyVllmTarget(
+  request: Request,
+  body: Record<string, unknown>,
+) {
+  if (!isSameOriginMutationRequest(request))
+    return noStoreJson({ outcome: "invalid_request" }, { status: 403 });
+  if (
+    typeof body.projectId !== "string" ||
+    !body.projectId ||
+    body.projectId.length > 200 ||
+    typeof body.model !== "string" ||
+    !body.model ||
+    body.model.length > 200
+  )
+    return noStoreJson({ outcome: "invalid_request" }, { status: 400 });
+  const database = databaseOrUnavailable();
+  if ("response" in database) return database.response;
+  try {
+    const [project] = await database.db
+      .select({ id: schema.projects.id })
+      .from(schema.projects)
+      .where(
+        and(
+          eq(schema.projects.id, body.projectId),
+          isNull(schema.projects.deletedAt),
+          eq(schema.projects.targetProvider, "vllm_local"),
+        ),
+      )
+      .limit(1);
+    const client = createVllmTarget(body.model);
+    if (!project || !client)
+      return noStoreJson(
+        {
+          outcome: "model_unavailable",
+          message: "Pilih Senopati di proyek aktif terlebih dahulu.",
+        },
+        { status: 409 },
+      );
+    const receipt = await client.verify(request.signal);
+    await saveCodexReceipt(database.db, [project.id], {
+      provider: "vllm_local",
+      endpointLabel: "Senopati",
+      requestedModel: body.model,
+      status: "verified",
+      ...receipt,
+    });
+    return noStoreJson({
+      outcome: "verified",
+      message: "Senopati siap digunakan.",
+      providers: await providerStates(
+        database.db,
+        campusEnvironment(),
+        undefined,
+        [project],
+      ),
+      vllmModels: vllmTargetModels(),
+    });
+  } catch {
+    return noStoreJson(
+      {
+        outcome: "verification_failed",
+        message: "Senopati belum dapat diverifikasi. Periksa koneksi server.",
+      },
+      { status: 502 },
+    );
+  }
 }

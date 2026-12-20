@@ -78,7 +78,7 @@ export function ControlledEvaluationSetup({
   onStart,
 }: {
   projectId: string | null;
-  targetProvider?: "codex_app_server" | "claude_cli";
+  targetProvider?: import("@promptlab/contracts").TargetProviderId;
   prompts: ControlledPromptOption[];
   models: ControlledModelOption[];
   selectedModelId: string;

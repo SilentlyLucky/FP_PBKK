@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ExternalLink,
@@ -58,6 +59,11 @@ interface SourceSummary {
     }>;
   } | null;
 }
+
+const SourceReader = dynamic(() => import("./source-reader"), {
+  ssr: false,
+  loading: () => <p role="status">Memuat pembaca dokumen</p>,
+});
 
 interface SourceChunkPreview {
   id: string;
@@ -283,7 +289,7 @@ const MAX_PDF_FILE_BYTES = 5_242_880;
 const CONVERTED_DOCUMENT_PATTERN =
   /\.(xlsx|xlsm|ods|csv|tsv|docx|docm|pptx|odt|odp|epub|rtf|html?|json)$/iu;
 const SOURCE_FILE_ACCEPT =
-  ".pdf,.txt,.md,.markdown,.csv,.tsv,.xlsx,.xlsm,.ods,.docx,.docm,.pptx,.odt,.odp,.epub,.rtf,.html,.htm,.json,.xml,.yaml,.yml,.log,text/*,application/pdf";
+  ".pdf,.txt,.md,.markdown,.tex,.py,.js,.ts,.tsx,.jsx,.css,.sql,.sh,.java,.cpp,.csv,.tsv,.xlsx,.xlsm,.ods,.docx,.docm,.pptx,.odt,.odp,.epub,.rtf,.html,.htm,.json,.xml,.yaml,.yml,.log,text/*,application/pdf";
 const KNOWLEDGE_SOURCE_PAGE_SIZE = 25;
 const RELATION_MAP_LIMIT = 16;
 
@@ -551,6 +557,7 @@ export function KnowledgeWorkspace() {
     projectId: string;
     source: SourceDetailPreview;
   } | null>(null);
+  const [reading, setReading] = useState(false);
   const [sourcePreviewBusy, setSourcePreviewBusy] = useState<string | null>(
     null,
   );
@@ -1139,6 +1146,7 @@ export function KnowledgeWorkspace() {
   async function previewSource(source: SourceSummary) {
     if (!activeProjectId) return;
     const projectId = activeProjectId;
+    setReading(false);
     setSourcePreviewBusy(source.id);
     setSourcePreviewError(null);
     try {
@@ -2212,6 +2220,21 @@ export function KnowledgeWorkspace() {
                       Tutup pratinjau
                     </Button>
                   </div>
+                  <Button type="button" onClick={() => setReading(true)}>
+                    Buka dokumen lengkap
+                  </Button>
+                  {reading && activeProjectId && (
+                    <SourceReader
+                      key={
+                        sourcePreview.source.id +
+                        ":" +
+                        sourcePreview.source.version
+                      }
+                      projectId={activeProjectId}
+                      source={sourcePreview.source}
+                      onClose={() => setReading(false)}
+                    />
+                  )}
                   {sourcePreview.source.chunks.slice(0, 5).map((chunk) => (
                     <article
                       className={styles.sourcePreviewChunk}

@@ -15,7 +15,7 @@ type PromptOptimizationCase = Omit<
 export function buildPromptOptimizationRunRequest(input: {
   projectId: string;
   promptVersionId: string;
-  provider?: "codex_app_server" | "claude_cli";
+  provider?: import("@promptlab/contracts").TargetProviderId;
   requestedModel: string;
   reasoningEffort: string | null;
   modelSelection: TargetSelectionMode;

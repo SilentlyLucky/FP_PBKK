@@ -2,7 +2,6 @@
 
 import {
   Activity,
-  ArrowUpRight,
   BookOpenText,
   ChevronsUpDown,
   FlaskConical,
@@ -27,7 +26,6 @@ import {
 } from "react";
 
 import { ResizeHandle } from "@/components/resize-handle";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Menu,
@@ -45,14 +43,6 @@ import {
 import { SidebarContext } from "@/components/sidebar-slot";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { useResizableWidth } from "@/components/use-resizable-width";
-import { PROVIDER_STATUS_REFRESH_EVENT } from "@/lib/provider-status-refresh";
-import type { ProviderConnectionState } from "@promptlab/contracts";
-import {
-  findMainTarget,
-  mainTargetLabel,
-  mainTargetProviderOf,
-  type MainTargetProvider,
-} from "@/lib/main-target";
 
 const navigation = [
   { href: "/workspace", label: "Workspace", icon: MessageSquareText },
@@ -254,71 +244,6 @@ function ProjectLoadStatus() {
   );
 }
 
-function ProviderReadiness() {
-  const { activeProjectId } = useProjectScope();
-  const [codex, setCodex] = useState<ProviderConnectionState | null>(null);
-  const [mainTarget, setMainTarget] =
-    useState<MainTargetProvider>("codex_app_server");
-
-  useEffect(() => {
-    let mounted = true;
-    let latestRequest = 0;
-    const refresh = async () => {
-      const requestId = ++latestRequest;
-      try {
-        const providerUrl = activeProjectId
-          ? `/api/providers?projectId=${encodeURIComponent(activeProjectId)}`
-          : "/api/providers";
-        const response = await fetch(providerUrl, { cache: "no-store" });
-        const result = response.ok
-          ? ((await response.json()) as {
-              providers?: ProviderConnectionState[];
-              mainTargetProvider?: string;
-            })
-          : null;
-        if (mounted && requestId === latestRequest) {
-          const main = mainTargetProviderOf(result);
-          setMainTarget(main);
-          setCodex(findMainTarget(result?.providers, main) ?? null);
-        }
-      } catch {
-        if (mounted && requestId === latestRequest) setCodex(null);
-      }
-    };
-    const handleRefresh = () => void refresh();
-
-    void refresh();
-    window.addEventListener(PROVIDER_STATUS_REFRESH_EVENT, handleRefresh);
-    return () => {
-      mounted = false;
-      window.removeEventListener(PROVIDER_STATUS_REFRESH_EVENT, handleRefresh);
-    };
-  }, [activeProjectId]);
-
-  const ready = codex?.status === "verified";
-  const name = mainTargetLabel(mainTarget);
-  const label = ready
-    ? `${name} siap`
-    : codex?.status === "configured_unverified"
-      ? `${name} belum terverifikasi`
-      : codex?.status === "blocked"
-        ? `${name} diblokir`
-        : `${name} belum tersedia`;
-  return (
-    <Link
-      className="readiness-link"
-      href="/settings"
-      aria-label={`Status model utama ${name}`}
-    >
-      <Badge variant={ready ? "success" : "warning"}>
-        <span className="status-dot" aria-hidden="true" />
-        {label}
-      </Badge>
-      <ArrowUpRight aria-hidden="true" size={14} />
-    </Link>
-  );
-}
-
 function ShellContent({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { activeProject } = useProjectScope();
@@ -508,7 +433,6 @@ function ShellContent({ children }: { children: React.ReactNode }) {
           <div ref={setSlot} className="sidebar-slot" />
           <div className="sidebar-footer">
             <ProjectControls />
-            <ProviderReadiness />
             <ThemeToggle />
           </div>
           {!collapsed ? (

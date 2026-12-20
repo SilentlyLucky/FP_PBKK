@@ -137,7 +137,25 @@
   text-overflow: ellipsis;
 }
 
+.historyItemRow:is(:hover, :focus-within) {
+  border-radius: 10px;
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+  background: var(--hover);
+}
+.historyItemRow .historyItem:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
 .historyItemCopy strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  padding-block: 3px;
   font-weight: 400;
 }
 
@@ -145,7 +163,7 @@
   font-weight: 500;
 }
 
-/* Pesan terakhir dan waktu tersedia lewat atribut title; baris riwayat satu baris. */
+/* Pesan terakhir dan waktu tersedia lewat atribut title; judul maksimal dua baris. */
 .historyItemCopy small,
 .historyItem time {
   display: none;
@@ -1152,7 +1170,8 @@
 }
 
 @media (max-width: 1023px) {
-  .chatMeta {
+  .chatMeta,
+  .crumbSep {
     display: none;
   }
 }
@@ -1197,10 +1216,10 @@
 
   .composerBar {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) 44px;
-    column-gap: 6px;
+    grid-template-columns: 44px 44px minmax(0, 1fr) 44px;
+    column-gap: 4px;
   }
-  .composerBar > :nth-child(2) {
+  .composerBar > div {
     min-width: 0;
     max-width: 100%;
     width: 100%;
@@ -1210,13 +1229,13 @@
     width: 100%;
   }
   .sendButton {
-    grid-area: 1 / 3;
+    grid-area: 1 / 4;
   }
   .composerSpacer {
     display: none;
   }
   .composerBar .pill {
-    grid-area: 2 / 1 / 3 / 4;
+    grid-area: 2 / 1 / 3 / 5;
     justify-self: start;
     max-width: 36%;
     min-width: 0;
@@ -1333,5 +1352,71 @@
     width: 100%;
     grid-column: 1 / -1;
     justify-content: center;
+  }
+}
+
+.historyActions[open] {
+  z-index: 10;
+}
+.historyActions button.pin {
+  color: var(--foreground);
+}
+.historyActions button.pin:hover {
+  background: var(--hover);
+}
+.targetPicker {
+  display: grid;
+  position: relative;
+  align-items: center;
+  min-width: 0;
+}
+.targetPicker select {
+  --select-chevron: none;
+  appearance: none;
+  cursor: pointer;
+  color: var(--foreground);
+  background: var(--surface);
+  border: 1px solid var(--control-boundary);
+  border-radius: 10px;
+  min-height: 42px;
+  width: 100%;
+  padding: 0 34px 0 12px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.targetPicker select:enabled:is(:hover, :focus-visible) {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.targetPicker svg {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.targetPicker select:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.plusButton:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .chatHeaderActions .buttonLabel {
+    display: inline;
+  }
+  .chatHeaderActions {
+    gap: 4px;
+  }
+  .chatHeaderActions button {
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 375px) {
+  .chatHeaderActions .buttonLabel {
+    display: none;
   }
 }

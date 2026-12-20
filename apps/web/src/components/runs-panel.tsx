@@ -64,6 +64,7 @@ function runPurposeLabel(purpose: string): string {
 function runProviderLabel(provider: string): string {
   if (provider === "codex_app_server") return "Codex app-server";
   if (provider === "campus_gateway") return "Gateway kampus";
+  if (provider === "vllm_local") return "Senopati";
   if (provider === "claude_cli") return "Claude Code";
   return provider;
 }

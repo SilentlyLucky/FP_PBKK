@@ -24,6 +24,9 @@ import type { ProviderConnectionState } from "@promptlab/contracts";
 import {
   findMainTarget,
   mainTargetLabel,
+  mainTargetProviderOf,
+  saveMainTarget,
+  targetVerificationRequest,
   type MainTargetProvider,
 } from "@/lib/main-target";
 import pick from "./optimizer-model-picker.module.css";
@@ -86,6 +89,7 @@ function roleLabel(role: ProviderConnectionState["role"]): string {
 interface ProviderApiResult {
   providers?: ProviderConnectionState[];
   codexModels?: Array<{ id: string; displayName: string }>;
+  vllmModels?: Array<{ id: string; displayName: string }>;
   claudeModels?: Array<{ id: string; displayName: string }>;
   mainTargetProvider?: string;
   projectPrerequisite?: ProjectPrerequisite;
@@ -188,6 +192,9 @@ export function ProviderSettings() {
   const [mainTarget, setMainTarget] =
     useState<MainTargetProvider>("codex_app_server");
   const [savingMain, setSavingMain] = useState(false);
+  const [vllmModels, setVllmModels] = useState<
+    Array<{ id: string; displayName: string }>
+  >([]);
   const [claudeModels, setClaudeModels] = useState<
     Array<{ id: string; displayName: string }>
   >([]);
@@ -223,12 +230,8 @@ export function ProviderSettings() {
     if (result.claudeAccount) setClaudeAccount(result.claudeAccount);
     if (result.projectPrerequisite)
       setProjectPrerequisite(result.projectPrerequisite);
-    if (result.mainTargetProvider)
-      setMainTarget(
-        result.mainTargetProvider === "claude_cli"
-          ? "claude_cli"
-          : "codex_app_server",
-      );
+    if (result.mainTargetProvider) setMainTarget(mainTargetProviderOf(result));
+    if (result.vllmModels) setVllmModels(result.vllmModels);
     if (result.codexModels) setCodexModels(result.codexModels);
     if (result.claudeModels) setClaudeModels(result.claudeModels);
   }, []);
@@ -264,7 +267,12 @@ export function ProviderSettings() {
 
   const mainName = mainTargetLabel(mainTarget);
   const mainTargetState = findMainTarget(providers, mainTarget);
-  const mainModels = mainTarget === "claude_cli" ? claudeModels : codexModels;
+  const mainModels =
+    mainTarget === "vllm_local"
+      ? vllmModels
+      : mainTarget === "claude_cli"
+        ? claudeModels
+        : codexModels;
   const selectedMainModel = mainModels.some(
     (model) => model.id === selectedCodexModel,
   )
@@ -304,15 +312,7 @@ export function ProviderSettings() {
     setCodexMessage(null);
     setSavingMain(true);
     try {
-      const response = await fetch(
-        `/api/projects/${encodeURIComponent(activeProjectId)}/target`,
-        {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ provider: next }),
-        },
-      );
-      if (!response.ok) throw new Error("Pilihan model utama gagal disimpan.");
+      await saveMainTarget(activeProjectId, next);
       setCodexMessage(
         `${mainTargetLabel(next)} dipilih sebagai model utama proyek ini.`,
       );
@@ -541,12 +541,15 @@ export function ProviderSettings() {
     setClaudeCode("");
     try {
       const result = await claudeRequest({ action: "claude-login-start" });
-      if (!result.claudeLogin) throw new Error("Login Claude Code gagal dimulai.");
+      if (!result.claudeLogin)
+        throw new Error("Login Claude Code gagal dimulai.");
       setClaudeLogin(result.claudeLogin);
     } catch (cause) {
       setClaudeLogin(undefined);
       setClaudeMessage(
-        cause instanceof Error ? cause.message : "Login Claude Code gagal dimulai.",
+        cause instanceof Error
+          ? cause.message
+          : "Login Claude Code gagal dimulai.",
       );
       setClaudeMessageFailed(true);
     } finally {
@@ -623,11 +626,13 @@ export function ProviderSettings() {
       const response = await fetch("/api/providers", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          action:
-            mainTarget === "claude_cli" ? "claude-target-verify" : "codex-verify",
-          model: selectedMainModel,
-        }),
+        body: JSON.stringify(
+          targetVerificationRequest(
+            mainTarget,
+            selectedMainModel,
+            activeProjectId,
+          ),
+        ),
       });
       const result = (await response.json()) as ProviderApiResult;
       if (result.providers || result.codexModels) applyProviderResult(result);
@@ -715,7 +720,10 @@ export function ProviderSettings() {
                   {mainName} <span aria-hidden="true">/</span>{" "}
                   <code>
                     {mainTargetState?.status === "verified"
-                      ? (mainTargetState.requestedModel ?? "Model belum dipilih")
+                      ? mainTarget === "vllm_local"
+                        ? "Siap"
+                        : (mainTargetState.requestedModel ??
+                          "Model belum dipilih")
                       : "Belum terverifikasi"}
                   </code>
                 </span>
@@ -729,17 +737,22 @@ export function ProviderSettings() {
                     value={mainTarget}
                     onChange={(event) =>
                       void selectMainTarget(
-                        event.target.value === "claude_cli"
-                          ? "claude_cli"
-                          : "codex_app_server",
+                        event.target.value === "vllm_local"
+                          ? "vllm_local"
+                          : event.target.value === "claude_cli"
+                            ? "claude_cli"
+                            : "codex_app_server",
                       )
                     }
                     disabled={savingMain || codexAction !== null}
                   >
+                    <option value="vllm_local">Senopati</option>
                     <option value="codex_app_server">
                       Codex (akun ChatGPT)
                     </option>
-                    <option value="claude_cli">Claude Code (akun Claude)</option>
+                    <option value="claude_cli">
+                      Claude Code (akun Claude)
+                    </option>
                   </select>
                 </div>
                 <div className="field">
@@ -759,13 +772,19 @@ export function ProviderSettings() {
                     {mainModels.length ? (
                       mainModels.map((model) => (
                         <option key={model.id} value={model.id}>
-                          {model.displayName === model.id
-                            ? model.id
-                            : `${model.displayName} (${model.id})`}
+                          {mainTarget === "vllm_local"
+                            ? model.displayName
+                            : model.displayName === model.id
+                              ? model.id
+                              : `${model.displayName} (${model.id})`}
                         </option>
                       ))
                     ) : (
-                      <option value="">Login akun {mainName} dulu</option>
+                      <option value="">
+                        {mainTarget === "vllm_local"
+                          ? "Senopati belum tersedia"
+                          : "Hubungkan akun " + mainName}
+                      </option>
                     )}
                   </select>
                 </div>
@@ -798,9 +817,7 @@ export function ProviderSettings() {
                 </div>
               </div>
               <p className={pick.usageNote}>
-                Verifikasi mengirim satu permintaan kecil memakai kuota akun{" "}
-                {mainTarget === "claude_cli" ? "Claude" : "ChatGPT"}. Model
-                effort dipilih per pesan di Workspace.
+                Verifikasi mengirim satu permintaan singkat ke {mainName}.
               </p>
               {codexMessage ? (
                 <p
