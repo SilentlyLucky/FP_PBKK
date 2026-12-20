@@ -1,3 +1,20 @@
+# Code sandbox for model written code (math TIR, coding tests in Python, C,
+# C++, JavaScript, TypeScript, SQL, Bash and Java). Built with --target
+# sandbox. Kept first so the default build target stays unchanged.
+FROM node:22.23.2-bookworm-slim AS sandbox-node
+
+FROM python:3.13-slim-bookworm AS sandbox
+RUN mkdir -p /usr/share/man/man1 \
+  && apt-get update \
+  && apt-get install --yes --no-install-recommends gcc g++ libc6-dev default-jdk-headless \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=sandbox-node /usr/local/bin/node /usr/local/bin/node
+COPY apps/sandbox/requirements.txt /sandbox/requirements.txt
+RUN pip install --no-cache-dir -r /sandbox/requirements.txt
+COPY apps/sandbox/server.py /sandbox/server.py
+USER 65534:65534
+CMD ["python", "-I", "/sandbox/server.py"]
+
 FROM node:22.23.2-bookworm-slim AS dependencies
 
 ENV NEXT_TELEMETRY_DISABLED=1

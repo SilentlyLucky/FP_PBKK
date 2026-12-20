@@ -87,6 +87,31 @@ export function progressStep(
           ? "Tugas dipahami, mencari di dokumen"
           : "Tugas dipahami",
       );
+    case "solving":
+      return info(
+        data.route === "code" ? "Menulis dan menguji kode" : "Mengerjakan soal",
+      );
+    case "math_attempt":
+      if (data.stepStatus !== "started") return null;
+      return info(
+        data.attempt === "think"
+          ? "Berpikir lebih dalam, bisa beberapa menit"
+          : data.attempt === "C"
+            ? "Jawaban berbeda, mencoba cara ketiga"
+            : "Mengerjakan dengan dua cara",
+      );
+    case "code_attempt":
+      if (data.stepStatus !== "started") return null;
+      return info(
+        data.solverMode === "think"
+          ? "Menulis kode dengan thinking, bisa beberapa menit"
+          : data.solverMode === "repair"
+            ? "Memperbaiki kode"
+            : "Mencoba versi kode lain",
+      );
+    case "math_verdict":
+    case "code_verdict":
+      return info("Menyusun jawaban akhir");
     case "planning":
       return info("Memeriksa permintaan Anda");
     case "optimizer_decision":

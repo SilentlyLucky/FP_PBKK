@@ -38,6 +38,10 @@ function spec(overrides: Partial<PahamiSpec> = {}): PahamiSpec {
     confidence: 0.9,
     clarify_question: null,
     language: "indonesian",
+    program_language: "none",
+    entry_point: null,
+    test_io: [],
+    test_asserts: [],
     ...overrides,
   };
 }
@@ -338,5 +342,145 @@ describe("runWorkspaceV4", () => {
   it("fails when the answer is empty", async () => {
     const { run } = harness(JSON.stringify(spec()), { answer: "   " });
     await expect(run()).rejects.toThrow("WORKSPACE_CHAT_ANSWER_MISSING");
+  });
+});
+
+describe("code task guards", () => {
+  it("settles the program language from the message", async () => {
+    const { namedProgramLanguage } = await import("./workspace-v4.ts");
+    expect(
+      namedProgramLanguage("Tulis fungsi JavaScript debounce(fn, ms)."),
+    ).toBe("javascript");
+    expect(namedProgramLanguage("Write it in C++ please")).toBe("cpp");
+    expect(namedProgramLanguage("Buat program dalam bahasa C")).toBe("c");
+    expect(namedProgramLanguage("Tulis query SQL untuk tabel orders")).toBe(
+      "sql",
+    );
+    expect(namedProgramLanguage("Pakai Node.js saja")).toBe("javascript");
+    expect(namedProgramLanguage("Write it in TypeScript")).toBe("typescript");
+    expect(namedProgramLanguage("Java class untuk stack")).toBe("java");
+    expect(namedProgramLanguage("Tulis dalam bahasa Go")).toBe("other");
+    expect(namedProgramLanguage("Buat program Python, bukan Java")).toBe(
+      "python",
+    );
+    expect(
+      namedProgramLanguage("Tulis fungsi second_largest(nums)"),
+    ).toBeNull();
+  });
+
+  it("drops stdin examples for a function task and follows a named language", () => {
+    const normalized = normalizePahamiSpec(
+      spec({
+        route: "code",
+        program_language: "python",
+        entry_point: "second_largest",
+        test_io: [{ input: "[5, 5]", output: "None" }],
+        test_asserts: ["assert second_largest([5, 5]) is None"],
+      }),
+      { hasSources: false, current: "Tulis fungsi second_largest" },
+    );
+    expect(normalized.test_io).toEqual([]);
+    expect(normalized.test_asserts).toHaveLength(1);
+    expect(
+      normalizePahamiSpec(spec({ route: "code", program_language: "python" }), {
+        hasSources: false,
+        current: "Tulis fungsi Rust untuk debounce",
+      }).program_language,
+    ).toBe("other");
+  });
+});
+
+describe("benchmark solvers in the flow", () => {
+  const codePrompt =
+    "Permintaan pengguna saat ini:\nPerbaiki is_prime. Contoh: is_prime(9) harus False.";
+  function solverHarness(routerSpec: PahamiSpec, examples: string) {
+    const requests: V4ModelRequest[] = [];
+    const tasks: unknown[] = [];
+    const answer = {
+      text: "```python\ndef is_prime(n): ...\n```",
+      badge: "Lolos contoh",
+      source: "think",
+      executed: true,
+      modelCalls: 1,
+      attempts: [],
+    };
+    const run = (text = codePrompt) =>
+      runWorkspaceV4({
+        promptText: text,
+        sourceNames: [],
+        answerMode: "auto",
+        outputBudget: 1536,
+        solvers: {
+          math: async (problem) => {
+            tasks.push({ math: problem });
+            return { ...answer, badge: "Terverifikasi" };
+          },
+          code: async (task) => {
+            tasks.push(task);
+            return answer;
+          },
+          codeWithoutExecution: async () => answer,
+        },
+        complete: async (request) => {
+          requests.push(request);
+          return {
+            text:
+              request.jsonSchemaName === "code_examples"
+                ? examples
+                : JSON.stringify(routerSpec),
+          };
+        },
+        search: async () => ({ text: null, evidenceCount: 0 }),
+        emit: async () => undefined,
+      });
+    return { run, requests, tasks };
+  }
+
+  it("asks for the examples when the router left them out", async () => {
+    const h = solverHarness(
+      spec({
+        route: "code",
+        program_language: "python",
+        entry_point: "is_prime",
+      }),
+      JSON.stringify({
+        entry_point: "is_prime",
+        test_io: [],
+        test_asserts: ["assert is_prime(9) == False"],
+      }),
+    );
+    const result = await h.run();
+    expect(h.requests.map((r) => r.jsonSchemaName)).toEqual([
+      "pahami_task_spec",
+      "code_examples",
+    ]);
+    expect(h.tasks[0]).toMatchObject({
+      entryPoint: "is_prime",
+      asserts: ["assert is_prime(9) == False"],
+      skipThinking: false,
+    });
+    expect(result.outcome === "answered" && result.solver?.badge).toBe(
+      "Lolos contoh",
+    );
+  });
+
+  it("sends math to the solver with the language note", async () => {
+    const h = solverHarness(spec({ route: "math", language: "english" }), "{}");
+    await h.run("Permintaan pengguna saat ini:\nSolve x^2 = 4");
+    expect(h.tasks[0]).toEqual({
+      math: "Solve x^2 = 4\n\nWrite the explanation in English.",
+    });
+  });
+});
+
+describe("example lines", () => {
+  it("joins input_lines and output_lines from the model JSON", () => {
+    const parsed = parsePahamiSpec(
+      JSON.stringify({
+        ...spec({ route: "code", program_language: "bash" }),
+        test_io: [{ input_lines: ["a", "b", "c"], output_lines: ["3"] }],
+      }),
+    );
+    expect(parsed?.test_io).toEqual([{ input: "a\nb\nc", output: "3" }]);
   });
 });
