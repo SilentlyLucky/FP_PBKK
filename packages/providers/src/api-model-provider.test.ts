@@ -306,6 +306,62 @@ describe("API model provider JSON adapters", () => {
     });
   });
 
+  it("sends model card sampling controls and a named schema to vLLM", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith("/tokenize")) {
+        return new Response(JSON.stringify({ count: 10 }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl-vllm-3",
+          model: "Qwen/Qwen3.5-9B",
+          choices: [
+            {
+              message: { role: "assistant", content: "{}" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 1 },
+        }),
+        { status: 200 },
+      );
+    });
+    const adapter = new ApiModelProvider("vllm_local", "", {
+      fetchImpl,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      allowedModels: ["Qwen/Qwen3.5-9B"],
+    });
+    const schema = {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    };
+
+    await adapter.complete({
+      ...request("Qwen/Qwen3.5-9B"),
+      temperature: 0.2,
+      topP: 0.8,
+      topK: 20,
+      presencePenalty: 0,
+      seed: 7,
+      jsonSchema: schema,
+      jsonSchemaName: "pahami_task_spec",
+    });
+    const [, init] = fetchImpl.mock.calls[1]!;
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      temperature: 0.2,
+      top_p: 0.8,
+      top_k: 20,
+      presence_penalty: 0,
+      seed: 7,
+    });
+    expect(body.response_format).toEqual({
+      type: "json_schema",
+      json_schema: { name: "pahami_task_spec", schema, strict: true },
+    });
+  });
+
   it.each(cases)(
     "uses the native $provider request and maps its response",
     async (entry) => {

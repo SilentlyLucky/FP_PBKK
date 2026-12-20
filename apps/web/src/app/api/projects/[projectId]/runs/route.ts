@@ -1,6 +1,5 @@
 import {
   IdSchema,
-  OptimizerProviderIdSchema,
   RunCreateSchema,
   SOURCE_RETRIEVAL_PROVIDER_IDS,
   TargetProviderIdSchema,
@@ -21,31 +20,22 @@ import {
   providerPurposePolicy,
 } from "@promptlab/providers/policy";
 import {
-  claudeCliTargetVerificationMatches,
   vllmTargetVerificationMatches,
   optimizerCredentialFingerprintFromEnvironment,
   optimizerCredentialFingerprintFromSnapshot,
   optimizerModelIsConfigured,
   optimizerProviderStatusesFromEnvironment,
 } from "@promptlab/providers";
-import { codexVerificationMatchesConfiguration } from "@promptlab/providers/codex";
-import {
-  campusCredentialFingerprint,
-  campusCredentialFingerprintFromSnapshot,
-  campusVerificationMatchesConfiguration,
-} from "@promptlab/providers/campus-verification";
 import {
   isControlledEvaluationConfigurationValid,
   sha256Text,
 } from "@promptlab/agent";
 
 import { databaseOrUnavailable, parseRouteId, safeApiFailure } from "@/lib/api";
-import { parseCodexFileDraftPrompt } from "@/lib/codex-file-draft";
 import {
   optimizerVerificationIsCurrent,
   verifyOptimizerConnectionNow,
 } from "@/lib/server/optimizer-verify";
-import { getServerLocalWorkspaceRuntime } from "@/lib/local-workspace";
 
 export const runtime = "nodejs";
 
@@ -190,7 +180,7 @@ export async function POST(
       {
         error: "WORKSPACE_CHAT_TARGET_REQUIRED",
         message:
-          "Pilih model utama terverifikasi di Pengaturan sebelum menjalankan Workspace chat.",
+          "Verifikasi Senopati di Pengaturan sebelum menjalankan Workspace chat.",
       },
       { status: 409 },
     );
@@ -243,18 +233,27 @@ export async function POST(
       { error: "INVALID_RETRIEVAL_SNAPSHOT_SELECTION" },
       { status: 400 },
     );
-  const fileDraftIntent = parsed.data.intent === "workspace_file_draft";
-  if (
-    fileDraftIntent &&
-    (retrieval.strategy !== "lexical" ||
-      sourceIds.length > 0 ||
-      retrieval.snapshotId)
-  ) {
+  // PromptLab hanya memakai Senopati. Draf file Codex sudah dihapus.
+  if (parsed.data.intent === "workspace_file_draft")
     return Response.json(
-      { error: "WORKSPACE_FILE_DRAFT_RETRIEVAL_FORBIDDEN" },
-      { status: 400 },
+      {
+        error: "WORKSPACE_FILE_DRAFT_REMOVED",
+        message: "Draf file dengan Codex sudah tidak tersedia.",
+      },
+      { status: 410 },
     );
-  }
+  if (
+    parsed.data.provider !== "vllm_local" ||
+    (parsed.data.workspaceChat?.target?.provider ?? "vllm_local") !==
+      "vllm_local"
+  )
+    return Response.json(
+      {
+        error: "PROVIDER_REMOVED",
+        message: "PromptLab hanya menjalankan prompt dengan Senopati.",
+      },
+      { status: 409 },
+    );
   if (
     (retrieval.strategy === "graph" && sourceIds.length === 0) ||
     (retrieval.snapshotId && retrieval.strategy !== "graph")
@@ -304,21 +303,16 @@ export async function POST(
     if (!projectOptimizerSettings)
       return Response.json({ error: "PROJECT_NOT_FOUND" }, { status: 404 });
     const optimizerStatuses = optimizerProviderStatusesFromEnvironment();
-    const savedOptimizerProvider = OptimizerProviderIdSchema.parse(
-      projectOptimizerSettings.optimizerProvider,
-    );
-    const savedOptimizerStatus = optimizerStatuses.find(
-      (item) => item.provider === savedOptimizerProvider,
-    );
-    const optimizerProvider: OptimizerProviderId = fileDraftIntent
-      ? "campus_gateway"
-      : savedOptimizerProvider;
-    const optimizerModel = fileDraftIntent
-      ? process.env.PROMPTLAB_CAMPUS_MODEL?.trim() || null
-      : (projectOptimizerSettings.optimizerModel ??
-        (optimizerProvider === savedOptimizerProvider
-          ? (savedOptimizerStatus?.defaultModel ?? null)
-          : null));
+    // Senopati is the only provider. A project row that still stores an old
+    // optimizer provider is treated as Senopati with its default model.
+    const optimizerProvider: OptimizerProviderId = "vllm_local";
+    const optimizerModel =
+      (projectOptimizerSettings.optimizerProvider === optimizerProvider
+        ? projectOptimizerSettings.optimizerModel
+        : null) ??
+      optimizerStatuses.find((item) => item.provider === optimizerProvider)
+        ?.defaultModel ??
+      null;
     if (
       parsed.data.intent === "workspace_chat" &&
       (parsed.data.provider !== optimizerProvider ||
@@ -352,47 +346,6 @@ export async function POST(
         { error: "PROMPT_VERSION_NOT_FOUND" },
         { status: 404 },
       );
-
-    if (parsed.data.intent === "workspace_file_draft") {
-      const fileDraft = parsed.data.workspaceFileDraft!;
-      const parsedFileDraftPrompt = parseCodexFileDraftPrompt(
-        promptVersion.text,
-      );
-      if (
-        !parsedFileDraftPrompt ||
-        sha256Text(parsedFileDraftPrompt.fileText) !== fileDraft.snapshotHash
-      ) {
-        return Response.json(
-          { error: "WORKSPACE_FILE_DRAFT_INTENT_INVALID" },
-          { status: 409 },
-        );
-      }
-      let contextVerified = false;
-      try {
-        const runtime = await getServerLocalWorkspaceRuntime();
-        if (
-          runtime.kind === "available" &&
-          runtime.gateway.isProjectConfigured(projectId)
-        ) {
-          contextVerified = await runtime.gateway.verifyFileDraftRunContext({
-            projectId,
-            readGrantId: fileDraft.readGrantId,
-            writeGrantId: fileDraft.writeGrantId,
-            relativePath: fileDraft.path,
-            snapshotHash: fileDraft.snapshotHash,
-            fileText: parsedFileDraftPrompt.fileText,
-          });
-        }
-      } catch {
-        contextVerified = false;
-      }
-      if (!contextVerified) {
-        return Response.json(
-          { error: "WORKSPACE_FILE_DRAFT_CONTEXT_UNVERIFIED" },
-          { status: 409 },
-        );
-      }
-    }
 
     if (parsed.data.controlledEvaluation) {
       const controlled = parsed.data.controlledEvaluation;
@@ -686,7 +639,6 @@ export async function POST(
     // before deciding readiness. Costs one tiny request only when stale.
     if (
       (Boolean(parsed.data.optimization) ||
-        fileDraftIntent ||
         parsed.data.intent === "workspace_chat") &&
       optimizerModel &&
       providerPurposePolicy(optimizerProvider, "optimizer").executable &&
@@ -742,46 +694,18 @@ export async function POST(
       )
       .limit(1);
 
-    const mainOptimizerProvider = OptimizerProviderIdSchema.safeParse(
-      parsed.data.provider,
-    );
-    const expectedCredentialFingerprint = mainOptimizerProvider.success
-      ? optimizerCredentialFingerprintFromEnvironment(
-          mainOptimizerProvider.data,
-        )
-      : parsed.data.provider === "campus_gateway" &&
-          process.env.PROMPTLAB_CAMPUS_API_KEY?.trim()
-        ? campusCredentialFingerprint(
-            process.env.PROMPTLAB_CAMPUS_API_KEY.trim(),
-          )
-        : null;
-    const envConfigured = mainOptimizerProvider.success
-      ? optimizerModelIsConfigured(
-          mainOptimizerProvider.data,
+    const expectedCredentialFingerprint =
+      optimizerCredentialFingerprintFromEnvironment(parsed.data.provider);
+    const envConfigured =
+      optimizerModelIsConfigured(
+        parsed.data.provider,
+        parsed.data.requestedModel,
+      ) &&
+      (parsed.data.purpose !== "target" ||
+        vllmTargetVerificationMatches(
+          connection?.capabilitySnapshot,
           parsed.data.requestedModel,
-        ) &&
-        (parsed.data.provider !== "vllm_local" ||
-          parsed.data.purpose !== "target" ||
-          vllmTargetVerificationMatches(
-            connection?.capabilitySnapshot,
-            parsed.data.requestedModel,
-          )) &&
-        (parsed.data.provider !== "claude_cli" ||
-          parsed.data.purpose !== "target" ||
-          claudeCliTargetVerificationMatches(
-            connection?.capabilitySnapshot,
-            parsed.data.requestedModel,
-          ))
-      : parsed.data.provider === "campus_gateway"
-        ? Boolean(
-            process.env.PROMPTLAB_CAMPUS_API_KEY?.trim() &&
-            process.env.PROMPTLAB_CAMPUS_MODEL?.trim(),
-          )
-        : parsed.data.provider === "codex_app_server" &&
-          codexVerificationMatchesConfiguration(
-            connection?.capabilitySnapshot,
-            parsed.data.requestedModel,
-          );
+        ));
     const connectionMatches = providerConnectionMatchesPolicy(
       parsed.data.provider,
       parsed.data.requestedModel,
@@ -789,13 +713,9 @@ export async function POST(
       connection
         ? {
             ...connection,
-            credentialFingerprint:
-              optimizerCredentialFingerprintFromSnapshot(
-                connection.capabilitySnapshot,
-              ) ??
-              campusCredentialFingerprintFromSnapshot(
-                connection.capabilitySnapshot,
-              ),
+            credentialFingerprint: optimizerCredentialFingerprintFromSnapshot(
+              connection.capabilitySnapshot,
+            ),
           }
         : connection,
       expectedCredentialFingerprint,
@@ -816,7 +736,6 @@ export async function POST(
     } | null = null;
     const needsVerifiedOptimizer =
       Boolean(parsed.data.optimization) ||
-      fileDraftIntent ||
       parsed.data.intent === "workspace_chat";
     if (needsVerifiedOptimizer) {
       const selectedOptimizerModel = optimizerModel;
@@ -857,50 +776,32 @@ export async function POST(
         optimizerConnection
           ? {
               ...optimizerConnection,
-              credentialFingerprint:
-                optimizerCredentialFingerprintFromSnapshot(
-                  optimizerConnection.capabilitySnapshot,
-                ) ??
-                campusCredentialFingerprintFromSnapshot(
-                  optimizerConnection.capabilitySnapshot,
-                ),
+              credentialFingerprint: optimizerCredentialFingerprintFromSnapshot(
+                optimizerConnection.capabilitySnapshot,
+              ),
             }
           : optimizerConnection,
         optimizerFingerprint,
       );
-      const optimizerVerificationMatches =
-        optimizerProvider === "campus_gateway"
-          ? Boolean(
-              optimizerFingerprint &&
-              selectedOptimizerModel &&
-              campusVerificationMatchesConfiguration(
-                optimizerConnection?.capabilitySnapshot,
-                {
-                  apiKey: process.env.PROMPTLAB_CAMPUS_API_KEY!.trim(),
-                  requestedModel: selectedOptimizerModel,
-                },
-              ),
-            )
-          : (() => {
-              const snapshot = optimizerConnection?.capabilitySnapshot;
-              const verification =
-                typeof snapshot === "object" &&
-                snapshot !== null &&
-                !Array.isArray(snapshot) &&
-                typeof (snapshot as Record<string, unknown>)
-                  .optimizerVerification === "object" &&
-                (snapshot as Record<string, unknown>).optimizerVerification !==
-                  null
-                  ? ((snapshot as Record<string, unknown>)
-                      .optimizerVerification as Record<string, unknown>)
-                  : null;
-              return Boolean(
-                verification?.status === "verified" &&
-                verification.provider === optimizerProvider &&
-                verification.requestedModel === selectedOptimizerModel &&
-                verification.credentialFingerprint === optimizerFingerprint,
-              );
-            })();
+      const optimizerVerificationMatches = (() => {
+        const snapshot = optimizerConnection?.capabilitySnapshot;
+        const verification =
+          typeof snapshot === "object" &&
+          snapshot !== null &&
+          !Array.isArray(snapshot) &&
+          typeof (snapshot as Record<string, unknown>).optimizerVerification ===
+            "object" &&
+          (snapshot as Record<string, unknown>).optimizerVerification !== null
+            ? ((snapshot as Record<string, unknown>)
+                .optimizerVerification as Record<string, unknown>)
+            : null;
+        return Boolean(
+          verification?.status === "verified" &&
+          verification.provider === optimizerProvider &&
+          verification.requestedModel === selectedOptimizerModel &&
+          verification.credentialFingerprint === optimizerFingerprint,
+        );
+      })();
       optimizerReady = Boolean(
         optimizerPolicy.executable &&
         optimizerFingerprint &&
@@ -932,7 +833,7 @@ export async function POST(
     } | null = null;
     if (parsed.data.workspaceChat?.target) {
       const selectedTargetProvider: TargetProviderId =
-        parsed.data.workspaceChat.target.provider ?? "codex_app_server";
+        parsed.data.workspaceChat.target.provider ?? "vllm_local";
       const targetPolicy = providerPurposePolicy(
         selectedTargetProvider,
         "target",
@@ -964,20 +865,10 @@ export async function POST(
           targetPolicy,
           workspaceTargetConnection,
         ) &&
-        (selectedTargetProvider === "vllm_local"
-          ? vllmTargetVerificationMatches(
-              workspaceTargetConnection.capabilitySnapshot,
-              selectedTarget.requestedModel,
-            )
-          : selectedTargetProvider === "claude_cli"
-            ? claudeCliTargetVerificationMatches(
-                workspaceTargetConnection.capabilitySnapshot,
-                selectedTarget.requestedModel,
-              )
-            : codexVerificationMatchesConfiguration(
-                workspaceTargetConnection.capabilitySnapshot,
-                selectedTarget.requestedModel,
-              ))
+        vllmTargetVerificationMatches(
+          workspaceTargetConnection.capabilitySnapshot,
+          selectedTarget.requestedModel,
+        )
       ) {
         workspaceChatTarget = {
           provider: selectedTargetProvider,
@@ -992,7 +883,7 @@ export async function POST(
           {
             error: "WORKSPACE_CHAT_TARGET_UNVERIFIED",
             message:
-              "Model utama berubah sejak dipilih. Perbarui koneksi di Pengaturan sebelum mengirim pesan ini.",
+              "Senopati berubah sejak diverifikasi. Perbarui koneksi di Pengaturan sebelum mengirim pesan ini.",
           },
           { status: 409 },
         );

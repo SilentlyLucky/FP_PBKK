@@ -1,12 +1,11 @@
 "use client";
 
 import {
+  MAIN_TARGET,
+  MAIN_TARGET_NAME,
   findMainTarget,
-  mainTargetLabel,
-  saveMainTarget,
+  historicTargetLabel,
   mainTargetModels,
-  mainTargetProviderOf,
-  type MainTargetProvider,
 } from "@/lib/main-target";
 import {
   MAX_WORKSPACE_SELECTED_SOURCE_IDS,
@@ -16,7 +15,6 @@ import {
   ArrowUp,
   ArrowUpRight,
   Eye,
-  ChevronDown,
   Pin,
   Ellipsis,
   FolderOpen,
@@ -64,13 +62,9 @@ import {
   type KnowledgeSourceSummary,
   useKnowledgeSourcePage,
 } from "@/components/knowledge-source-page";
-import { LocalFileReview } from "@/components/local-file-review";
 import { LocalSourceBrowser } from "@/components/local-source-browser";
 import { ResizeHandle } from "@/components/resize-handle";
-import {
-  OptimizerModelQuickPicker,
-  useOptimizerSettings,
-} from "@/components/optimizer-model-picker";
+import { useOptimizerSettings } from "@/components/optimizer-model-picker";
 import { useSidebar } from "@/components/sidebar-slot";
 import { useResizableWidth } from "@/components/use-resizable-width";
 import {
@@ -110,14 +104,7 @@ import styles from "./workspace-conversation.module.css";
 
 interface ProviderPayload {
   providers?: ProviderConnectionState[];
-  mainTargetProvider?: string;
-  claudeModels?: Array<{
-    id: string;
-    displayName: string;
-    supportedReasoningEfforts?: string[];
-    defaultReasoningEffort?: string | null;
-  }>;
-  codexModels?: Array<{
+  vllmModels?: Array<{
     id: string;
     displayName: string;
     supportedReasoningEfforts?: string[];
@@ -128,8 +115,7 @@ interface ProviderPayload {
 interface ProviderSnapshot {
   projectId: string;
   providers: ProviderConnectionState[];
-  mainTarget: MainTargetProvider;
-  codexModels: NonNullable<ProviderPayload["codexModels"]>;
+  codexModels: NonNullable<ProviderPayload["vllmModels"]>;
   error: string | null;
 }
 
@@ -152,7 +138,7 @@ interface ConversationHistorySnapshot {
 
 const emptyWorkspaceConversations: WorkspaceConversation[] = [];
 const emptyProviderConnections: ProviderConnectionState[] = [];
-const emptyCodexModels: NonNullable<ProviderPayload["codexModels"]> = [];
+const emptyCodexModels: NonNullable<ProviderPayload["vllmModels"]> = [];
 const emptyKnowledgeSources: KnowledgeSource[] = [];
 const getServerConversationsSnapshot = () => emptyWorkspaceConversations;
 const getServerActiveConversationSnapshot = () => null;
@@ -218,27 +204,6 @@ const preferenceOptions: ComposerChoiceOption[] = [
   { value: "balanced", label: "Seimbang" },
   { value: "quality", label: "Mendalam" },
 ];
-
-const THINKING_STANDARD_VALUE = "__standar__";
-
-function thinkingEffortLabel(effort: string): string {
-  switch (effort) {
-    case "minimal":
-      return "Minimal";
-    case "low":
-      return "Rendah";
-    case "medium":
-      return "Seimbang";
-    case "high":
-      return "Mendalam";
-    case "xhigh":
-      return "Sangat tinggi";
-    case "max":
-      return "Maksimal";
-    default:
-      return effort.replace(/[_-]+/gu, " ");
-  }
-}
 
 function shortText(value: string, length = 56): string {
   const normalized = value.trim().replace(/\s+/gu, " ");
@@ -307,8 +272,6 @@ export function WorkspaceConversation() {
   const optimizerSettingsState = useOptimizerSettings(activeProjectId);
   const optimizerSettings = optimizerSettingsState.data;
   const knowledgeSourcePage = useKnowledgeSourcePage(activeProjectId);
-  const [targetRevision, setTargetRevision] = useState(0);
-  const [savingTarget, setSavingTarget] = useState(false);
   const [providerSnapshot, setProviderSnapshot] =
     useState<ProviderSnapshot | null>(null);
   const [sourceSnapshot, setSourceSnapshot] = useState<SourceSnapshot | null>(
@@ -411,7 +374,6 @@ export function WorkspaceConversation() {
     edge: "left",
   });
   const [workspaceAccessOpen, setWorkspaceAccessOpen] = useState(false);
-  const [fileReviewOpen, setFileReviewOpen] = useState(false);
   const [conversationSearch, setConversationSearch] = useState("");
   const composerRef = useRef<HTMLFormElement>(null);
   const conversationWriteQueueRef = useRef(new Map<string, Promise<void>>());
@@ -447,9 +409,6 @@ export function WorkspaceConversation() {
   const providers =
     currentProviderSnapshot?.providers ?? emptyProviderConnections;
   const codexModels = currentProviderSnapshot?.codexModels ?? emptyCodexModels;
-  const mainTarget: MainTargetProvider =
-    currentProviderSnapshot?.mainTarget ?? "codex_app_server";
-  const mainName = mainTargetLabel(mainTarget);
   const pageSources = knowledgeSourcePage.sources;
   const providerError = currentProviderSnapshot?.error ?? null;
   const providerLoading = Boolean(activeProjectId) && !currentProviderSnapshot;
@@ -613,75 +572,11 @@ export function WorkspaceConversation() {
     activeConversation?.turns.find((turn) =>
       isConversationTurnBlocking(turn.status, turn.followUpWithoutResult),
     ) ?? null;
-  const selectedProviderModel = codexModels.find(
-    (model) =>
-      model.id ===
-      providers.find(
-        (provider) =>
-          provider.provider === mainTarget &&
-          provider.role === "target" &&
-          provider.status === "verified",
-      )?.requestedModel,
-  );
-  const supportedThinkingEfforts =
-    selectedProviderModel?.supportedReasoningEfforts ?? [];
-  const savedThinkingEffort =
-    mainTarget === "vllm_local"
-      ? answerMode === "auto"
-        ? null
-        : answerMode
-      : (activeConversation?.reasoningEffort ??
-        pendingSettings.reasoningEffort);
+  // Senopati memakai Cara menjawab proyek (Otomatis, Cepat, atau Berpikir).
   const selectedThinkingEffortMode =
-    mainTarget === "vllm_local"
-      ? answerMode === "auto"
-        ? "auto"
-        : "selected"
-      : (activeConversation?.reasoningEffortMode ??
-        pendingSettings.reasoningEffortMode);
-  const selectedThinkingEffort =
-    selectedThinkingEffortMode !== "auto" && savedThinkingEffort
-      ? savedThinkingEffort
-      : "";
-  const selectedThinkingEffortUnavailable =
-    selectedThinkingEffort &&
-    !supportedThinkingEfforts.includes(selectedThinkingEffort)
-      ? selectedThinkingEffort
-      : null;
-  const selectedThinkingValue =
-    selectedThinkingEffortMode === "auto" ? "auto" : selectedThinkingEffort;
-  const defaultThinkingEffort =
-    selectedProviderModel?.defaultReasoningEffort &&
-    supportedThinkingEfforts.includes(
-      selectedProviderModel.defaultReasoningEffort,
-    )
-      ? selectedProviderModel.defaultReasoningEffort
-      : undefined;
-  const thinkingOptions: ComposerChoiceOption[] = [
-    { value: "auto", label: "Otomatis" },
-    {
-      value: THINKING_STANDARD_VALUE,
-      label: `Standar${
-        defaultThinkingEffort
-          ? ` · ${thinkingEffortLabel(defaultThinkingEffort)}`
-          : ""
-      }`,
-    },
-    ...(selectedThinkingEffortUnavailable
-      ? [
-          {
-            value: selectedThinkingEffortUnavailable,
-            label: `${thinkingEffortLabel(selectedThinkingEffortUnavailable)} · tidak didukung model saat ini`,
-            disabled: true,
-          },
-        ]
-      : []),
-    ...supportedThinkingEfforts.map((effort) => ({
-      value: effort,
-      label: thinkingEffortLabel(effort),
-    })),
-  ];
-  const codexTarget = findMainTarget(providers, mainTarget);
+    answerMode === "auto" ? ("auto" as const) : ("selected" as const);
+  const selectedThinkingEffort = answerMode === "auto" ? "" : answerMode;
+  const codexTarget = findMainTarget(providers);
   const codexModel = codexModels.find(
     (model) => model.id === codexTarget?.requestedModel,
   );
@@ -756,7 +651,6 @@ export function WorkspaceConversation() {
         setProviderSnapshot({
           projectId,
           providers: data.providers ?? [],
-          mainTarget: mainTargetProviderOf(data),
           codexModels: mainTargetModels(data),
           error: null,
         });
@@ -766,7 +660,6 @@ export function WorkspaceConversation() {
           setProviderSnapshot({
             projectId,
             providers: [],
-            mainTarget: "codex_app_server",
             codexModels: [],
             error:
               cause instanceof Error
@@ -780,27 +673,7 @@ export function WorkspaceConversation() {
       current = false;
       controller.abort();
     };
-  }, [activeProjectId, targetRevision]);
-  async function switchTarget(next: MainTargetProvider) {
-    if (
-      !activeProjectId ||
-      savingTarget ||
-      sending ||
-      blockingTurn ||
-      next === mainTarget
-    )
-      return;
-    setSavingTarget(true);
-    try {
-      await saveMainTarget(activeProjectId, next);
-      setProviderSnapshot(null);
-      setTargetRevision((v) => v + 1);
-    } catch {
-      setSendError("Model utama gagal diubah. Coba lagi.");
-    } finally {
-      setSavingTarget(false);
-    }
-  }
+  }, [activeProjectId]);
 
   useEffect(() => {
     if (!activeProjectId) return;
@@ -1092,28 +965,6 @@ export function WorkspaceConversation() {
         preference: value,
         reasoningEffort: pendingSettings.reasoningEffort,
         reasoningEffortMode: pendingSettings.reasoningEffortMode,
-        retrievalStrategy: selectedRetrievalStrategy,
-        sourceIds: selectedSourceIds,
-      });
-    }
-  }
-
-  function updateThinkingEffort(value: string) {
-    const mode = value === "auto" ? "auto" : "selected";
-    const effort = mode === "auto" ? null : value || null;
-    if (activeConversation) {
-      commitConversation({
-        ...activeConversation,
-        reasoningEffort: effort,
-        reasoningEffortMode: mode,
-        updatedAt: new Date().toISOString(),
-      });
-    } else {
-      setNewConversationSettings({
-        projectId: activeProjectId,
-        preference,
-        reasoningEffort: effort,
-        reasoningEffortMode: mode,
         retrievalStrategy: selectedRetrievalStrategy,
         sourceIds: selectedSourceIds,
       });
@@ -1471,7 +1322,6 @@ export function WorkspaceConversation() {
     if (
       !userText ||
       !activeProjectId ||
-      savingTarget ||
       !optimizerReady ||
       !codexTargetReady ||
       sendingRef.current
@@ -1546,7 +1396,7 @@ export function WorkspaceConversation() {
             newConversation(
               preference,
               selectedSourceIds,
-              savedThinkingEffort,
+              selectedThinkingEffort || null,
               selectedThinkingEffortMode,
               selectedRetrievalStrategy,
             );
@@ -1605,7 +1455,7 @@ export function WorkspaceConversation() {
             promptId: null,
             promptVersionId: null,
             promptText,
-            targetProvider: mainTarget,
+            targetProvider: MAIN_TARGET,
             provider: optimizerSelection?.provider ?? null,
             requestedModel: optimizerSelection?.model ?? null,
             runCreateRequest: null,
@@ -1692,12 +1542,7 @@ export function WorkspaceConversation() {
               "Prompt belum dijalankan karena riwayat tidak dapat disimpan ke database.",
             );
           }
-          const targetReasoningEffort =
-            selectedThinkingEffortMode !== "auto" && selectedThinkingEffort
-              ? selectedThinkingEffort
-              : selectedThinkingEffortMode === "auto"
-                ? null
-                : (defaultThinkingEffort ?? null);
+          const targetReasoningEffort = selectedThinkingEffort || null;
           pendingRunRequest = {
             projectId: activeProjectId,
             promptVersionId: savedPrompt.versionId,
@@ -1714,7 +1559,7 @@ export function WorkspaceConversation() {
               format: "promptlab-workspace-chat-v1",
               target: codexTargetReady
                 ? {
-                    provider: mainTarget,
+                    provider: MAIN_TARGET,
                     requestedModel: codexTarget!.requestedModel!,
                     reasoningEffort: targetReasoningEffort,
                     reasoningEffortMode: selectedThinkingEffortMode,
@@ -2017,7 +1862,6 @@ export function WorkspaceConversation() {
   }
 
   const composerDisabled =
-    savingTarget ||
     !activeProjectId ||
     conversationHistoryStatus !== "ready" ||
     sending ||
@@ -2300,36 +2144,7 @@ export function WorkspaceConversation() {
               >
                 <MenuIcon size={20} />
               </button>
-              <label className={styles.targetPicker}>
-                <select
-                  aria-label="Model utama proyek"
-                  value={currentProviderSnapshot ? mainTarget : ""}
-                  disabled={
-                    !activeProjectId ||
-                    savingTarget ||
-                    sending ||
-                    Boolean(blockingTurn) ||
-                    !currentProviderSnapshot
-                  }
-                  onChange={(e) =>
-                    void switchTarget(
-                      mainTargetProviderOf({
-                        mainTargetProvider: e.target.value,
-                      }),
-                    )
-                  }
-                >
-                  {!currentProviderSnapshot && <option value="">Memuat</option>}
-                  {(
-                    ["vllm_local", "codex_app_server", "claude_cli"] as const
-                  ).map((provider) => (
-                    <option key={provider} value={provider}>
-                      {mainTargetLabel(provider)}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown aria-hidden size={18} />
-              </label>
+              <span className={styles.targetName}>{MAIN_TARGET_NAME}</span>
               <span className={styles.readyBadge}>
                 {!activeProjectId
                   ? "Pilih proyek"
@@ -2450,11 +2265,7 @@ export function WorkspaceConversation() {
                       projectId={activeProjectId}
                       runId={turn.runId}
                       initialStatus={turn.status}
-                      providerLabel={
-                        turn.targetProvider
-                          ? mainTargetLabel(turn.targetProvider)
-                          : "Model utama"
-                      }
+                      providerLabel={historicTargetLabel(turn.targetProvider)}
                       focusOnMount={false}
                       chatPresentation
                       userPrompt={turn.userText}
@@ -2544,28 +2355,14 @@ export function WorkspaceConversation() {
               <div className={styles.inlineUnavailable} role="status">
                 <ShieldAlert aria-hidden="true" size={17} />
                 <span>
-                  {!optimizerReady && !codexTargetReady
-                    ? `Siapkan model optimasi dan ${mainName} untuk mulai.`
-                    : !optimizerReady
-                      ? "Periksa model optimasi di Pengaturan sebelum mengirim pesan."
-                      : `${mainName} perlu terverifikasi untuk menjawab pesan.`}
+                  {MAIN_TARGET_NAME} perlu diverifikasi sebelum menjawab pesan.
                 </span>
-                {!optimizerReady ? (
-                  <Button asChild variant="secondary" size="sm">
-                    <Link href="/settings">
-                      Atur model optimasi
-                      <ArrowUpRight aria-hidden="true" size={14} />
-                    </Link>
-                  </Button>
-                ) : null}
-                {!codexTargetReady ? (
-                  <Button asChild variant="secondary" size="sm">
-                    <Link href="/settings">
-                      Hubungkan {mainName}
-                      <ArrowUpRight aria-hidden="true" size={14} />
-                    </Link>
-                  </Button>
-                ) : null}
+                <Button asChild variant="secondary" size="sm">
+                  <Link href="/settings">
+                    Verifikasi {MAIN_TARGET_NAME}
+                    <ArrowUpRight aria-hidden="true" size={14} />
+                  </Link>
+                </Button>
               </div>
             ) : null}
 
@@ -2723,7 +2520,7 @@ export function WorkspaceConversation() {
                     selectedSourceIds.length
                       ? "Cari di dokumen terpilih"
                       : "Tanyakan sesuatu kepada " +
-                        (currentProviderSnapshot ? mainName : "agen")
+                        (currentProviderSnapshot ? MAIN_TARGET_NAME : "agen")
                   }
                   onChange={(event) => updateDraft(event.target.value)}
                   onKeyDown={(event) => {
@@ -2774,37 +2571,10 @@ export function WorkspaceConversation() {
                       ? " (" + selectedSourceIds.length + ")"
                       : ""}
                   </button>
-                  {mainTarget === "vllm_local" && (
-                    <AnswerMode
-                      projectId={activeProjectId}
-                      disabled={sending || Boolean(blockingTurn)}
-                    />
-                  )}{" "}
-                  {mainTarget !== "vllm_local" &&
-                  codexTargetReady &&
-                  (supportedThinkingEfforts.length > 0 ||
-                    selectedThinkingEffortUnavailable) ? (
-                    <ComposerChoicePill
-                      id="workspace-thinking"
-                      name={`Reasoning effort ${mainName}`}
-                      visibleName="Penalaran"
-                      value={
-                        selectedThinkingValue === ""
-                          ? THINKING_STANDARD_VALUE
-                          : selectedThinkingValue
-                      }
-                      disabled={
-                        sending || conversationHistoryStatus !== "ready"
-                      }
-                      describedBy="workspace-thinking-help"
-                      options={thinkingOptions}
-                      onValueChange={(value) =>
-                        updateThinkingEffort(
-                          value === THINKING_STANDARD_VALUE ? "" : value,
-                        )
-                      }
-                    />
-                  ) : null}
+                  <AnswerMode
+                    projectId={activeProjectId}
+                    disabled={sending || Boolean(blockingTurn)}
+                  />
                   <span className={styles.composerSpacer} />
                   <button
                     className={styles.plusButton}
@@ -2889,7 +2659,7 @@ export function WorkspaceConversation() {
           </header>
           <div className={styles.contextScroll}>
             <section className={styles.contextSection}>
-              <h3>Optimasi dan gaya jawaban</h3> <OptimizerModelQuickPicker />
+              <h3>Gaya jawaban</h3>
               <ComposerChoicePill
                 id="workspace-preference"
                 name="Gaya jawaban"
@@ -2977,7 +2747,7 @@ export function WorkspaceConversation() {
                           </small>
                           <small>
                             {source.permission === "campus_indexer_allowed"
-                              ? `Akses layanan kampus diizinkan. Akses ${mainName} diperiksa terpisah.`
+                              ? "Akses layanan kampus diizinkan."
                               : "Hanya di PromptLab. Isi dokumen tidak dikirim ke layanan kampus."}
                           </small>
                         </span>
@@ -3036,7 +2806,7 @@ export function WorkspaceConversation() {
                           {source.deleted
                             ? "Izin penggunaan tidak dapat diperiksa."
                             : source.permission === "campus_indexer_allowed"
-                              ? `Akses layanan kampus diizinkan. Akses ${mainName} diperiksa terpisah.`
+                              ? "Akses layanan kampus diizinkan."
                               : "Hanya di PromptLab. Isi dokumen tidak dikirim ke layanan kampus."}
                         </small>
                       </span>
@@ -3163,7 +2933,7 @@ export function WorkspaceConversation() {
             </section>
 
             <section className={styles.contextSection}>
-              <h3>Akses & alat</h3>
+              <h3>File di komputer</h3>
               <details
                 className={styles.folderPicker}
                 onToggle={(event) =>
@@ -3184,50 +2954,6 @@ export function WorkspaceConversation() {
                   ) : null}
                 </div>
               </details>
-              <details
-                className={styles.folderPicker}
-                onToggle={(event) =>
-                  setFileReviewOpen(event.currentTarget.open)
-                }
-              >
-                <summary>
-                  <FolderOpen aria-hidden="true" size={15} />
-                  Tinjau usulan file
-                </summary>
-                <div className={styles.folderPickerBody}>
-                  <p>
-                    Usulan dapat diuji pada snapshot sebelum Anda menyetujui
-                    perubahan.
-                  </p>
-                  {fileReviewOpen ? (
-                    <LocalFileReview
-                      projectId={activeProjectId}
-                      codexTarget={{
-                        provider: mainTarget,
-                        state: providerLoading
-                          ? "loading"
-                          : codexTargetReady
-                            ? "available"
-                            : "unavailable",
-                        modelId: codexTarget?.requestedModel ?? null,
-                        ...(selectedThinkingEffort
-                          ? { reasoningEffort: selectedThinkingEffort }
-                          : {}),
-                        message: providerError,
-                      }}
-                      codexOptimizer={{
-                        state: optimizerSettingsState.loading
-                          ? "loading"
-                          : optimizerReady
-                            ? "available"
-                            : "unavailable",
-                        modelId: optimizerSelection?.model ?? null,
-                        message: optimizerSettingsState.error,
-                      }}
-                    />
-                  ) : null}
-                </div>
-              </details>
             </section>
 
             <section className={styles.contextSection}>
@@ -3235,7 +2961,7 @@ export function WorkspaceConversation() {
               <div className={styles.modelSummary}>
                 <span className={styles.statusDot} aria-hidden="true" />
                 <span>
-                  <strong>{codexModel?.displayName ?? mainName}</strong>
+                  <strong>{codexModel?.displayName ?? MAIN_TARGET_NAME}</strong>
                   <small>
                     {codexTargetReady
                       ? "Model siap digunakan"
@@ -3243,20 +2969,11 @@ export function WorkspaceConversation() {
                   </small>
                 </span>
                 <Button asChild variant="ghost" size="sm">
-                  <Link href="/settings" aria-label="Atur model utama">
+                  <Link href="/settings" aria-label="Pengaturan Senopati">
                     Atur
                   </Link>
                 </Button>
               </div>
-              {codexTargetReady && supportedThinkingEfforts.length > 0 ? (
-                <p
-                  id="workspace-thinking-help"
-                  className={styles.contextNotice}
-                >
-                  Tingkat penalaran yang lebih tinggi dapat membantu menjawab
-                  pertanyaan rumit dan memerlukan waktu lebih lama.
-                </p>
-              ) : null}
             </section>
           </div>
         </aside>

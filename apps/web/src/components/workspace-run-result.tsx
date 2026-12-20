@@ -291,7 +291,7 @@ export function WorkspaceRunResult({
   projectId,
   runId,
   initialStatus,
-  providerLabel = "Codex",
+  providerLabel = "Senopati",
   focusOnMount = true,
   displayAnswer = true,
   chatPresentation = false,

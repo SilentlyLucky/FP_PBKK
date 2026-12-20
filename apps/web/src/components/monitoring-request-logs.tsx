@@ -360,9 +360,7 @@ export function MonitoringRequestLogs({
           >
             <option value="all">Semua provider</option>
             <option value="campus_gateway">Gateway kampus</option>
-            <option value="codex_app_server">Codex app-server</option>
             <option value="vllm_local">Senopati</option>
-            <option value="claude_cli">Claude Code</option>
             <option value="fixture">Fixture</option>
           </select>
         </label>

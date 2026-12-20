@@ -3,7 +3,7 @@ import type { WorkspaceSourceManifest } from "@promptlab/contracts";
 import type { RetrievalResult } from "@promptlab/db";
 import type { ToolHandlers } from "@promptlab/tools";
 
-import { clipWorkspaceText, utf8ByteLength } from "./workspace-chat-context.ts";
+import { clipWorkspaceText, utf8ByteLength } from "./workspace-text.ts";
 
 export interface WorkspaceGraphEvidence {
   evidenceId: string;

@@ -34,14 +34,18 @@ vi.mock("@promptlab/providers/policy", async (importOriginal) => {
   };
 });
 
-vi.mock("@promptlab/providers/codex", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@promptlab/providers/codex")>();
+vi.mock("@promptlab/providers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@promptlab/providers")>();
   return {
     ...actual,
-    codexVerificationMatchesConfiguration: () => true,
+    vllmTargetVerificationMatches: () => true,
   };
 });
+
+vi.mock("@/lib/server/optimizer-verify", () => ({
+  optimizerVerificationIsCurrent: () => true,
+  verifyOptimizerConnectionNow: vi.fn(),
+}));
 
 vi.mock("@promptlab/providers/campus-verification", async (importOriginal) => {
   const actual =
@@ -55,6 +59,7 @@ vi.mock("@promptlab/providers/campus-verification", async (importOriginal) => {
 });
 
 import { schema } from "@promptlab/db";
+import { optimizerCredentialFingerprintFromEnvironment } from "@promptlab/providers";
 import { POST } from "./route.js";
 
 const projectId = "0d5a5412-7abe-4a48-b733-4e41508c9fc0";
@@ -62,7 +67,7 @@ const promptVersionId = "1d5a5412-7abe-4a48-b733-4e41508c9fc0";
 const sourceId = "2d5a5412-7abe-4a48-b733-4e41508c9fc0";
 const sourceVersionId = "3d5a5412-7abe-4a48-b733-4e41508c9fc0";
 const runId = "4d5a5412-7abe-4a48-b733-4e41508c9fc0";
-const targetModel = "gpt-6.1";
+const targetModel = "Qwen/Qwen3.5-9B";
 const sourceManifest = {
   format: "promptlab-workspace-source-manifest-v1" as const,
   sources: [
@@ -91,8 +96,8 @@ function requestBody(overrides: Record<string, unknown> = {}) {
   return {
     projectId,
     promptVersionId,
-    provider: "campus_gateway",
-    requestedModel: "campus-test-model",
+    provider: "vllm_local",
+    requestedModel: targetModel,
     purpose: "optimizer",
     intent: "workspace_chat",
     idempotencyKey: "workspace-manifest-test-key",
@@ -122,7 +127,7 @@ function createDatabase(state: FakeDatabaseState) {
           },
         ];
       if (table === schema.projects)
-        return [{ optimizerProvider: "campus_gateway", optimizerModel: null }];
+        return [{ optimizerProvider: "vllm_local", optimizerModel: null }];
       if (table === schema.documents)
         return [
           {
@@ -136,16 +141,26 @@ function createDatabase(state: FakeDatabaseState) {
           ? [
               {
                 id: "6d5a5412-7abe-4a48-b733-4e41508c9fc0",
-                provider: "campus_gateway",
+                provider: "vllm_local",
                 role: "optimizer",
                 connectionStatus: "verified",
-                requestedModel: "campus-test-model",
-                capabilitySnapshot: {},
+                requestedModel: targetModel,
+                capabilitySnapshot: {
+                  optimizerVerification: {
+                    status: "verified",
+                    provider: "vllm_local",
+                    requestedModel: targetModel,
+                    credentialFingerprint:
+                      optimizerCredentialFingerprintFromEnvironment(
+                        "vllm_local",
+                      ),
+                  },
+                },
               },
             ]
           : [
               {
-                provider: "codex_app_server",
+                provider: "vllm_local",
                 role: "target",
                 connectionStatus: "verified",
                 requestedModel: targetModel,
@@ -257,8 +272,12 @@ describe("Workspace run source-manifest persistence", () => {
     originalCampusModel = process.env.PROMPTLAB_CAMPUS_MODEL;
     originalCampusModels = process.env.PROMPTLAB_CAMPUS_MODELS;
     process.env.PROMPTLAB_CAMPUS_API_KEY = "test-campus-key";
-    process.env.PROMPTLAB_CAMPUS_MODEL = "campus-test-model";
+    process.env.PROMPTLAB_CAMPUS_MODEL = targetModel;
     process.env.PROMPTLAB_CAMPUS_MODELS = "";
+    vi.stubEnv("PROMPTLAB_VLLM_BASE_URL", "http://vllm.test/v1");
+    vi.stubEnv("PROMPTLAB_VLLM_API_KEY", "test-vllm-key");
+    vi.stubEnv("PROMPTLAB_VLLM_MODEL", targetModel);
+    vi.stubEnv("PROMPTLAB_VLLM_MODELS", "");
     state = {
       captureResult: { ok: true, manifest: sourceManifest },
       insertedRunRows: [],
@@ -292,8 +311,8 @@ describe("Workspace run source-manifest persistence", () => {
         reasoningEffortMode: "selected",
       },
       optimizerSelection: {
-        provider: "campus_gateway",
-        model: "campus-test-model",
+        provider: "vllm_local",
+        model: targetModel,
         connectionId: "6d5a5412-7abe-4a48-b733-4e41508c9fc0",
         credentialFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
       },
@@ -566,6 +585,7 @@ describe("Workspace run source-manifest persistence", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalCampusKey === undefined)
       delete process.env.PROMPTLAB_CAMPUS_API_KEY;
     else process.env.PROMPTLAB_CAMPUS_API_KEY = originalCampusKey;

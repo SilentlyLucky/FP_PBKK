@@ -89,14 +89,14 @@ export const projects = pgTable(
     ownerId: text("owner_id").notNull().default("local"),
     name: varchar("name", { length: 120 }).notNull(),
     objective: text("objective"),
+    /** PromptLab runs only on Senopati (vLLM). Older values are legacy. */
     optimizerProvider: providerId("optimizer_provider")
       .notNull()
-      .default("campus_gateway"),
+      .default("vllm_local"),
     optimizerModel: varchar("optimizer_model", { length: 200 }),
-    /** The main model that runs prompts: Codex or Claude Code. */
     targetProvider: providerId("target_provider")
       .notNull()
-      .default("codex_app_server"),
+      .default("vllm_local"),
     retentionPolicy: jsonb("retention_policy")
       .$type<Record<string, unknown>>()
       .notNull()

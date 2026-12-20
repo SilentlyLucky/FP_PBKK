@@ -79,6 +79,14 @@ export function progressStep(
     return info("Penjelasan Anda diterima");
   if (type !== "agent.action") return null;
   switch (data.phase) {
+    case "pahami":
+      return info("Memahami permintaan Anda");
+    case "task_spec":
+      return info(
+        data.needsDocuments === true
+          ? "Tugas dipahami, mencari di dokumen"
+          : "Tugas dipahami",
+      );
     case "planning":
       return info("Memeriksa permintaan Anda");
     case "optimizer_decision":

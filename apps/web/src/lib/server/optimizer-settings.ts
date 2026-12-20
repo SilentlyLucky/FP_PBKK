@@ -14,15 +14,10 @@ import {
   optimizerProviderStatusesFromEnvironment,
 } from "@promptlab/providers";
 
-const LABELS: Readonly<Record<OptimizerProviderId, string>> = {
-  campus_gateway: "Senopati · Campus Gateway",
-  vllm_local: "Senopati",
-  openai_api: "OpenAI API",
-  anthropic_api: "Anthropic API",
-  gemini_api: "Google Gemini API",
-  deepseek_api: "DeepSeek API",
-  claude_cli: "Claude Code",
-};
+// PromptLab runs only on Senopati (vLLM). Older projects may still store a
+// different optimizer provider. They are treated as Senopati.
+const SENOPATI: OptimizerProviderId = "vllm_local";
+const SENOPATI_LABEL = "Senopati";
 
 function modelListConfigured(provider: OptimizerProviderId): boolean {
   return Boolean(process.env[optimizerModelsEnvironmentName(provider)]?.trim());
@@ -80,16 +75,14 @@ export async function optimizerSettingsPayload(
   if (!project) return null;
 
   const statuses = optimizerProviderStatusesFromEnvironment();
-  const selectedProvider = statuses.some(
-    (item) => item.provider === project.optimizerProvider,
-  )
-    ? (project.optimizerProvider as OptimizerProviderId)
-    : "campus_gateway";
+  const selectedProvider = SENOPATI;
   const selectedProviderStatus = statuses.find(
     (item) => item.provider === selectedProvider,
   );
   const model =
-    project.optimizerModel ?? selectedProviderStatus?.defaultModel ?? "";
+    (project.optimizerProvider === SENOPATI ? project.optimizerModel : null) ??
+    selectedProviderStatus?.defaultModel ??
+    "";
   const [storedConnection] = await db
     .select({
       id: schema.providerConnections.id,
@@ -133,14 +126,16 @@ export async function optimizerSettingsPayload(
     : null;
   return {
     selection: { provider: selectedProvider, model },
-    providers: statuses.map((status) => ({
-      provider: status.provider,
-      label: LABELS[status.provider],
-      configured: status.keyConfigured && !status.configurationError,
-      modelListConfigured: modelListConfigured(status.provider),
-      models: [...status.models],
-      defaultModel: status.defaultModel,
-    })),
+    providers: statuses
+      .filter((status) => status.provider === SENOPATI)
+      .map((status) => ({
+        provider: status.provider,
+        label: SENOPATI_LABEL,
+        configured: status.keyConfigured && !status.configurationError,
+        modelListConfigured: modelListConfigured(status.provider),
+        models: [...status.models],
+        defaultModel: status.defaultModel,
+      })),
     connection,
   };
 }
@@ -150,12 +145,10 @@ export function parseOptimizerSelection(body: unknown): {
   model: string;
 } | null {
   const parsed = OptimizerSelectionSchema.safeParse(body);
-  if (!parsed.success) return null;
+  if (!parsed.success || parsed.data.provider !== SENOPATI) return null;
   const model = parsed.data.model;
   if (
-    !(parsed.data.provider === "vllm_local"
-      ? /^\w[\w.-]*(?:\/\w[\w.-]*)+$/u.test(model)
-      : /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u.test(model)) ||
+    !/^\w[\w.-]*(?:\/\w[\w.-]*)+$/u.test(model) ||
     model.includes("..") ||
     !optimizerModelIsConfigured(parsed.data.provider, model)
   ) {

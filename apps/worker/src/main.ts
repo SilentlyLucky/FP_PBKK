@@ -27,14 +27,12 @@ import {
 import {
   createDatabaseClient,
   enqueueGraphBuild,
-  expandAdjacentKnowledgeEvidence,
   GRAPH_RETRIEVAL_HARD_BOUNDS,
   getActiveGraphSnapshot,
   getKnowledgeEmbeddingIndexReadiness,
   graphSnapshotIsCurrent,
   previewGraphBuild,
   retrieveKnowledgeContext,
-  type RetrievalEvidence,
   isWorkspaceSourceManifestCurrent,
   schema,
 } from "@promptlab/db";
@@ -44,14 +42,9 @@ import {
   ApiModelProviderError,
   ProviderRequestError,
   aggregateUsageProvenance,
-  DEFAULT_CAMPUS_PROVIDER_LIMITS,
-  estimateCampusPromptTokenUpperBoundFromUtf8Bytes,
-  campusProviderLimitsFromEnvironment,
   campusEmbeddingConfigurationFromEnvironment,
   campusProviderFromEnvironment,
   campusOptimizerTimeoutMsFromEnvironment,
-  claudeCliTargetVerificationMatches,
-  vllmTargetVerificationMatches,
   optimizerChatProviderFromEnvironment,
   optimizerCredentialFingerprintFromEnvironment,
   optimizerCredentialFingerprintFromSnapshot,
@@ -79,9 +72,7 @@ import {
   ControlledEvaluationFatalError,
   ControlledEvaluationInterruptedError,
   isControlledEvaluationConfigurationValid,
-  WORKSPACE_CHAT_BUDGET,
   optimizePromptAutomatically,
-  runWorkspaceChatAgent,
   OptimizationFrozenExecutionSnapshotSchema,
   type OptimizationInvocation,
   type OptimizationFrozenExecutionSnapshot,
@@ -90,11 +81,7 @@ import {
   type OptimizationUsage,
   sha256Text,
 } from "@promptlab/agent";
-import {
-  ToolExecutionError,
-  type AgentScope,
-  type ToolHandlers,
-} from "@promptlab/tools";
+import { ToolExecutionError } from "@promptlab/tools";
 import { z } from "zod";
 
 import { executeGraphBuild } from "./graph-build.ts";
@@ -102,15 +89,6 @@ import {
   frozenOptimizerConnectionMatches,
   resolveFrozenOptimizerSelection,
 } from "./optimizer-selection.ts";
-import { workspaceOptimizerCallMetrics } from "./workspace-chat-metrics.ts";
-import {
-  mapWorkspaceChunks,
-  parseWorkspaceResourceRecommendation,
-  readWorkspaceHostMetrics,
-  readWorkspaceVllmMetrics,
-  splitWorkspaceChunks,
-  workspaceResourceLimit,
-} from "./workspace-chunk-planner.ts";
 import { parsePersistedRunIntent } from "./run-intent.ts";
 import {
   WorkspaceChatTargetSchema,
@@ -122,52 +100,13 @@ import {
   parseFileDraftPromptForOptimization,
   selectFileDraftTaskOptimization,
 } from "./file-draft-optimization.ts";
-import {
-  completeWorkspaceChatDecision,
-  canAttemptWorkspacePromptRewrite,
-  parseWorkspaceChatRewriteReview,
-  parseWorkspaceChatPlannerAction,
-  plannerActionJsonSchema,
-  plannerRetryInstruction,
-  workspaceChatOutputDetail,
-  workspaceChatOutputIssue,
-  selectWorkspacePromptRewrite,
-  pruneWorkspacePromptSentences,
-  workspaceChatAllowedTools,
-  workspaceChatPlannerActionToAgentDecision,
-  workspaceChatGenerationPolicyForPrompt,
-  workspaceChatTrivialNoChangeFastPath,
-  summarizeCampusRequestTelemetry,
-} from "./workspace-chat-decision.ts";
 import { withProviderInferenceReservation } from "./provider-campaign.ts";
-import { buildWorkspaceChatOptimizationEvidence } from "./workspace-chat-evidence.ts";
-import {
-  buildBudgetedWorkspaceChatRewriteReviewPrompt,
-  buildBudgetedWorkspaceChatRewritePrompt,
-  buildBudgetedWorkspaceChatPrompt,
-  vllmWorkspaceChatTokenCounter,
-  compactWorkspaceToolResultForPlanner,
-  createWorkspaceKnowledgeEvidencePreview,
-  createWorkspaceSourceReadObservation,
-  utf8ByteLength,
-  vllmWorkspaceChatProviderLimitsFromEnvironment,
-  WORKSPACE_CHAT_MAX_RETAINED_TOOL_RESULT_BYTES,
-  workspaceRetrievalHasMore,
-} from "./workspace-chat-context.ts";
+import { runWorkspaceV4, type AnswerMode } from "./workspace-v4.ts";
 import {
   appendTraceStep,
   compactTrace,
   type WorkspaceChatTraceStep,
 } from "./workspace-chat-trace.ts";
-import { WorkspaceSourceCursorStore } from "./workspace-source-pagination.ts";
-import {
-  WorkspaceRetrievalCache,
-  workspaceRetrievalCacheKey,
-} from "./workspace-retrieval-cache.ts";
-import {
-  buildWorkspaceOptimizerSystemMessage,
-  workspaceChatNeedsCompareSkill,
-} from "./workspace-runtime-guidance.ts";
 import {
   readClarificationContext,
   shouldSkipQueuedRunForClarification,
@@ -187,7 +126,6 @@ import {
   type CurrentCodexModelCapability,
   OptimizationTargetSelectionError,
   resolveOptimizationTargetSelection,
-  resolveWorkspaceChatTargetSelection,
 } from "./optimization-target-selection.ts";
 import {
   executeChatTargetTurn,
@@ -197,8 +135,6 @@ import {
   type TargetTurnResult,
 } from "./claude-target.ts";
 import { createOptimizationGraphToolHandlers } from "./optimization-graph-tools.ts";
-import { createVerifiedMemorySearchHandler } from "./verified-memory-tools.ts";
-import { assertWorkspaceSourceManifestCurrentForOptimizerEgress } from "./workspace-source-egress.ts";
 import { classifyRemoteOutcomeUnknown } from "./remote-failure-classification.ts";
 import { resolveOptimizationEvaluationEvidence } from "./optimization-evaluation-evidence.ts";
 import { executeControlledEvaluationBatch } from "./controlled-evaluation.ts";
@@ -213,25 +149,11 @@ import {
 } from "./knowledge-embedding-retry.ts";
 import { startWorkerReadinessServer } from "./readiness.ts";
 import {
-  buildWorkspaceTargetInput,
   buildWorkspaceEvidenceTargetContext,
   createWorkspaceTargetEvidencePack,
-  createWorkspaceSourceDetailEvidencePack,
-  createWorkspaceGraphTargetEvidencePack,
-  createWorkspaceGraphSearchHandler,
-  WORKSPACE_TARGET_CONTEXT_BYTE_BUDGET,
-  type WorkspaceGraphEvidencePack,
   type WorkspaceTargetEvidencePack,
-  type WorkspaceTargetInputArtifact,
 } from "./workspace-graph-context.ts";
-import {
-  ensureWorkspaceTargetSourceRetrieval,
-  trackWorkspaceSearch,
-  type WorkspaceSearchReporter,
-  resolveWorkspaceTargetRetrievalSourceIds,
-  retrieveWorkspaceTargetSourceContext,
-  workspaceTargetRetrievalSatisfiesTargetPreparation,
-} from "./workspace-target-retrieval.ts";
+import { retrieveWorkspaceTargetSourceContext } from "./workspace-target-retrieval.ts";
 
 const queueName = "promptlab-work";
 const RunJobSchema = z.strictObject({ projectId: IdSchema, runId: IdSchema });
@@ -785,18 +707,6 @@ function resolveTargetSelectionOrThrow(
         : `No compatible reasoning effort is available in the current ${targetLabel(provider)} model catalog.`,
     );
   }
-}
-
-function targetVerificationMatches(
-  provider: TargetProviderId,
-  snapshot: unknown,
-  requestedModel: string,
-): boolean {
-  if (provider === "vllm_local")
-    return vllmTargetVerificationMatches(snapshot, requestedModel);
-  return provider === "claude_cli"
-    ? claudeCliTargetVerificationMatches(snapshot, requestedModel)
-    : codexVerificationMatchesConfiguration(snapshot, requestedModel);
 }
 
 /** Verification-campaign ledgers only track Codex target calls. */
@@ -2182,128 +2092,62 @@ async function executeRun(raw: unknown): Promise<void> {
     provider: OptimizerProviderId | "codex_app_server";
     stage: string;
   } | null = null;
-  let workspaceTargetRuntime: Awaited<
-    ReturnType<typeof prepareCodexTarget>
-  > | null = null;
   try {
     await statusWatcher.initialCheck;
     assertRunActive(statusWatcher.signal);
     if (workspaceChatRequested) {
+      // Agen v4: Pahami, kumpulkan bukti, jawab. Lihat workspace-v4.ts.
       retrievalCompleted = true;
       const targetConfiguration = storedWorkspaceChatTarget!.data;
-      const workspaceTargetProvider: TargetProviderId =
-        targetConfiguration?.provider ?? "codex_app_server";
       const selectedSourceIds = [...storedSelection.data.sourceIds];
       const requestedRetrievalStrategy = storedSelection.data.strategy;
       if (!workspaceSourceManifest) {
         throw new Error("WORKSPACE_SOURCE_MANIFEST_MISSING");
       }
-      const verifiedMemorySearch = createVerifiedMemorySearchHandler({
-        db,
-        sourceIds: selectedSourceIds,
-        sourceManifest: workspaceSourceManifest,
-      });
-      const graphRetrievalRequired =
-        requestedRetrievalStrategy === "graph" && selectedSourceIds.length > 0;
-      const autoRetrieval =
-        requestedRetrievalStrategy === "auto" && selectedSourceIds.length > 0;
       const graphSnapshotId = storedSelection.data.snapshotId ?? null;
       if (
-        graphRetrievalRequired &&
-        (!selectedSourceIds.length || !graphSnapshotId)
+        requestedRetrievalStrategy === "graph" &&
+        selectedSourceIds.length > 0 &&
+        !graphSnapshotId
       ) {
         throw new Error("WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE");
       }
-      const allowedChunkIds = new Set<string>();
-      const sourceChunks = new Map<
-        string,
-        {
-          sourceId: string;
-          sourceName: string;
-          text: string;
-          retrievalEvidence: RetrievalEvidence;
-          targetEvidencePack: WorkspaceTargetEvidencePack;
-        }
-      >();
-      const selectedManifestSources = workspaceSourceManifest.sources
-        .filter((source) => selectedSourceIds.includes(source.documentId))
-        .sort((left, right) => left.documentId.localeCompare(right.documentId));
-      const selectedManifestHash = sha256Text(
-        JSON.stringify({
-          runId,
-          selectedSourceIds,
-          sources: selectedManifestSources,
-        }),
+      const senopatiModel =
+        optimizerModel ??
+        targetConfiguration?.requestedModel ??
+        run.requestedModel;
+      const senopati = optimizerChatProviderFromEnvironment(
+        "vllm_local",
+        senopatiModel,
       );
-      const sourceSelectionRef = `sel_${sha256Text(
-        `${runId}:${selectedManifestHash}`,
-      ).slice(0, 20)}`;
-      const sourceCursorStore = new WorkspaceSourceCursorStore(
-        runId,
-        selectedManifestHash,
+      if (!senopati) throw new Error("OPTIMIZER_CONNECTION_MISSING");
+      const answerMode: AnswerMode =
+        targetConfiguration?.reasoningEffortMode === "auto" ||
+        !targetConfiguration?.reasoningEffort
+          ? "auto"
+          : targetConfiguration.reasoningEffort === "thinking"
+            ? "thinking"
+            : "none";
+      const outputBudget = Number(
+        process.env.PROMPTLAB_VLLM_OUTPUT_TOKEN_BUDGET?.trim() || 1536,
       );
-      const workspaceRetrievalCache = new WorkspaceRetrievalCache({
-        maxEntries: 4,
-        maxBytes: 64 * 1024,
-      });
-      const detailedSourceChunks = new Set<string>();
-      const scope: AgentScope = {
-        projectId,
-        allowedSourceIds: new Set(selectedSourceIds),
-        allowedChunkIds,
-        allowedHistoryMessageIds: new Set(),
-        developmentCaseIds: new Set(),
-        candidateIds: new Set(),
-        graphEntityIds: new Set(),
-        graphAssertionIds: new Set(),
-      };
-      const workspaceGraphHandlers =
-        selectedSourceIds.length > 0 &&
-        (graphRetrievalRequired || autoRetrieval)
-          ? createOptimizationGraphToolHandlers({
-              db,
-              sourceIds: selectedSourceIds,
-              graphSnapshotId,
-              runId,
-              ...(workspaceSourceManifest
-                ? { sourceManifest: workspaceSourceManifest.sources }
-                : {}),
-            })
-          : null;
-      const graphStatusHandler = workspaceGraphHandlers?.get_graph_status;
-      const graphStatus = graphStatusHandler
-        ? await graphStatusHandler({}, { scope, signal: statusWatcher.signal })
-        : null;
-      const graphRetrievalAvailable =
-        typeof graphStatus === "object" &&
-        graphStatus !== null &&
-        "available" in graphStatus &&
-        graphStatus.available === true;
-      if (graphRetrievalRequired && !graphRetrievalAvailable) {
-        throw new Error("WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE");
-      }
-      let effectiveRetrievalStrategy:
-        "none" | "lexical" | "graph" | "full_context" | "hybrid" =
-        selectedSourceIds.length
-          ? requestedRetrievalStrategy === "auto"
-            ? "none"
-            : requestedRetrievalStrategy
-          : "none";
-      let retrievalRouteReason: string | null =
-        autoRetrieval && !graphRetrievalAvailable
-          ? graphSnapshotId
-            ? "auto_graph_unavailable_at_worker_preflight"
-            : "auto_graph_unavailable_at_enqueue"
-          : null;
+      const sourceNames = selectedSourceIds.length
+        ? (
+            await db
+              .select({ displayName: schema.documents.displayName })
+              .from(schema.documents)
+              .where(
+                and(
+                  eq(schema.documents.projectId, projectId),
+                  inArray(schema.documents.id, selectedSourceIds),
+                ),
+              )
+          ).map((row) => row.displayName)
+        : [];
       const workspaceChatTraceSteps: WorkspaceChatTraceStep[] = [];
       const appendWorkspaceChatEvent = async (
         eventType:
-          | "agent.action"
-          | "agent.finished"
-          | "tool.started"
-          | "tool.completed"
-          | "candidate.proposed"
-          | "usage.snapshot",
+          "agent.action" | "tool.started" | "tool.completed" | "usage.snapshot",
         payload: Record<string, unknown>,
       ) => {
         const inserted = await db.transaction(async (tx) => {
@@ -2352,2211 +2196,202 @@ async function executeRun(raw: unknown): Promise<void> {
           throw new RunNoLongerActiveError(latest?.status ?? null);
         }
       };
-
-      let optimizerCallCount = 0;
-      let codexTargetCallCount = 0;
-      const persistedCandidateHashes = new Set<string>();
-      let latestOptimizerResponse: {
-        responseModel: string | null;
-        responseId: string | null;
-      } | null = null;
-      let latestTargetResponse: {
-        responseModel: string | null;
-        responseId: string | null;
-        responseHash: string;
-      } | null = null;
-      let workspaceTargetEffortRecommendation: OptimizationTargetRecommendation | null =
-        null;
-      const graphEvidenceState: {
-        current: WorkspaceGraphEvidencePack | null;
-        target: WorkspaceGraphEvidencePack | null;
-      } = { current: null, target: null };
-      let latestTargetEvidenceStatus:
-        | "evidence_included"
-        | "no_evidence_found"
-        | "retrieval_not_run"
-        | "not_requested" = "not_requested";
-      let latestTargetEvidence: WorkspaceTargetEvidencePack["evidence"] = [];
-      let latestTargetTraceIds: string[] = [];
-      const workspaceTargetEvidencePacks: WorkspaceTargetEvidencePack[] = [];
-      let latestTargetContextHash: string | null = null;
-      let latestTargetInputArtifact:
-        (WorkspaceTargetInputArtifact & { targetInputHash: string }) | null =
-        null;
-      let selectedSourceRetrievalCompleted = false;
-      let targetSourceRetrievalInProgress = false;
-      const reportWorkspaceSearch: WorkspaceSearchReporter = (
-        toolName,
-        state,
-      ) =>
-        appendWorkspaceChatEvent(
-          state === "started" ? "tool.started" : "tool.completed",
-          {
-            toolName,
-            retrievalInitiatedBy: targetSourceRetrievalInProgress
-              ? "target_preparation"
-              : "planner",
-            ...(state === "started"
-              ? {}
-              : {
-                  resultSummary:
-                    state === "failed"
-                      ? { executionStatus: "failed" }
-                      : { available: state === "completed" },
-                }),
-          },
-        );
-      const recordRetrievalRoute = async (input: {
-        strategyUsed: "none" | "lexical" | "graph" | "full_context" | "hybrid";
-        reason: string | null;
-        initiatedBy?: "planner" | "target_preparation";
-        fallbackReason?: string | null;
-        evidenceCount?: number;
-        pathCount?: number;
-        estimatedContextTokens?: number;
-      }) => {
-        effectiveRetrievalStrategy = input.strategyUsed;
-        retrievalRouteReason = input.reason;
-        await appendWorkspaceChatEvent("agent.action", {
-          phase: "knowledge_retrieval",
-          strategyRequested: requestedRetrievalStrategy,
-          strategyUsed: input.strategyUsed,
-          retrievalReason: input.reason,
-          ...(input.initiatedBy
-            ? { retrievalInitiatedBy: input.initiatedBy }
-            : {}),
-          ...(input.fallbackReason
-            ? { fallbackReason: input.fallbackReason }
-            : {}),
-          ...(input.evidenceCount === undefined
-            ? {}
-            : { evidenceCount: input.evidenceCount }),
-          ...(input.pathCount === undefined
-            ? {}
-            : { pathCount: input.pathCount }),
-          ...(input.estimatedContextTokens === undefined
-            ? {}
-            : { estimatedContextTokens: input.estimatedContextTokens }),
-          summary:
-            input.strategyUsed === "none"
-              ? "Tidak ada pencarian sumber untuk pesan ini."
-              : input.initiatedBy === "target_preparation"
-                ? `Workspace menyiapkan konteks sumber terpilih sebelum memanggil ${targetLabel(workspaceTargetProvider)}.`
-                : `${optimizerProvider === "campus_gateway" ? "Senopati" : "Optimizer"} memilih ${input.strategyUsed === "graph" ? "GraphRAG" : input.strategyUsed === "hybrid" ? "retrieval hybrid" : input.strategyUsed === "lexical" ? "pencarian leksikal" : "konteks sumber penuh"}.`,
-        });
-      };
-      const appendWorkspaceProviderFailureTelemetry = async (input: {
-        stage:
-          | "workspace_chat_decision"
-          | "workspace_chat_rewrite"
-          | "workspace_chat_rewrite_review";
-        modelCall: number;
-        turn: number;
-        telemetry: Record<string, unknown> | null;
-      }) => {
-        if (!input.telemetry) return;
-        try {
-          await appendWorkspaceChatEvent("agent.action", {
-            phase: "senopati_provider_telemetry",
-            stage: input.stage,
-            modelCall: input.modelCall,
-            turn: input.turn,
-            telemetry: input.telemetry,
-          });
-        } catch {
-          // Optional diagnostics must not replace a provider or run failure.
-        }
-      };
       const workspaceSignal = AbortSignal.any([
         statusWatcher.signal,
         AbortSignal.timeout(180_000),
       ]);
-      const handlers: ToolHandlers = {
-        search_verified_memory: async (args, context) => {
-          assertRunActive(context.signal);
-          return verifiedMemorySearch(args, context);
+      let pahamiCallCount = 0;
+      let answerCallCount = 0;
+      let latestResponse: {
+        responseModel: string | null;
+        responseId: string | null;
+        responseHash: string;
+      } | null = null;
+      const evidencePacks: WorkspaceTargetEvidencePack[] = [];
+      let effectiveRetrievalStrategy:
+        "none" | "lexical" | "graph" | "full_context" | "hybrid" = "none";
+      let retrievalRouteReason: string | null = selectedSourceIds.length
+        ? "pahami_no_documents_needed"
+        : "no_sources_selected";
+      let evidenceContext: ReturnType<
+        typeof buildWorkspaceEvidenceTargetContext
+      > | null = null;
+
+      const result = await runWorkspaceV4({
+        promptText: prompt.text,
+        sourceNames,
+        answerMode,
+        outputBudget,
+        emit: async (phase, payload) => {
+          await appendWorkspaceChatEvent("agent.action", { phase, ...payload });
         },
-        search_knowledge: async (
-          { query, sourceIds: requestedSourceIds, limit },
-          context,
-        ) => {
-          assertRunActive(context.signal);
-          const requested = resolveWorkspaceTargetRetrievalSourceIds(
-            requestedSourceIds,
-            selectedSourceIds,
-          );
-          if (!requested.length) {
-            return {
-              resultCount: 0,
-              limit,
-              hasMore: false,
-              truncated: false,
-              evidence: [],
-              reason: "no_sources_selected",
-            };
-          }
-          if (
-            requested.some((sourceId) => !selectedSourceIds.includes(sourceId))
-          ) {
-            throw new Error("WORKSPACE_CHAT_SOURCE_SCOPE_MISMATCH");
-          }
-          const requestedManifest = workspaceSourceManifest?.sources.filter(
-            (source) => requested.includes(source.documentId),
-          );
-          if (
-            !requestedManifest ||
-            requestedManifest.length !== requested.length
-          ) {
-            throw new Error("WORKSPACE_SOURCE_MANIFEST_MISSING");
-          }
-          if (
-            !(await isWorkspaceSourceManifestCurrent(
-              db,
-              projectId,
-              workspaceSourceManifest,
-            ))
-          ) {
-            throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
-          }
-          const cacheKey = workspaceRetrievalCacheKey({
-            runId,
-            query,
-            strategy: requestedRetrievalStrategy,
-            limit,
-            selectedSourceIds: requested,
-            sourceManifest: {
-              ...workspaceSourceManifest,
-              sources: requestedManifest,
-            },
-          });
-          const cachedObservation = workspaceRetrievalCache.get(cacheKey);
-          if (cachedObservation !== undefined) {
-            const cachedRecord =
-              typeof cachedObservation === "object" &&
-              cachedObservation !== null &&
-              !Array.isArray(cachedObservation)
-                ? (cachedObservation as Record<string, unknown>)
-                : null;
-            const cachedEvidenceCount = Array.isArray(cachedRecord?.evidence)
-              ? cachedRecord.evidence.length
-              : 0;
-            selectedSourceRetrievalCompleted ||=
-              workspaceTargetRetrievalSatisfiesTargetPreparation({
-                requestedStrategy: requestedRetrievalStrategy,
-                retrievalQuery: query,
-                originalTask: prompt.text,
-                selectedSourceIds: selectedSourceIds,
-                retrievedSourceIds: requested,
-                evidenceCount: cachedEvidenceCount,
-              });
-            return cachedObservation;
-          }
-          const routeReason = targetSourceRetrievalInProgress
-            ? retrievalRouteReason?.startsWith("auto_graph_unavailable")
-              ? retrievalRouteReason
-              : "workspace_target_preflight"
-            : autoRetrieval
-              ? (retrievalRouteReason ?? "senopati_selected_hybrid")
-              : null;
-          const retrievalAttempts = await retrieveWorkspaceTargetSourceContext({
-            db,
-            projectId,
-            sourceIds: [...requested],
-            sourceManifest: workspaceSourceManifest!,
-            requestedStrategy: requestedRetrievalStrategy,
-            originalTask: query,
-            limit,
-            graphSnapshotId: storedSelection.data.snapshotId ?? null,
-            runId,
-            maxEstimatedContextTokens:
-              GRAPH_RETRIEVAL_HARD_BOUNDS.maxEstimatedContextTokens,
-            embeddingAdapter: campusEmbeddingRuntime.provider,
-            embeddingRequestedModel: campusEmbeddingRuntime.requestedModel,
-            embeddingUnavailableReason:
-              campusEmbeddingRuntime.unavailableReason,
-          });
-          selectedSourceRetrievalCompleted =
-            selectedSourceRetrievalCompleted ||
-            workspaceTargetRetrievalSatisfiesTargetPreparation({
-              requestedStrategy: requestedRetrievalStrategy,
-              retrievalQuery: query,
-              originalTask: prompt.text,
-              selectedSourceIds,
-              retrievedSourceIds: requested,
-              evidenceCount: retrievalAttempts.reduce(
-                (count, attempt) => count + attempt.retrieval.evidence.length,
-                0,
-              ),
-            });
-          for (const attempt of retrievalAttempts) {
-            const result = attempt.retrieval;
-            const fallbackReason =
-              attempt.fallbackReason ??
-              (routeReason?.startsWith("auto_graph_unavailable")
-                ? routeReason
-                : null);
-            workspaceTargetEvidencePacks.push(
-              createWorkspaceTargetEvidencePack(
-                result,
-                requestedRetrievalStrategy,
-                fallbackReason,
-              ),
-            );
-            await recordRetrievalRoute({
-              strategyUsed: result.strategyUsed,
-              reason: routeReason,
-              fallbackReason,
-              evidenceCount: result.evidence.length,
-              pathCount: result.paths.length,
-              estimatedContextTokens: result.estimatedContextTokens,
-              ...(targetSourceRetrievalInProgress
-                ? { initiatedBy: "target_preparation" as const }
-                : {}),
-            });
-            for (const evidence of result.evidence) {
-              const targetEvidencePack =
-                createWorkspaceSourceDetailEvidencePack(
-                  result,
-                  evidence.chunkId,
-                  requestedRetrievalStrategy,
-                  fallbackReason,
-                );
-              if (!targetEvidencePack) continue;
-              allowedChunkIds.add(evidence.chunkId);
-              sourceChunks.set(evidence.chunkId, {
-                sourceId: evidence.documentId,
-                sourceName: evidence.documentName,
-                text: evidence.chunkContent,
-                retrievalEvidence: evidence,
-                targetEvidencePack,
-              });
-            }
-          }
-          const result = retrievalAttempts.at(-1)?.retrieval;
-          if (!result) {
-            throw new Error("WORKSPACE_CHAT_SOURCE_RETRIEVAL_UNAVAILABLE");
-          }
-          const evidencePreviews = result.evidence.map((item) =>
-            createWorkspaceKnowledgeEvidencePreview(item, result.traceId),
-          );
-          const hasMore = workspaceRetrievalHasMore(result.clipping);
-          const observation = {
-            resultCount: result.evidence.length,
-            limit,
-            hasMore,
-            truncated:
-              hasMore === true ||
-              evidencePreviews.some(
-                (item) =>
-                  item.previewTruncated === true ||
-                  item.quoteTruncated === true,
-              ),
-            clipping: result.clipping,
-            chunkIds: result.evidence.map((evidence) => evidence.chunkId),
-            sourceIds: [...requested],
-            strategy: result.strategyUsed,
-            traceIds: retrievalAttempts.map((item) => item.retrieval.traceId),
-            fallbackReason:
-              retrievalAttempts.at(-1)?.fallbackReason ?? result.fallbackReason,
-            evidence: evidencePreviews,
-          };
-          workspaceRetrievalCache.set(cacheKey, observation);
-          return observation;
-        },
-        get_source: async (
-          { chunkId, cursor, maxBytes, neighbor },
-          context,
-        ) => {
-          assertRunActive(context.signal);
-          const source = sourceChunks.get(chunkId);
-          if (!source) {
-            return { available: false, reason: "source_not_read_in_this_run" };
-          }
-          if (
-            !selectedSourceIds.includes(source.sourceId) ||
-            !(await isWorkspaceSourceManifestCurrent(
-              db,
-              projectId,
-              workspaceSourceManifest,
-            ))
-          ) {
-            throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
-          }
-          const evidence = source.retrievalEvidence;
-          const sourcePackEvidence = source.targetEvidencePack.evidence[0];
-          const frozenSource = workspaceSourceManifest.sources.find(
-            (item) => item.documentId === source.sourceId,
-          );
-          if (
-            !sourcePackEvidence ||
-            !frozenSource ||
-            frozenSource.documentVersionId !== evidence.documentVersionId ||
-            frozenSource.documentVersion !== evidence.documentVersion ||
-            frozenSource.checksum !== evidence.sourceChecksum ||
-            sourcePackEvidence.chunkId !== evidence.chunkId ||
-            sourcePackEvidence.documentVersionId !==
-              evidence.documentVersionId ||
-            sourcePackEvidence.sourceChecksum !== evidence.sourceChecksum
-          ) {
-            throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
-          }
-          if (!detailedSourceChunks.has(chunkId)) {
-            workspaceTargetEvidencePacks.push(
-              structuredClone(source.targetEvidencePack),
-            );
-            detailedSourceChunks.add(chunkId);
-          }
-          let adjacentEvidence: Record<string, unknown> | null = null;
-          let adjacentClipping: Record<string, unknown> | null = null;
-          let adjacentReason: string | null = null;
-          if (neighbor && cursor === undefined) {
-            const expansion = await expandAdjacentKnowledgeEvidence(db, {
-              projectId,
-              sourceIds: [source.sourceId],
-              evidence: [evidence],
-              sourceManifest: [frozenSource],
-              direction: neighbor,
-              maxNeighborsPerEvidence: 1,
-              maxTotalEvidence: 2,
-              maxTotalUtf8Bytes: 12 * 1024,
-            });
-            assertRunActive(context.signal);
-            if (
-              !(await isWorkspaceSourceManifestCurrent(
-                db,
-                projectId,
-                workspaceSourceManifest,
-              ))
-            ) {
-              throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
-            }
-            adjacentClipping = expansion.clipping;
-            const adjacent = expansion.evidence[0];
-            if (adjacent) {
-              if (
-                adjacent.documentId !== evidence.documentId ||
-                adjacent.documentVersionId !== evidence.documentVersionId ||
-                adjacent.documentVersion !== evidence.documentVersion ||
-                adjacent.sourceChecksum !== evidence.sourceChecksum
-              ) {
-                throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
-              }
-              const adjacentTargetEvidencePack =
-                createWorkspaceSourceDetailEvidencePack(
-                  {
-                    strategyUsed: source.targetEvidencePack.strategyUsed,
-                    snapshotId: source.targetEvidencePack.snapshotId,
-                    traceId: sourcePackEvidence.traceId,
-                    fallbackReason: source.targetEvidencePack.fallbackReason,
-                    evidence: [adjacent],
-                  },
-                  adjacent.chunkId,
-                  source.targetEvidencePack.requestedStrategy,
-                  source.targetEvidencePack.fallbackReason,
-                );
-              if (!adjacentTargetEvidencePack) {
-                throw new Error("WORKSPACE_CHAT_SOURCE_RETRIEVAL_UNAVAILABLE");
-              }
-              sourceChunks.set(adjacent.chunkId, {
-                sourceId: adjacent.documentId,
-                sourceName: adjacent.documentName,
-                text: adjacent.chunkContent,
-                retrievalEvidence: adjacent,
-                targetEvidencePack: adjacentTargetEvidencePack,
-              });
-              allowedChunkIds.add(adjacent.chunkId);
-              if (!detailedSourceChunks.has(adjacent.chunkId)) {
-                workspaceTargetEvidencePacks.push(
-                  structuredClone(adjacentTargetEvidencePack),
-                );
-                detailedSourceChunks.add(adjacent.chunkId);
-              }
-              adjacentEvidence = {
-                ...createWorkspaceKnowledgeEvidencePreview(
-                  adjacent,
-                  sourcePackEvidence.traceId,
-                  400,
-                ),
-                heading: adjacent.heading ?? null,
-              };
-            } else {
-              adjacentReason = "no_adjacent_chunk";
-            }
-          } else if (neighbor) {
-            adjacentReason = "neighbor_only_on_first_page";
-          }
-          let page: ReturnType<typeof sourceCursorStore.read>;
-          try {
-            page = sourceCursorStore.read({
-              runId,
-              selectedManifestHash,
-              chunkId: evidence.chunkId,
-              sourceId: evidence.documentId,
-              documentVersionId: evidence.documentVersionId,
-              documentVersion: evidence.documentVersion,
-              sourceChecksum: evidence.sourceChecksum,
-              text: source.text,
-              ...(cursor === undefined ? {} : { cursor }),
-              ...(maxBytes === undefined ? {} : { maxBytes }),
-            });
-          } catch (error) {
-            // A stale or invented cursor is a recoverable tool result, not a
-            // reason to fail the whole run. The model may retry without it.
-            if (
-              error instanceof Error &&
-              error.message === "WORKSPACE_CHAT_SOURCE_CURSOR_INVALID"
-            ) {
-              return { available: false, reason: "source_cursor_invalid" };
-            }
-            throw error;
-          }
-          const observation = createWorkspaceSourceReadObservation({
-            sourceId: evidence.documentId,
-            sourceName: evidence.documentName,
-            sourceRef: evidence.sourceRef,
-            chunkId: evidence.chunkId,
-            documentVersionId: evidence.documentVersionId,
-            documentVersion: evidence.documentVersion,
-            sourceChecksum: evidence.sourceChecksum,
-            pageNumber: evidence.pageNumber,
-            traceId: sourcePackEvidence.traceId,
-            heading: evidence.heading ?? null,
-            quote: evidence.quote,
-            text: page.text,
-            page,
-            maximumTextBytes: page.returnedBytes,
-          });
-          return {
-            ...observation,
-            ...(neighbor
-              ? {
-                  adjacent: {
-                    direction: neighbor,
-                    expanded: adjacentEvidence !== null,
-                    ...(adjacentReason ? { reason: adjacentReason } : {}),
-                    ...(adjacentEvidence ? { evidence: adjacentEvidence } : {}),
-                    ...(adjacentClipping ? { clipping: adjacentClipping } : {}),
-                  },
-                }
-              : {}),
-          };
-        },
-        call_codex_target: async ({ prompt: targetPrompt }, context) => {
-          assertRunActive(context.signal);
-          if (!targetConfiguration) {
-            return { available: false, status: "target_not_configured" };
-          }
-          if (codexTargetCallCount >= 1) {
-            return { available: false, status: "target_call_limit_reached" };
-          }
-          const targetPolicy = providerPurposePolicy(
-            workspaceTargetProvider,
-            "target",
-          );
-          const [targetConnection] = await db
-            .select({
-              provider: schema.providerConnections.provider,
-              role: schema.providerConnections.role,
-              connectionStatus: schema.providerConnections.connectionStatus,
-              requestedModel: schema.providerConnections.requestedModel,
-              capabilitySnapshot: schema.providerConnections.capabilitySnapshot,
-            })
-            .from(schema.providerConnections)
-            .where(
-              and(
-                eq(schema.providerConnections.projectId, projectId),
-                eq(
-                  schema.providerConnections.provider,
-                  workspaceTargetProvider,
-                ),
-                eq(schema.providerConnections.role, "target"),
-              ),
-            )
-            .limit(1);
-          if (
-            targetConnection?.requestedModel !==
-              targetConfiguration.requestedModel ||
-            !providerConnectionMatchesPolicy(
-              workspaceTargetProvider,
-              targetConfiguration.requestedModel,
-              targetPolicy,
-              targetConnection,
-            ) ||
-            !targetVerificationMatches(
-              workspaceTargetProvider,
-              targetConnection.capabilitySnapshot,
-              targetConfiguration.requestedModel,
-            )
-          ) {
-            return { available: false, status: "target_not_verified" };
-          }
-          if (!workspaceTargetRuntime) {
-            workspaceTargetRuntime = await prepareTarget(
-              workspaceTargetProvider,
-              targetConnection.capabilitySnapshot,
-              targetConfiguration.requestedModel,
-              targetConfiguration.reasoningEffort ?? undefined,
-              {
-                model: "selected",
-                reasoningEffort:
-                  targetConfiguration.reasoningEffortMode === "auto"
-                    ? "auto"
-                    : "selected",
-              },
-            );
-          }
-          if (targetConfiguration.reasoningEffortMode === "auto") {
-            const resolvedTarget = resolveWorkspaceChatTargetSelection({
-              models: workspaceTargetRuntime.models,
-              requestedModel: targetConfiguration.requestedModel,
-              reasoningEffort: targetConfiguration.reasoningEffort,
-              reasoningEffortMode: "auto",
-              recommendation:
-                workspaceTargetEffortRecommendation?.modelId ===
-                targetConfiguration.requestedModel
-                  ? workspaceTargetEffortRecommendation.reasoningEffort
-                  : null,
-              observedAt: new Date().toISOString(),
-            });
-            workspaceTargetRuntime = {
-              ...workspaceTargetRuntime,
-              resolvedModel: resolvedTarget.model.id,
-              sentReasoningEffort: resolvedTarget.sentReasoningEffort,
-              targetSelection: resolvedTarget.evidence,
-            };
-          }
-          targetSourceRetrievalInProgress = true;
-          try {
-            await ensureWorkspaceTargetSourceRetrieval({
-              requestedStrategy: requestedRetrievalStrategy,
-              sourceIds: selectedSourceIds,
-              retrievalCompleted: selectedSourceRetrievalCompleted,
-              onSearch: reportWorkspaceSearch,
-              originalTask: prompt.text,
-              handlers,
-              context,
-            });
-          } finally {
-            targetSourceRetrievalInProgress = false;
-          }
+        complete: async (request) => {
+          assertRunActive(workspaceSignal);
+          const purpose = request.stage === "pahami" ? "optimizer" : "target";
           const started = performance.now();
-          if (
-            selectedSourceIds.length > 0 &&
-            effectiveRetrievalStrategy === "none"
-          ) {
-            await recordRetrievalRoute({
-              strategyUsed: "none",
-              reason: "senopati_skipped_retrieval",
+          activeRemoteRequest = {
+            provider: "vllm_local",
+            stage:
+              request.stage === "pahami"
+                ? "workspace_chat_pahami"
+                : "workspace_chat_answer",
+          };
+          const completion = await senopati.complete(
+            {
+              model: senopatiModel,
+              purpose,
+              messages: request.messages,
+              maxOutputTokens: request.maxOutputTokens,
+              enableThinking: request.enableThinking,
+              temperature: request.temperature,
+              topP: request.topP,
+              topK: request.topK,
+              presencePenalty: request.presencePenalty,
+              ...(request.jsonSchema
+                ? {
+                    jsonSchema: request.jsonSchema,
+                    ...(request.jsonSchemaName
+                      ? { jsonSchemaName: request.jsonSchemaName }
+                      : {}),
+                  }
+                : {}),
+            },
+            { signal: workspaceSignal },
+          );
+          activeRemoteRequest = null;
+          if (request.stage === "pahami") pahamiCallCount += 1;
+          else answerCallCount += 1;
+          latestResponse = {
+            responseModel: completion.responseModel,
+            responseId: completion.responseId,
+            responseHash: sha256Text(completion.text),
+          };
+          const observedAt = completion.observedAt;
+          await storeOptimizationUsage({
+            projectId,
+            runId,
+            attemptId: attempt.id,
+            provider: "vllm_local",
+            purpose,
+            responseId: completion.responseId,
+            usage: optimizationUsage(
+              completion.usage.inputTokens,
+              completion.usage.outputTokens,
+              request.messages.map((message) => message.content).join("\n\n"),
+              completion.text,
+              observedAt,
+            ),
+            observedAt,
+          });
+          await appendWorkspaceChatEvent("usage.snapshot", {
+            provider: "vllm_local",
+            purpose,
+            stage: request.stage,
+            responseModel: completion.responseModel,
+            responseId: completion.responseId,
+            elapsedMs: Math.round(performance.now() - started),
+            usage: completion.usage,
+          });
+          return { text: completion.text };
+        },
+        search: async (queries) => {
+          for (const query of queries) {
+            assertRunActive(workspaceSignal);
+            await appendWorkspaceChatEvent("tool.started", {
+              toolName: "search_knowledge",
+              retrievalInitiatedBy: "planner",
+            });
+            const attempts = await retrieveWorkspaceTargetSourceContext({
+              db,
+              projectId,
+              sourceIds: selectedSourceIds,
+              sourceManifest: workspaceSourceManifest,
+              requestedStrategy: requestedRetrievalStrategy,
+              originalTask: query,
+              limit: 6,
+              graphSnapshotId,
+              runId,
+              maxEstimatedContextTokens:
+                GRAPH_RETRIEVAL_HARD_BOUNDS.maxEstimatedContextTokens,
+              embeddingAdapter: campusEmbeddingRuntime.provider,
+              embeddingRequestedModel: campusEmbeddingRuntime.requestedModel,
+              embeddingUnavailableReason:
+                campusEmbeddingRuntime.unavailableReason,
+            });
+            let found = 0;
+            for (const item of attempts) {
+              evidencePacks.push(
+                createWorkspaceTargetEvidencePack(
+                  item.retrieval,
+                  requestedRetrievalStrategy,
+                  item.fallbackReason,
+                ),
+              );
+              found += item.retrieval.evidence.length;
+              effectiveRetrievalStrategy = item.retrieval.strategyUsed;
+            }
+            const last = attempts.at(-1)?.retrieval;
+            retrievalRouteReason = "pahami_search_queries";
+            await appendWorkspaceChatEvent("agent.action", {
+              phase: "knowledge_retrieval",
+              strategyRequested: requestedRetrievalStrategy,
+              strategyUsed: effectiveRetrievalStrategy,
+              retrievalReason: retrievalRouteReason,
+              retrievalInitiatedBy: "planner",
+              ...(attempts.at(-1)?.fallbackReason
+                ? { fallbackReason: attempts.at(-1)!.fallbackReason }
+                : {}),
+              evidenceCount: found,
+              pathCount: last?.paths.length ?? 0,
+              estimatedContextTokens: last?.estimatedContextTokens ?? 0,
+              summary: "Senopati mencari di sumber terpilih.",
+            });
+            await appendWorkspaceChatEvent("tool.completed", {
+              toolName: "search_knowledge",
+              retrievalInitiatedBy: "planner",
+              resultSummary: { available: true, resultCount: found },
             });
           }
-          const targetEvidenceContext = buildWorkspaceEvidenceTargetContext({
-            prompt: targetPrompt,
+          evidenceContext = buildWorkspaceEvidenceTargetContext({
+            prompt: "",
             requestedStrategy: requestedRetrievalStrategy,
             sourceIds: selectedSourceIds,
             graphSnapshotId:
-              effectiveRetrievalStrategy === "graph"
-                ? (graphEvidenceState.current?.snapshotId ?? graphSnapshotId)
-                : null,
-            evidencePacks: workspaceTargetEvidencePacks,
-            retrievalReason:
-              retrievalRouteReason ??
-              (selectedSourceIds.length === 0 ? "no_sources_selected" : null),
-          });
-          const targetInput = buildWorkspaceTargetInput({
-            targetContext: targetEvidenceContext,
-            sourceIds: selectedSourceIds,
-            sourceManifest: workspaceSourceManifest,
-          });
-          const targetContextText = targetInput.text;
-          await appendWorkspaceChatEvent("agent.action", {
-            phase: "target_context_budget",
-            summary: `Workspace menyiapkan konteks bukti terpilih untuk ${targetLabel(workspaceTargetProvider)}.`,
-            targetInputBytes: utf8ByteLength(targetContextText),
-            targetInputCharacters: targetContextText.length,
-            evidenceBytes: targetEvidenceContext.evidenceBytes,
-            evidenceCount: targetEvidenceContext.evidence.length,
-            evidenceTruncated: targetEvidenceContext.truncated,
-            byteBudget: WORKSPACE_TARGET_CONTEXT_BYTE_BUDGET,
-            byteBudgetMethod: "utf8_bytes",
-          });
-          graphEvidenceState.target = graphEvidenceState.current
-            ? {
-                ...graphEvidenceState.current,
-                evidence: graphEvidenceState.current.evidence,
-              }
-            : null;
-          latestTargetEvidenceStatus = targetEvidenceContext.status;
-          latestTargetEvidence = targetEvidenceContext.evidence;
-          latestTargetTraceIds = targetEvidenceContext.traceIds;
-          latestTargetContextHash = sha256Text(targetContextText);
-          latestTargetInputArtifact = {
-            ...targetInput.artifact,
-            targetInputHash: latestTargetContextHash,
-          };
-          await appendWorkspaceChatEvent("agent.action", {
-            phase: "answering",
-            summary: "Model mulai menyusun jawaban.",
-          });
-          const response = await executeTargetTurn({
-            session: workspaceTargetRuntime.session,
-            cliVersion: workspaceTargetRuntime.cliVersion,
-            codexHomeFingerprint: workspaceTargetRuntime.codexHomeFingerprint,
-            expectedAccountFingerprint:
-              workspaceTargetRuntime.accountFingerprint,
-            requestedModel: workspaceTargetRuntime.resolvedModel,
-            ...(workspaceTargetRuntime.sentReasoningEffort
-              ? { reasoningEffort: workspaceTargetRuntime.sentReasoningEffort }
-              : {}),
-            text: targetContextText,
-            signal: context.signal,
-            beforeGeneration: async () => {
-              assertRunActive(context.signal);
-              if (
-                selectedSourceIds.length > 0 &&
-                (!workspaceSourceManifest ||
-                  !(await isWorkspaceSourceManifestCurrent(
-                    db,
-                    projectId,
-                    workspaceSourceManifest,
-                  )))
-              ) {
-                throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
-              }
-              if (effectiveRetrievalStrategy === "graph") {
-                const latestGraphStatus = graphStatusHandler
-                  ? await graphStatusHandler(
-                      {},
-                      { scope, signal: context.signal },
-                    )
-                  : null;
-                if (
-                  typeof latestGraphStatus !== "object" ||
-                  latestGraphStatus === null ||
-                  !("available" in latestGraphStatus) ||
-                  latestGraphStatus.available !== true
-                ) {
-                  throw new Error("WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE");
-                }
-              }
-              if (
-                process.env.PROMPTLAB_PROVIDER_VERIFICATION_CAMPAIGN?.trim()
-              ) {
-                await reserveTargetInferenceCall(workspaceTargetProvider);
-              }
-              activeRemoteRequest = {
-                provider: workspaceTargetProvider,
-                stage: "workspace_chat_target",
-              };
-              codexTargetCallCount += 1;
-            },
-          });
-          activeRemoteRequest = null;
-          latestTargetResponse = {
-            responseModel: response.responseModel,
-            responseId: response.turnId,
-            responseHash: sha256Text(response.text),
-          };
-          const observedAt = new Date().toISOString();
-          const usageSnapshot = codexUsageSnapshot(
-            response.usage,
-            response.turnId,
-            observedAt,
-          );
-          const usage = optimizationUsage(
-            usageSnapshot.inputTokens,
-            usageSnapshot.outputTokens,
-            targetContextText,
-            response.text,
-            observedAt,
-          );
-          await storeOptimizationUsage({
-            projectId,
-            runId,
-            attemptId: attempt.id,
-            provider: workspaceTargetProvider,
-            purpose: "target",
-            responseId: response.turnId,
-            usage,
-            observedAt,
-          });
-          await appendWorkspaceChatEvent("usage.snapshot", {
-            provider: workspaceTargetProvider,
-            purpose: "target",
-            responseModel: response.responseModel,
-            responseId: response.turnId,
-            elapsedMs: Math.round(performance.now() - started),
-            usage: usageSnapshot,
-            targetCall: 1,
-            reasoningEffortSelection:
-              workspaceTargetRuntime.targetSelection.selection.reasoningEffort,
-            reasoningEffort: workspaceTargetRuntime.sentReasoningEffort ?? null,
-            effortResolution:
-              workspaceTargetRuntime.targetSelection.effortResolution,
+              effectiveRetrievalStrategy === "graph" ? graphSnapshotId : null,
+            evidencePacks,
+            retrievalReason: retrievalRouteReason,
           });
           return {
-            available: true,
-            text: response.text,
-            responseModel: response.responseModel,
-            usage: usageSnapshot,
+            text: evidenceContext.text || null,
+            evidenceCount: evidenceContext.evidence.length,
           };
-        },
-      };
-      if (
-        workspaceGraphHandlers &&
-        graphSnapshotId &&
-        graphRetrievalAvailable
-      ) {
-        const graphSearchHandler = createWorkspaceGraphSearchHandler({
-          graphHandlers: workspaceGraphHandlers,
-          snapshotId: graphSnapshotId,
-          onEvidence: (pack) => {
-            graphEvidenceState.current = pack;
-            retrievalRouteReason = autoRetrieval
-              ? "senopati_selected_graph"
-              : null;
-            workspaceTargetEvidencePacks.push(
-              createWorkspaceGraphTargetEvidencePack(
-                pack,
-                requestedRetrievalStrategy === "auto" ? "auto" : "graph",
-              ),
-            );
-          },
-        });
-        handlers.search_graph_entities = async (args, context) => {
-          try {
-            const result = await graphSearchHandler(args, context);
-            const record =
-              typeof result === "object" &&
-              result !== null &&
-              !Array.isArray(result)
-                ? (result as Record<string, unknown>)
-                : null;
-            if (record?.available === true) {
-              if (
-                !workspaceSourceManifest ||
-                !(await isWorkspaceSourceManifestCurrent(
-                  db,
-                  projectId,
-                  workspaceSourceManifest,
-                ))
-              ) {
-                throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
-              }
-              selectedSourceRetrievalCompleted = true;
-              await recordRetrievalRoute({
-                strategyUsed: "graph",
-                reason: targetSourceRetrievalInProgress
-                  ? "workspace_target_preflight"
-                  : autoRetrieval
-                    ? "senopati_selected_graph"
-                    : null,
-                ...(targetSourceRetrievalInProgress
-                  ? { initiatedBy: "target_preparation" as const }
-                  : {}),
-                evidenceCount:
-                  typeof record.evidenceCount === "number"
-                    ? record.evidenceCount
-                    : (graphEvidenceState.current?.evidence.length ?? 0),
-                pathCount: graphEvidenceState.current?.paths?.length ?? 0,
-              });
-            }
-            return result;
-          } catch (error) {
-            if (
-              !autoRetrieval ||
-              !(error instanceof Error) ||
-              error.message !== "WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE"
-            ) {
-              throw error;
-            }
-            retrievalRouteReason = "auto_graph_unavailable_during_retrieval";
-            const lexicalSearch = handlers.search_knowledge;
-            if (!lexicalSearch) throw error;
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "graph_fallback",
-              summary:
-                "Peta hubungan tidak tersedia. Pencarian beralih ke isi dokumen.",
-            });
-            const result = await trackWorkspaceSearch(
-              reportWorkspaceSearch,
-              "search_knowledge",
-              () => lexicalSearch({ query: args.query, limit: 5 }, context),
-            );
-            const lexicalResult =
-              typeof result === "object" &&
-              result !== null &&
-              !Array.isArray(result)
-                ? (result as Record<string, unknown>)
-                : {};
-            return {
-              available: true,
-              reason: null,
-              resultCount:
-                typeof lexicalResult.resultCount === "number"
-                  ? lexicalResult.resultCount
-                  : 0,
-              entities: [],
-              entityIds: [],
-              assertionIds: [],
-              paths: [],
-              traceId:
-                typeof lexicalResult.traceId === "string"
-                  ? lexicalResult.traceId
-                  : null,
-              snapshotId: null,
-              evidence: lexicalResult.evidence ?? [],
-              evidenceCount: lexicalResult.evidenceCount ?? 0,
-              strategyUsed: "lexical",
-              fallbackReason: retrievalRouteReason,
-            };
-          }
-        };
-      }
-      const workspaceChatGenerationPolicy =
-        workspaceChatGenerationPolicyForPrompt(prompt.text);
-      if (!optimizerProvider || !optimizerModel)
-        throw new Error("WORKSPACE_CHAT_OPTIMIZER_UNAVAILABLE");
-      const workspaceChatProviderLimits =
-        optimizerProvider === "campus_gateway"
-          ? campusProviderLimitsFromEnvironment(process.env)
-          : optimizerProvider === "vllm_local"
-            ? vllmWorkspaceChatProviderLimitsFromEnvironment(process.env)
-            : DEFAULT_CAMPUS_PROVIDER_LIMITS;
-      const optimizerChat = optimizerChatProviderFromEnvironment(
-        optimizerProvider,
-        optimizerModel,
-        process.env,
-        { disableThinking: workspaceChatGenerationPolicy.disableThinking },
-      );
-      if (!optimizerChat)
-        throw new Error("WORKSPACE_CHAT_OPTIMIZER_UNAVAILABLE");
-      if (!targetConfiguration) {
-        throw new Error("WORKSPACE_CHAT_TARGET_UNAVAILABLE");
-      }
-      const targetPolicy = providerPurposePolicy(
-        workspaceTargetProvider,
-        "target",
-      );
-      const [preflightTargetConnection] = await db
-        .select({
-          provider: schema.providerConnections.provider,
-          role: schema.providerConnections.role,
-          connectionStatus: schema.providerConnections.connectionStatus,
-          requestedModel: schema.providerConnections.requestedModel,
-          capabilitySnapshot: schema.providerConnections.capabilitySnapshot,
-        })
-        .from(schema.providerConnections)
-        .where(
-          and(
-            eq(schema.providerConnections.projectId, projectId),
-            eq(schema.providerConnections.provider, workspaceTargetProvider),
-            eq(schema.providerConnections.role, "target"),
-          ),
-        )
-        .limit(1);
-      if (
-        preflightTargetConnection?.requestedModel !==
-          targetConfiguration.requestedModel ||
-        !providerConnectionMatchesPolicy(
-          workspaceTargetProvider,
-          targetConfiguration.requestedModel,
-          targetPolicy,
-          preflightTargetConnection,
-        ) ||
-        !targetVerificationMatches(
-          workspaceTargetProvider,
-          preflightTargetConnection.capabilitySnapshot,
-          targetConfiguration.requestedModel,
-        )
-      ) {
-        throw new Error("WORKSPACE_CHAT_TARGET_UNAVAILABLE");
-      }
-      workspaceTargetRuntime = await prepareTarget(
-        workspaceTargetProvider,
-        preflightTargetConnection.capabilitySnapshot,
-        targetConfiguration.requestedModel,
-        targetConfiguration.reasoningEffort ?? undefined,
-        {
-          model: "selected",
-          reasoningEffort:
-            targetConfiguration.reasoningEffortMode === "auto"
-              ? "auto"
-              : "selected",
-        },
-      );
-      assertRunActive(workspaceSignal);
-      const agentResult = await runWorkspaceChatAgent({
-        scope,
-        handlers,
-        signal: workspaceSignal,
-        mandatoryOptimization: {
-          originalPrompt: prompt.text,
-          requireVerifiedMemorySearch: true,
-          ...(graphRetrievalRequired ? { requireGraphSearch: true } : {}),
-          ...(autoRetrieval ? { autoRetrieval: true } : {}),
-        },
-        maxPriorToolResultBytes: WORKSPACE_CHAT_MAX_RETAINED_TOOL_RESULT_BYTES,
-        compactToolResultForPlanner: compactWorkspaceToolResultForPlanner,
-        onEvent: async (event) => {
-          if (
-            event.type === "candidate.proposed" &&
-            (event.candidate?.text.trim() === prompt.text.trim() ||
-              (event.candidate &&
-                persistedCandidateHashes.has(sha256Text(event.candidate.text))))
-          ) {
-            return;
-          }
-          const { type, ...payload } = event;
-          await appendWorkspaceChatEvent(type, {
-            ...payload,
-            ...(type === "agent.action"
-              ? {
-                  phase: event.clarificationRequired
-                    ? "clarification_required"
-                    : "decision",
-                  decisionOutcome: event.decisionOutcome,
-                  provider: optimizerProvider,
-                  purpose: "optimizer",
-                  model: optimizerModel,
-                }
-              : {}),
-            ...(event.toolName === "call_codex_target" &&
-            (type === "tool.started" || type === "tool.completed") &&
-            workspaceTargetRuntime
-              ? {
-                  provider: workspaceTargetRuntime.provider,
-                  purpose: "target",
-                  model: workspaceTargetRuntime.resolvedModel,
-                }
-              : {}),
-          });
-        },
-        planner: async (context) => {
-          assertRunActive(context.signal);
-          await appendWorkspaceChatEvent("agent.action", {
-            phase: "planning",
-            turn: context.turn,
-            summary:
-              "Senopati memeriksa permintaan dan memilih langkah berikutnya.",
-          });
-          const allowSourceDetailLookup =
-            context.turn >= 2 &&
-            context.turn < WORKSPACE_CHAT_BUDGET.maxDecisionTurns - 1 &&
-            allowedChunkIds.size > 0;
-          const targetSelection = workspaceTargetRuntime
-            ? {
-                requestedModel: targetConfiguration.requestedModel,
-                reasoningEffortMode:
-                  targetConfiguration.reasoningEffortMode ?? "selected",
-                supportedReasoningEfforts:
-                  workspaceTargetRuntime.models.find(
-                    (model) => model.id === targetConfiguration.requestedModel,
-                  )?.supportedReasoningEfforts ?? [],
-              }
-            : null;
-          const inlineRewrite =
-            process.env.PROMPTLAB_WORKSPACE_INLINE_REWRITE === "1" &&
-            optimizerProvider === "campus_gateway" &&
-            selectedSourceIds.length === 0;
-          const promptInput = {
-            inlineRewrite,
-            prompt: prompt.text,
-            sourceIds: selectedSourceIds,
-            sourceSelectionRef,
-            retrievalStrategy: requestedRetrievalStrategy,
-            graphRetrievalAvailable,
-            targetAvailable: targetConfiguration !== null,
-            targetSelection,
-            turn: context.turn,
-            allowSourceDetailLookup,
-          };
-          const availableTools = workspaceChatAllowedTools(promptInput);
-          const verifiedMemoryResultIndex = context.priorToolNames.lastIndexOf(
-            "search_verified_memory",
-          );
-          const verifiedMemoryResult =
-            verifiedMemoryResultIndex >= 0
-              ? context.priorToolResults[verifiedMemoryResultIndex]
-              : null;
-          const verifiedMemoryRecord =
-            typeof verifiedMemoryResult === "object" &&
-            verifiedMemoryResult !== null &&
-            !Array.isArray(verifiedMemoryResult)
-              ? (verifiedMemoryResult as Record<string, unknown>)
-              : null;
-          const verifiedMemoryEmpty =
-            verifiedMemoryRecord?.available === true &&
-            verifiedMemoryRecord.reason === "no_matching_verified_memories" &&
-            verifiedMemoryRecord.resultCount === 0 &&
-            Array.isArray(verifiedMemoryRecord.memories) &&
-            verifiedMemoryRecord.memories.length === 0;
-          const trivialFastPathReason =
-            context.turn === 1
-              ? workspaceChatTrivialNoChangeFastPath({
-                  prompt: prompt.text,
-                  hasSelectedSources: selectedSourceIds.length > 0,
-                  targetRecommendationAvailable:
-                    targetConfiguration.reasoningEffortMode === "auto",
-                  verifiedMemoryEmpty,
-                })
-              : null;
-          if (trivialFastPathReason) {
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "optimizer_fast_path",
-              decision: "no_change",
-              decisionSource: "server_trivial_input",
-              reason: trivialFastPathReason,
-              turn: context.turn,
-              promptCharacters: prompt.text.length,
-              summary:
-                "Input sederhana; prompt asli diteruskan tanpa panggilan optimizer.",
-            });
-            return workspaceChatPlannerActionToAgentDecision({
-              action: "no_change",
-              summary: "Prompt sederhana sudah siap digunakan.",
-              reason:
-                "The server fast path keeps this complete trivial prompt unchanged.",
-            });
-          }
-          const optimizerSystemMessage = buildWorkspaceOptimizerSystemMessage({
-            hasSelectedSources: selectedSourceIds.length > 0,
-            compareTask: workspaceChatNeedsCompareSkill(prompt.text),
-            provider: optimizerProvider,
-            stage: "decision",
-          });
-          let budgetedPrompt: Awaited<
-            ReturnType<typeof buildBudgetedWorkspaceChatPrompt>
-          >;
-          try {
-            budgetedPrompt = await buildBudgetedWorkspaceChatPrompt({
-              countInputTokens:
-                optimizerProvider === "vllm_local"
-                  ? (vllmWorkspaceChatTokenCounter(process.env) ?? undefined)
-                  : undefined,
-              prompt: promptInput,
-              priorToolResults: context.priorToolResults,
-              priorToolNames: context.priorToolNames,
-              systemMessage: optimizerSystemMessage,
-              model: optimizerModel,
-              requestedOutputTokens: inlineRewrite
-                ? workspaceChatGenerationPolicy.maxRewriteOutputTokens
-                : workspaceChatGenerationPolicy.maxOutputTokens,
-              limits: workspaceChatProviderLimits,
-            });
-          } catch (error) {
-            if (
-              !(error instanceof Error) ||
-              error.message !==
-                "WORKSPACE_CHAT_PROMPT_CONTEXT_BUDGET_EXCEEDED" ||
-              optimizerProvider !== "vllm_local" ||
-              process.env.PROMPTLAB_VLLM_CHUNKING !== "1" ||
-              selectedSourceIds.length !== 0 ||
-              targetConfiguration.reasoningEffortMode === "auto" ||
-              !verifiedMemoryEmpty
-            )
-              throw error;
-
-            const originalDecision = () =>
-              workspaceChatPlannerActionToAgentDecision({
-                action: "no_change",
-                summary: "Prompt asli dipertahankan.",
-                reason: "The chunked rewrite could not be verified safely.",
-              });
-            const chunks = splitWorkspaceChunks(prompt.text, 1000, 400);
-            const overflowMode =
-              process.env.PROMPTLAB_VLLM_OVERFLOW_MODE === "extract"
-                ? "extract"
-                : "rewrite";
-            if (chunks.length > (overflowMode === "extract" ? 200 : 24))
-              return originalDecision();
-            const configuredConcurrency = Number(
-              process.env.PROMPTLAB_VLLM_CHUNK_CONCURRENCY || "2",
-            );
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "chunk_optimization",
-              decision: "started",
-              chunkCount: chunks.length,
-              summary:
-                "Optimizer memeriksa bagian prompt dengan batas paralel.",
-            });
-            const callChunk = async (
-              system: string,
-              user: string,
-              output: number,
-            ) => {
-              const messages = [
-                { role: "system" as const, content: system },
-                { role: "user" as const, content: user },
-              ];
-              const estimated =
-                estimateCampusPromptTokenUpperBoundFromUtf8Bytes(messages, {
-                  model: optimizerModel,
-                  max_tokens: output,
-                  stream: true,
-                  stream_options: { include_usage: true },
-                  think: false,
-                });
-              if (
-                output > workspaceChatProviderLimits.qwenOutputTokenBudget ||
-                estimated > workspaceChatProviderLimits.qwenInputTokenBudget ||
-                estimated +
-                  output +
-                  workspaceChatProviderLimits.qwenReserveTokens >
-                  workspaceChatProviderLimits.qwenContextWindowTokens
-              )
-                throw new Error(
-                  "WORKSPACE_CHAT_PROMPT_CONTEXT_BUDGET_EXCEEDED",
-                );
-              let number = 0;
-              const response = await completeWorkspaceChatDecision({
-                optimizerChat,
-                provider: optimizerProvider,
-                request: {
-                  model: optimizerModel,
-                  purpose: "optimizer",
-                  maxOutputTokens: output,
-                  messages,
-                },
-                signal: context.signal,
-                onAttempt: () => {
-                  number = ++optimizerCallCount;
-                },
-                beforeRequest: async () => {
-                  await assertWorkspaceSourceManifestCurrentForOptimizerEgress({
-                    selectedSourceIds,
-                    sourceManifest: workspaceSourceManifest,
-                    signal: context.signal,
-                    isCurrent: (manifest) =>
-                      isWorkspaceSourceManifestCurrent(db, projectId, manifest),
-                  });
-                },
-              });
-              const usage = optimizationUsage(
-                response.usage.inputTokens,
-                response.usage.outputTokens,
-                user,
-                response.text,
-                response.observedAt,
-              );
-              await storeOptimizationUsage({
-                projectId,
-                runId,
-                attemptId: attempt.id,
-                provider: optimizerProvider,
-                purpose: "optimizer",
-                responseId: response.responseId,
-                usage,
-                observedAt: response.observedAt,
-              });
-              await appendWorkspaceChatEvent("usage.snapshot", {
-                provider: optimizerProvider,
-                purpose: "optimizer",
-                responseModel: response.responseModel,
-                responseId: response.responseId,
-                usage: response.usage,
-                modelCall: number,
-                stage: "chunk_optimization",
-              });
-              return response.text;
-            };
-            try {
-              const readResources = async () => {
-                const [metrics, host] = await Promise.all([
-                  readWorkspaceVllmMetrics(
-                    process.env.PROMPTLAB_VLLM_BASE_URL,
-                    process.env.PROMPTLAB_VLLM_API_KEY,
-                    context.signal,
-                  ),
-                  readWorkspaceHostMetrics(process.env, context.signal),
-                ]);
-                return {
-                  host,
-                  limit: workspaceResourceLimit(
-                    metrics,
-                    host,
-                    Math.min(2, configuredConcurrency),
-                  ),
-                  metricsAvailable: metrics !== null,
-                };
-              };
-              let resources = await readResources();
-              let agentLimit = 1;
-              const chooseAgentLimit = async (remaining: number) => {
-                agentLimit = 1;
-                if (!resources.host || !resources.metricsAvailable) return;
-                try {
-                  const plan = await callChunk(
-                    'You are a resource planner. Choose 1 or 2 concurrent chunk requests. Favor 1 under high load. Return only JSON: {"concurrency":1} or {"concurrency":2}.',
-                    JSON.stringify({
-                      metrics: resources.host,
-                      hardLimit: resources.limit,
-                      chunkCount: remaining,
-                    }),
-                    64,
-                  );
-                  agentLimit = parseWorkspaceResourceRecommendation(plan);
-                } catch (plannerError) {
-                  assertRunActive(context.signal);
-                  if (
-                    plannerError instanceof Error &&
-                    plannerError.message.startsWith(
-                      "WORKSPACE_SOURCE_MANIFEST_",
-                    )
-                  )
-                    throw plannerError;
-                }
-              };
-              await chooseAgentLimit(chunks.length);
-              if (overflowMode === "extract") {
-                // Question-driven extraction: each chunk returns only the sentences that
-                // answer the final question, with their subject. Chunks run with fixed
-                // concurrency 2 and are merged in order.
-                const questionSentences = prompt.text
-                  .trim()
-                  .split(/(?<=[.?!])\s+/u);
-                const question =
-                  [...questionSentences]
-                    .reverse()
-                    .find((sentence) => sentence.trim().endsWith("?")) ??
-                  questionSentences[questionSentences.length - 1] ??
-                  prompt.text;
-                const EXTRACT_SYSTEM =
-                  "Extract from BAGIAN only the complete sentences that answer PERTANYAAN, copied exactly with their subject (section name, number, or label). Context before and after is only for reading intent; do not copy it. If nothing is relevant, return TIDAK_ADA. Return only the extracted sentences.";
-                const extracted = await mapWorkspaceChunks(
-                  chunks,
-                  2,
-                  async (chunk) => {
-                    const text = (
-                      await callChunk(
-                        EXTRACT_SYSTEM,
-                        `PERTANYAAN: ${question}\n\nKonteks sebelum:\n${chunk.before}\n\nBAGIAN:\n${chunk.text}\n\nKonteks sesudah:\n${chunk.after}`,
-                        200,
-                      )
-                    ).trim();
-                    return text && !text.includes("TIDAK_ADA") ? text : "";
-                  },
-                );
-                const merged = extracted.filter(Boolean).join("\n");
-                const extractedCandidate = `Konteks dari dokumen:\n${merged}\n\nPertanyaan: ${question}`;
-                if (!merged || extractedCandidate.length >= prompt.text.length)
-                  return originalDecision();
-                await appendWorkspaceChatEvent("agent.action", {
-                  phase: "chunk_optimization",
-                  decision: "accepted",
-                  chunkCount: chunks.length,
-                  overflowMode: "extract",
-                  summary: "Bagian prompt diekstrak berdasarkan pertanyaan.",
-                });
-                return workspaceChatPlannerActionToAgentDecision(
-                  {
-                    action: "rewrite",
-                    summary: "Prompt panjang diekstrak per bagian.",
-                    changeSummary:
-                      "Hanya kalimat yang menjawab pertanyaan yang dipertahankan.",
-                    riskSummary: "Bagian yang tidak relevan dibuang.",
-                    strategy: "chunk",
-                  },
-                  extractedCandidate,
-                );
-              }
-              const rewriteChunk = async (chunk: (typeof chunks)[number]) => {
-                if (!canAttemptWorkspacePromptRewrite(chunk.text))
-                  return chunk.text;
-                const system =
-                  "Rewrite only the CORE text to be shorter by removing repeated wording. Keep at least one copy of every distinct fact, background detail, instruction, condition, number, and relationship, even when it seems irrelevant. Never delete all copies of a fact. Keep each task and requirement sentence verbatim. CONTEXT is only for interpretation: do not copy it. Return only the complete rewritten CORE without commentary. If unsure return the CORE unchanged.";
-                const candidate = (
-                  await callChunk(
-                    system,
-                    JSON.stringify({
-                      before: chunk.before,
-                      core: chunk.text,
-                      after: chunk.after,
-                    }),
-                    768,
-                  )
-                ).trim();
-                const selected = selectWorkspacePromptRewrite(
-                  chunk.text,
-                  candidate,
-                );
-                if (
-                  !selected.accepted ||
-                  selected.noChange ||
-                  candidate.length >= chunk.text.trim().length
-                )
-                  return chunk.text;
-                const review = await callChunk(
-                  'Compare original and candidate. Repeated identical background sentences may be reduced to one copy if no instruction requires their repetition. Accept if every distinct task, fact, condition, negation, number, and relationship is preserved. Reject if any is missing or changed. Return only JSON: {"verdict":"accept"} or {"verdict":"reject"}.',
-                  JSON.stringify({
-                    original: chunk.text,
-                    candidate,
-                    before: chunk.before,
-                    after: chunk.after,
-                  }),
-                  128,
-                );
-                if (
-                  parseWorkspaceChatRewriteReview(review).verdict !== "accept"
-                )
-                  return chunk.text;
-                const leading = chunk.text.match(/^\s*/u)?.[0] ?? "";
-                const trailing = chunk.text.match(/\s*$/u)?.[0] ?? "";
-                return leading + candidate + trailing;
-              };
-              const rewritten: string[] = [];
-              for (let index = 0; index < chunks.length;) {
-                if (index > 0) {
-                  const previousLimit = resources.limit;
-                  resources = await readResources();
-                  if (previousLimit !== resources.limit)
-                    await chooseAgentLimit(chunks.length - index);
-                }
-                const concurrency = Math.min(agentLimit, resources.limit);
-                const batch = chunks.slice(index, index + concurrency);
-                await appendWorkspaceChatEvent("agent.action", {
-                  phase: "resource_planner",
-                  decision: "schedule",
-                  concurrency,
-                  agentRecommendation: agentLimit,
-                  resourceLimit: resources.limit,
-                  hostMetrics: resources.host,
-                  metricsAvailable: resources.metricsAvailable,
-                  hostMetricsAvailable: resources.host !== null,
-                  remainingChunks: chunks.length - index,
-                  summary: `Planner menjalankan ${concurrency} bagian bersamaan.`,
-                });
-                rewritten.push(
-                  ...(await mapWorkspaceChunks(
-                    batch,
-                    concurrency,
-                    rewriteChunk,
-                  )),
-                );
-                index += batch.length;
-              }
-              const candidate = rewritten.join("");
-              const selected = selectWorkspacePromptRewrite(
-                prompt.text,
-                candidate,
-              );
-              if (
-                !selected.accepted ||
-                selected.noChange ||
-                candidate.length >= prompt.text.length
-              )
-                return originalDecision();
-              await appendWorkspaceChatEvent("agent.action", {
-                phase: "chunk_optimization",
-                decision: "accepted",
-                chunkCount: chunks.length,
-                summary: "Bagian prompt diperiksa dan digabung kembali.",
-              });
-              return workspaceChatPlannerActionToAgentDecision(
-                {
-                  action: "rewrite",
-                  summary: "Prompt panjang dioptimalkan per bagian.",
-                  changeSummary:
-                    "Mengurangi pengulangan pada bagian yang lolos pemeriksaan.",
-                  riskSummary: "Setiap bagian dan hasil gabungan diperiksa.",
-                  strategy: "chunk",
-                },
-                selected.prompt,
-              );
-            } catch (chunkError) {
-              assertRunActive(context.signal);
-              if (
-                chunkError instanceof Error &&
-                chunkError.message.startsWith("WORKSPACE_SOURCE_MANIFEST_")
-              )
-                throw chunkError;
-              return originalDecision();
-            }
-          }
-          const requestText = budgetedPrompt.requestText;
-          const callNumber = optimizerCallCount + 1;
-          await appendWorkspaceChatEvent("agent.action", {
-            phase:
-              optimizerProvider === "campus_gateway"
-                ? "senopati_decision"
-                : "optimizer_decision",
-            summary:
-              optimizerProvider === "campus_gateway"
-                ? "Senopati memilih langkah optimasi berikutnya."
-                : "Optimizer memilih langkah berikutnya.",
-            provider: optimizerProvider,
-            purpose: "optimizer",
-            model: optimizerModel,
-            modelCall: callNumber,
-            turn: context.turn,
-            analysisInput: {
-              inlineRewrite,
-              requestCharacters: requestText.length,
-              requestBytes: budgetedPrompt.requestBodyBytes,
-              requestFingerprint: sha256Text(requestText),
-              promptCharacters: prompt.text.length,
-              selectedSourceCount: selectedSourceIds.length,
-              sourceSelectionRef,
-              retrievalStrategy: requestedRetrievalStrategy,
-              targetAvailable: targetConfiguration !== null,
-              targetModel: workspaceTargetRuntime?.resolvedModel ?? null,
-              priorToolResults: context.priorToolSummaries,
-              priorToolResultBytes: budgetedPrompt.priorToolResultBytes,
-              compactedToolResultCount: budgetedPrompt.compactedToolResultCount,
-              estimatedInputTokenUpperBound:
-                budgetedPrompt.estimatedInputTokenUpperBound,
-              inputTokenBudget: budgetedPrompt.inputTokenBudget,
-              outputTokenBudget: budgetedPrompt.outputTokenBudget,
-              contextWindowTokenBudget:
-                workspaceChatProviderLimits.qwenContextWindowTokens,
-              reserveTokenBudget: workspaceChatProviderLimits.qwenReserveTokens,
-              tokenEstimateMethod: budgetedPrompt.tokenEstimateMethod,
-            },
-          });
-          const started = performance.now();
-          let providerTelemetry: Record<string, unknown> | null = null;
-          let response: Awaited<
-            ReturnType<typeof optimizerChat.completeStreaming>
-          >;
-          // Guided decoding for vLLM only. The production parser still validates.
-          const plannerJsonSchema = plannerActionJsonSchema({
-            allowedTools: availableTools,
-            targetRecommendationAvailable:
-              targetConfiguration.reasoningEffortMode === "auto",
-            inlineRewrite,
-            allowedChunkIds: [...allowedChunkIds],
-          });
-          const callPlanner = (userText: string) =>
-            completeWorkspaceChatDecision({
-              optimizerChat,
-              provider: optimizerProvider,
-              request: {
-                model: optimizerModel,
-                purpose: "optimizer",
-                maxOutputTokens: budgetedPrompt.outputTokenBudget,
-                ...(optimizerProvider === "vllm_local"
-                  ? { temperature: 0, jsonSchema: plannerJsonSchema }
-                  : {}),
-                messages: [
-                  {
-                    role: "system",
-                    content: optimizerSystemMessage,
-                  },
-                  { role: "user", content: userText },
-                ],
-              },
-              signal: context.signal,
-              onAttempt: () => {
-                optimizerCallCount = callNumber;
-              },
-              onRequestStart: () => {
-                activeRemoteRequest = {
-                  provider: optimizerProvider,
-                  stage: "workspace_chat_decision",
-                };
-              },
-              onTelemetry: (event) => {
-                if (optimizerProvider === "campus_gateway") {
-                  providerTelemetry = summarizeCampusRequestTelemetry(event);
-                }
-              },
-              beforeRequest: async () => {
-                await assertWorkspaceSourceManifestCurrentForOptimizerEgress({
-                  selectedSourceIds,
-                  sourceManifest: workspaceSourceManifest,
-                  signal: context.signal,
-                  isCurrent: (manifest) =>
-                    isWorkspaceSourceManifestCurrent(db, projectId, manifest),
-                });
-              },
-            });
-          try {
-            response = await callPlanner(requestText);
-          } catch (error) {
-            activeRemoteRequest = null;
-            await appendWorkspaceProviderFailureTelemetry({
-              stage: "workspace_chat_decision",
-              modelCall: callNumber,
-              turn: context.turn,
-              telemetry: providerTelemetry,
-            });
-            throw error;
-          }
-          activeRemoteRequest = null;
-          latestOptimizerResponse = {
-            responseModel: response.responseModel,
-            responseId: response.responseId,
-          };
-          const usage = optimizationUsage(
-            response.usage.inputTokens,
-            response.usage.outputTokens,
-            requestText,
-            response.text,
-            response.observedAt,
-          );
-          await storeOptimizationUsage({
-            projectId,
-            runId,
-            attemptId: attempt.id,
-            provider: optimizerProvider,
-            purpose: "optimizer",
-            responseId: response.responseId,
-            usage,
-            observedAt: response.observedAt,
-          });
-          await appendWorkspaceChatEvent("usage.snapshot", {
-            provider: optimizerProvider,
-            purpose: "optimizer",
-            responseModel: response.responseModel,
-            responseId: response.responseId,
-            elapsedMs: Math.round(performance.now() - started),
-            usage: response.usage,
-            modelCall: callNumber,
-            providerTelemetry,
-          });
-          const parsePlannerAction = (text: string) =>
-            parseWorkspaceChatPlannerAction(text, {
-              allowedTools: availableTools,
-              inlineRewrite,
-              targetRecommendationAvailable:
-                targetConfiguration.reasoningEffortMode === "auto",
-            });
-          let action: ReturnType<typeof parsePlannerAction>;
-          try {
-            action = parsePlannerAction(response.text);
-          } catch (error) {
-            // One bounded retry for a format-only failure. The second failure
-            // propagates as before. The retried call is traced, not hidden.
-            if (
-              !(error instanceof Error) ||
-              error.message !== "WORKSPACE_CHAT_OUTPUT_INVALID"
-            ) {
-              throw error;
-            }
-            await appendWorkspaceChatEvent("agent.action", {
-              turn: context.turn,
-              phase: "optimization_decision",
-              decision: "retry_invalid_format",
-              reason: workspaceChatOutputIssue(error),
-              detail: workspaceChatOutputDetail(error),
-              model: optimizerModel,
-              summary:
-                "Keputusan optimizer tidak sesuai format; meminta ulang satu kali.",
-            });
-            response = await callPlanner(
-              `${requestText}
-
-${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite))}`,
-            );
-            latestOptimizerResponse = {
-              responseModel: response.responseModel,
-              responseId: response.responseId,
-            };
-            action = parsePlannerAction(response.text);
-          }
-          if (
-            action.action === "rewrite" &&
-            graphRetrievalRequired &&
-            graphEvidenceState.current === null
-          ) {
-            throw new AgentInterfaceError("INVALID_AGENT_DECISION");
-          }
-          if (targetConfiguration.reasoningEffortMode === "auto") {
-            workspaceTargetEffortRecommendation =
-              "targetRecommendation" in action
-                ? (action.targetRecommendation ?? null)
-                : null;
-          }
-          let decision: ReturnType<
-            typeof workspaceChatPlannerActionToAgentDecision
-          >;
-          const rewriteReviewSetting =
-            process.env.PROMPTLAB_WORKSPACE_REWRITE_REVIEW?.trim();
-          const shouldReviewRewrite =
-            rewriteReviewSetting === "1" ||
-            (rewriteReviewSetting !== "0" && /qwen/iu.test(optimizerModel));
-          const reviewRewriteCandidate = async (candidate: string) => {
-            const initial = selectWorkspacePromptRewrite(
-              prompt.text,
-              candidate,
-            );
-            const original = selectWorkspacePromptRewrite(
-              prompt.text,
-              prompt.text,
-            );
-            const fallbackToOriginal = async (reason: string) => {
-              await appendWorkspaceChatEvent("agent.action", {
-                phase: "rewrite_review",
-                decision: "fallback_original",
-                reason,
-                summary:
-                  "Prompt asli dipakai karena pemeriksaan rewrite tidak menyetujui kandidat Qwen.",
-              });
-              return original;
-            };
-
-            if (!initial.accepted || initial.noChange) return initial;
-            if (!shouldReviewRewrite) return initial;
-            const reviewCandidate = initial.prompt;
-            if (reviewCandidate.length >= prompt.text.length) {
-              return fallbackToOriginal("candidate_not_shorter");
-            }
-
-            let reviewResponse: Awaited<
-              ReturnType<typeof optimizerChat.completeStreaming>
-            >;
-            const reviewCallNumber = optimizerCallCount + 1;
-            const reviewSystemMessage = buildWorkspaceOptimizerSystemMessage({
-              hasSelectedSources: selectedSourceIds.length > 0,
-              compareTask: workspaceChatNeedsCompareSkill(prompt.text),
-              provider: optimizerProvider,
-              stage: "review",
-            });
-            let budgetedReview: Awaited<
-              ReturnType<typeof buildBudgetedWorkspaceChatRewriteReviewPrompt>
-            >;
-            try {
-              budgetedReview =
-                await buildBudgetedWorkspaceChatRewriteReviewPrompt({
-                  countInputTokens:
-                    optimizerProvider === "vllm_local"
-                      ? (vllmWorkspaceChatTokenCounter(process.env) ??
-                        undefined)
-                      : undefined,
-                  originalPrompt: prompt.text,
-                  candidatePrompt: reviewCandidate,
-                  systemMessage: reviewSystemMessage,
-                  model: optimizerModel,
-                  requestedOutputTokens: 512,
-                  limits: workspaceChatProviderLimits,
-                });
-            } catch (error) {
-              if (
-                !(error instanceof Error) ||
-                error.message !==
-                  "WORKSPACE_CHAT_PROMPT_CONTEXT_BUDGET_EXCEEDED"
-              ) {
-                throw error;
-              }
-              return fallbackToOriginal("review_context_budget_exceeded");
-            }
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "rewrite_review",
-              decision: "started",
-              provider: optimizerProvider,
-              purpose: "optimizer",
-              model: optimizerModel,
-              modelCall: reviewCallNumber,
-              turn: context.turn,
-              analysisInput: {
-                requestCharacters: budgetedReview.requestText.length,
-                requestBytes: budgetedReview.requestBodyBytes,
-                requestFingerprint: sha256Text(budgetedReview.requestText),
-                originalPromptCharacters: prompt.text.length,
-                candidatePromptCharacters: reviewCandidate.length,
-                estimatedInputTokenUpperBound:
-                  budgetedReview.estimatedInputTokenUpperBound,
-                inputTokenBudget: budgetedReview.inputTokenBudget,
-                outputTokenBudget: budgetedReview.outputTokenBudget,
-                contextWindowTokenBudget:
-                  workspaceChatProviderLimits.qwenContextWindowTokens,
-                reserveTokenBudget:
-                  workspaceChatProviderLimits.qwenReserveTokens,
-                tokenEstimateMethod: budgetedReview.tokenEstimateMethod,
-              },
-            });
-            const reviewStarted = performance.now();
-            let reviewTelemetry: Record<string, unknown> | null = null;
-            try {
-              reviewResponse = await completeWorkspaceChatDecision({
-                optimizerChat,
-                provider: optimizerProvider,
-                request: {
-                  model: optimizerModel,
-                  purpose: "optimizer",
-                  maxOutputTokens: budgetedReview.outputTokenBudget,
-                  messages: [
-                    { role: "system", content: reviewSystemMessage },
-                    { role: "user", content: budgetedReview.requestText },
-                  ],
-                },
-                signal: context.signal,
-                onAttempt: () => {
-                  optimizerCallCount = reviewCallNumber;
-                },
-                onRequestStart: () => {
-                  activeRemoteRequest = {
-                    provider: optimizerProvider,
-                    stage: "workspace_chat_rewrite_review",
-                  };
-                },
-                onTelemetry: (event) => {
-                  if (optimizerProvider === "campus_gateway") {
-                    reviewTelemetry = summarizeCampusRequestTelemetry(event);
-                  }
-                },
-                beforeRequest: async () => {
-                  await assertWorkspaceSourceManifestCurrentForOptimizerEgress({
-                    selectedSourceIds,
-                    sourceManifest: workspaceSourceManifest,
-                    signal: context.signal,
-                    isCurrent: (manifest) =>
-                      isWorkspaceSourceManifestCurrent(db, projectId, manifest),
-                  });
-                },
-              });
-            } catch (error) {
-              activeRemoteRequest = null;
-              await appendWorkspaceProviderFailureTelemetry({
-                stage: "workspace_chat_rewrite_review",
-                modelCall: reviewCallNumber,
-                turn: context.turn,
-                telemetry: reviewTelemetry,
-              });
-              assertRunActive(context.signal);
-              if (
-                error instanceof Error &&
-                error.message.startsWith("WORKSPACE_SOURCE_MANIFEST_")
-              ) {
-                throw error;
-              }
-              return fallbackToOriginal("review_request_failed");
-            }
-            activeRemoteRequest = null;
-            latestOptimizerResponse = {
-              responseModel: reviewResponse.responseModel,
-              responseId: reviewResponse.responseId,
-            };
-            const reviewUsage = optimizationUsage(
-              reviewResponse.usage.inputTokens,
-              reviewResponse.usage.outputTokens,
-              budgetedReview.requestText,
-              reviewResponse.text,
-              reviewResponse.observedAt,
-            );
-            await storeOptimizationUsage({
-              projectId,
-              runId,
-              attemptId: attempt.id,
-              provider: optimizerProvider,
-              purpose: "optimizer",
-              responseId: reviewResponse.responseId,
-              usage: reviewUsage,
-              observedAt: reviewResponse.observedAt,
-            });
-            await appendWorkspaceChatEvent("usage.snapshot", {
-              provider: optimizerProvider,
-              purpose: "optimizer",
-              responseModel: reviewResponse.responseModel,
-              responseId: reviewResponse.responseId,
-              elapsedMs: Math.round(performance.now() - reviewStarted),
-              usage: reviewResponse.usage,
-              modelCall: reviewCallNumber,
-              providerTelemetry: reviewTelemetry,
-            });
-
-            let reviewedSelection: ReturnType<
-              typeof selectWorkspacePromptRewrite
-            >;
-            try {
-              const review = parseWorkspaceChatRewriteReview(
-                reviewResponse.text,
-              );
-              if (review.verdict === "accept") {
-                reviewedSelection = initial;
-              } else {
-                return fallbackToOriginal("review_rejected_candidate");
-              }
-            } catch {
-              return fallbackToOriginal("review_output_invalid");
-            }
-
-            if (
-              !reviewedSelection.accepted ||
-              reviewedSelection.noChange ||
-              reviewedSelection.prompt.length >= prompt.text.length
-            ) {
-              return fallbackToOriginal("reviewed_candidate_failed_validation");
-            }
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "rewrite_review",
-              decision: "accepted",
-              summary:
-                "Pemeriksa menerima rewrite Qwen dan validator kode mengonfirmasi semua invariannya.",
-            });
-            return reviewedSelection;
-          };
-          if (action.action === "rewrite" && action.rewrittenPrompt) {
-            let rewriteSelection = await reviewRewriteCandidate(
-              action.rewrittenPrompt,
-            );
-            if (
-              !rewriteSelection.accepted &&
-              process.env.PROMPTLAB_VLLM_PRUNE_FALLBACK === "1"
-            ) {
-              const pruned = selectWorkspacePromptRewrite(
-                prompt.text,
-                pruneWorkspacePromptSentences(prompt.text),
-              );
-              if (
-                pruned.accepted &&
-                !pruned.noChange &&
-                pruned.prompt.length < prompt.text.length
-              ) {
-                await appendWorkspaceChatEvent("agent.action", {
-                  phase: "rewrite_validation",
-                  decision: "deterministic_prune",
-                  summary:
-                    "Rewrite model ditolak; kalimat duplikat dan kalimat tanpa soal, angka, atau syarat dibuang secara deterministik.",
-                });
-                rewriteSelection = pruned;
-              }
-            }
-            if (!rewriteSelection.accepted) {
-              await appendWorkspaceChatEvent("agent.action", {
-                phase: "rewrite_validation",
-                decision: "fallback_original",
-                summary:
-                  "Prompt asli dipakai karena rewrite tidak mempertahankan semua permintaan atau syarat yang dilindungi.",
-              });
-            }
-            decision =
-              !rewriteSelection.accepted || rewriteSelection.noChange
-                ? workspaceChatPlannerActionToAgentDecision({
-                    action: "no_change",
-                    summary: action.summary,
-                    reason: rewriteSelection.accepted
-                      ? "The original prompt remains the selected prompt."
-                      : "The rewrite changed or omitted protected request content, so the original prompt remains selected.",
-                    ...(action.targetRecommendation
-                      ? {
-                          targetRecommendation: action.targetRecommendation,
-                        }
-                      : {}),
-                  })
-                : workspaceChatPlannerActionToAgentDecision(
-                    action,
-                    rewriteSelection.prompt,
-                  );
-          } else if (
-            action.action === "rewrite" &&
-            canAttemptWorkspacePromptRewrite(prompt.text)
-          ) {
-            const rewriteSystemMessage = buildWorkspaceOptimizerSystemMessage({
-              hasSelectedSources: selectedSourceIds.length > 0,
-              compareTask: workspaceChatNeedsCompareSkill(prompt.text),
-              provider: optimizerProvider,
-              stage: "rewrite",
-            });
-            const budgetedRewrite =
-              await buildBudgetedWorkspaceChatRewritePrompt({
-                countInputTokens:
-                  optimizerProvider === "vllm_local"
-                    ? (vllmWorkspaceChatTokenCounter(process.env) ?? undefined)
-                    : undefined,
-                prompt: {
-                  originalPrompt: prompt.text,
-                  action,
-                  turn: context.turn,
-                  sourceSelectionRef,
-                },
-                priorToolResults: context.priorToolResults,
-                priorToolNames: context.priorToolNames,
-                systemMessage: rewriteSystemMessage,
-                model: optimizerModel,
-                requestedOutputTokens:
-                  workspaceChatGenerationPolicy.maxRewriteOutputTokens,
-                limits: workspaceChatProviderLimits,
-              });
-            const rewriteCallNumber = optimizerCallCount + 1;
-            await appendWorkspaceChatEvent("agent.action", {
-              phase:
-                optimizerProvider === "campus_gateway"
-                  ? "senopati_rewrite"
-                  : "optimizer_rewrite",
-              summary:
-                optimizerProvider === "campus_gateway"
-                  ? "Senopati menyusun teks prompt pengganti."
-                  : "Optimizer menyusun teks prompt pengganti.",
-              provider: optimizerProvider,
-              purpose: "optimizer",
-              model: optimizerModel,
-              modelCall: rewriteCallNumber,
-              turn: context.turn,
-              analysisInput: {
-                requestCharacters: budgetedRewrite.requestText.length,
-                requestBytes: budgetedRewrite.requestBodyBytes,
-                requestFingerprint: sha256Text(budgetedRewrite.requestText),
-                promptCharacters: prompt.text.length,
-                selectedSourceCount: selectedSourceIds.length,
-                sourceSelectionRef,
-                priorToolResults: context.priorToolSummaries,
-                priorToolResultBytes: budgetedRewrite.priorToolResultBytes,
-                compactedToolResultCount:
-                  budgetedRewrite.compactedToolResultCount,
-                estimatedInputTokenUpperBound:
-                  budgetedRewrite.estimatedInputTokenUpperBound,
-                inputTokenBudget: budgetedRewrite.inputTokenBudget,
-                outputTokenBudget: budgetedRewrite.outputTokenBudget,
-                contextWindowTokenBudget:
-                  workspaceChatProviderLimits.qwenContextWindowTokens,
-                reserveTokenBudget:
-                  workspaceChatProviderLimits.qwenReserveTokens,
-                tokenEstimateMethod: budgetedRewrite.tokenEstimateMethod,
-              },
-            });
-            const rewriteStarted = performance.now();
-            let rewriteTelemetry: Record<string, unknown> | null = null;
-            let rewriteResponse: Awaited<
-              ReturnType<typeof optimizerChat.completeStreaming>
-            >;
-            try {
-              rewriteResponse = await completeWorkspaceChatDecision({
-                optimizerChat,
-                provider: optimizerProvider,
-                request: {
-                  model: optimizerModel,
-                  purpose: "optimizer",
-                  maxOutputTokens: budgetedRewrite.outputTokenBudget,
-                  messages: [
-                    { role: "system", content: rewriteSystemMessage },
-                    { role: "user", content: budgetedRewrite.requestText },
-                  ],
-                },
-                signal: context.signal,
-                onAttempt: () => {
-                  optimizerCallCount = rewriteCallNumber;
-                },
-                onRequestStart: () => {
-                  activeRemoteRequest = {
-                    provider: optimizerProvider,
-                    stage: "workspace_chat_rewrite",
-                  };
-                },
-                onTelemetry: (event) => {
-                  if (optimizerProvider === "campus_gateway") {
-                    rewriteTelemetry = summarizeCampusRequestTelemetry(event);
-                  }
-                },
-                beforeRequest: async () => {
-                  await assertWorkspaceSourceManifestCurrentForOptimizerEgress({
-                    selectedSourceIds,
-                    sourceManifest: workspaceSourceManifest,
-                    signal: context.signal,
-                    isCurrent: (manifest) =>
-                      isWorkspaceSourceManifestCurrent(db, projectId, manifest),
-                  });
-                },
-              });
-            } catch (error) {
-              activeRemoteRequest = null;
-              await appendWorkspaceProviderFailureTelemetry({
-                stage: "workspace_chat_rewrite",
-                modelCall: rewriteCallNumber,
-                turn: context.turn,
-                telemetry: rewriteTelemetry,
-              });
-              throw error;
-            }
-            activeRemoteRequest = null;
-            latestOptimizerResponse = {
-              responseModel: rewriteResponse.responseModel,
-              responseId: rewriteResponse.responseId,
-            };
-            const rewriteUsage = optimizationUsage(
-              rewriteResponse.usage.inputTokens,
-              rewriteResponse.usage.outputTokens,
-              budgetedRewrite.requestText,
-              rewriteResponse.text,
-              rewriteResponse.observedAt,
-            );
-            await storeOptimizationUsage({
-              projectId,
-              runId,
-              attemptId: attempt.id,
-              provider: optimizerProvider,
-              purpose: "optimizer",
-              responseId: rewriteResponse.responseId,
-              usage: rewriteUsage,
-              observedAt: rewriteResponse.observedAt,
-            });
-            await appendWorkspaceChatEvent("usage.snapshot", {
-              provider: optimizerProvider,
-              purpose: "optimizer",
-              responseModel: rewriteResponse.responseModel,
-              responseId: rewriteResponse.responseId,
-              elapsedMs: Math.round(performance.now() - rewriteStarted),
-              usage: rewriteResponse.usage,
-              modelCall: rewriteCallNumber,
-              providerTelemetry: rewriteTelemetry,
-            });
-            const rewrittenPrompt = rewriteResponse.text.trim();
-            let rewriteSelection =
-              await reviewRewriteCandidate(rewrittenPrompt);
-            if (
-              !rewriteSelection.accepted &&
-              process.env.PROMPTLAB_VLLM_PRUNE_FALLBACK === "1"
-            ) {
-              const pruned = selectWorkspacePromptRewrite(
-                prompt.text,
-                pruneWorkspacePromptSentences(prompt.text),
-              );
-              if (
-                pruned.accepted &&
-                !pruned.noChange &&
-                pruned.prompt.length < prompt.text.length
-              ) {
-                await appendWorkspaceChatEvent("agent.action", {
-                  phase: "rewrite_validation",
-                  decision: "deterministic_prune",
-                  summary:
-                    "Rewrite model ditolak; kalimat duplikat dan kalimat tanpa soal, angka, atau syarat dibuang secara deterministik.",
-                });
-                rewriteSelection = pruned;
-              }
-            }
-            if (!rewriteSelection.accepted) {
-              await appendWorkspaceChatEvent("agent.action", {
-                phase: "rewrite_validation",
-                decision: "fallback_original",
-                summary:
-                  "Prompt asli dipakai karena rewrite tidak mempertahankan semua permintaan atau syarat yang dilindungi.",
-              });
-            }
-            decision =
-              !rewriteSelection.accepted || rewriteSelection.noChange
-                ? workspaceChatPlannerActionToAgentDecision({
-                    action: "no_change",
-                    summary: action.summary,
-                    reason: rewriteSelection.accepted
-                      ? "The original prompt remains the selected prompt."
-                      : "The rewrite changed or omitted protected request content, so the original prompt remains selected.",
-                    ...(action.targetRecommendation
-                      ? { targetRecommendation: action.targetRecommendation }
-                      : {}),
-                  })
-                : workspaceChatPlannerActionToAgentDecision(
-                    action,
-                    rewriteSelection.prompt,
-                  );
-          } else if (action.action === "rewrite") {
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "rewrite_validation",
-              decision: "fallback_original",
-              summary:
-                "Prompt asli dipakai karena sistem tidak dapat mengenali permintaan untuk menjaga rewrite tetap setara.",
-            });
-            decision = workspaceChatPlannerActionToAgentDecision({
-              action: "no_change",
-              summary: action.summary,
-              reason:
-                "The original prompt remains selected because the request could not be safely anchored for rewriting.",
-              ...(action.targetRecommendation
-                ? { targetRecommendation: action.targetRecommendation }
-                : {}),
-            });
-          } else {
-            decision = workspaceChatPlannerActionToAgentDecision(action);
-          }
-          const optimizerCandidate = decision.candidate;
-          if (
-            optimizerCandidate &&
-            optimizerCandidate.text.trim() !== prompt.text.trim()
-          ) {
-            persistedCandidateHashes.add(sha256Text(optimizerCandidate.text));
-            await appendWorkspaceChatEvent("candidate.proposed", {
-              turn: context.turn,
-              candidate: optimizerCandidate,
-              summary: optimizerCandidate.changeSummary,
-              automaticExecution: true,
-              targetPromptHash: sha256Text(optimizerCandidate.text),
-            });
-          } else if (decision.noChangeRecommended) {
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "optimization_decision",
-              decision: "no_change",
-              summary:
-                optimizerProvider === "campus_gateway"
-                  ? `Senopati tidak menerapkan rewrite; prompt asli akan dikirim ke ${targetLabel(workspaceTargetProvider)}.`
-                  : `Optimizer tidak menerapkan rewrite; prompt asli akan dikirim ke ${targetLabel(workspaceTargetProvider)}.`,
-              provider: optimizerProvider,
-              purpose: "optimizer",
-              model: optimizerModel,
-              targetPromptHash: sha256Text(prompt.text),
-              targetPromptCharacters: prompt.text.length,
-            });
-          }
-          if (
-            typeof decision === "object" &&
-            decision !== null &&
-            "toolCalls" in decision &&
-            Array.isArray(decision.toolCalls)
-          ) {
-            const allowedToolNames = new Set([
-              ...availableTools,
-              ...(targetConfiguration ? ["call_codex_target"] : []),
-            ]);
-            if (
-              decision.toolCalls.some(
-                (toolCall) =>
-                  !toolCall ||
-                  typeof toolCall !== "object" ||
-                  !("name" in toolCall) ||
-                  typeof toolCall.name !== "string" ||
-                  !allowedToolNames.has(toolCall.name),
-              )
-            ) {
-              throw new AgentInterfaceError("INVALID_TOOL_CALL");
-            }
-          }
-          return decision;
         },
       });
       assertRunActive(statusWatcher.signal);
-      if (agentResult.status === "budget_exhausted") {
-        throw new Error("WORKSPACE_CHAT_BUDGET_EXHAUSTED");
+      if (
+        selectedSourceIds.length > 0 &&
+        !(await isWorkspaceSourceManifestCurrent(
+          db,
+          projectId,
+          workspaceSourceManifest,
+        ))
+      ) {
+        throw new Error("WORKSPACE_SOURCE_MANIFEST_CHANGED");
       }
       const clarification =
-        agentResult.status === "clarification_required"
-          ? (agentResult.clarification ?? null)
+        result.outcome === "clarification_required"
+          ? result.clarification
           : null;
-      const answer = clarification
-        ? [
-            clarification.question,
-            clarification.choices.length
-              ? `Pilihan: ${clarification.choices.join(" / ")}`
-              : null,
-            clarification.publicContext,
-          ]
-            .filter((part): part is string => Boolean(part))
-            .join("\n\n")
-        : agentResult.finalText;
-      if (!answer) throw new Error("WORKSPACE_CHAT_ANSWER_MISSING");
-      const hasNoOpCandidate =
-        agentResult.candidate?.text.trim() === prompt.text.trim();
-      const recommendation = hasNoOpCandidate ? null : agentResult.candidate;
-      const noChangeRecommended =
-        agentResult.noChangeRecommended || hasNoOpCandidate;
-      if (!clarification && !recommendation && !noChangeRecommended) {
-        throw new Error("WORKSPACE_CHAT_OPTIMIZATION_MISSING");
-      }
-      if (!clarification && codexTargetCallCount !== 1) {
-        throw new Error("WORKSPACE_CHAT_TARGET_CALL_MISSING");
-      }
-      const executedPrompt = recommendation?.text ?? prompt.text;
-      if (
-        !clarification &&
-        recommendation &&
-        recommendation.text !== executedPrompt
-      ) {
-        throw new Error("WORKSPACE_CHAT_TARGET_PROMPT_BINDING_INVALID");
-      }
-      const outcome = clarification
-        ? "clarification_required"
-        : noChangeRecommended
-          ? "no_change_recommended"
-          : "optimized_prompt_executed";
-      const finalGraphEvidence =
-        graphEvidenceState.target ?? graphEvidenceState.current;
+      const outcome = result.outcome;
+      const answer = result.answer;
+      const finalEvidence = evidenceContext as ReturnType<
+        typeof buildWorkspaceEvidenceTargetContext
+      > | null;
+      const finalResponse = latestResponse as {
+        responseModel: string | null;
+        responseId: string | null;
+        responseHash: string;
+      } | null;
       const completedAt = new Date();
       const finalTransition = await db.transaction(async (tx) => {
         const [lockedRun] = await tx
@@ -4576,8 +2411,8 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
               .update(schema.modelAttempts)
               .set({
                 status: "succeeded",
-                responseModel: latestOptimizerResponse?.responseModel ?? null,
-                providerResponseId: latestOptimizerResponse?.responseId ?? null,
+                responseModel: finalResponse?.responseModel ?? null,
+                providerResponseId: finalResponse?.responseId ?? null,
                 remoteOutcomeKnown: true,
                 finishedAt: completedAt,
               })
@@ -4592,7 +2427,7 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
               .set({
                 status: "succeeded",
                 responseModel:
-                  latestOptimizerResponse?.responseModel ?? run.requestedModel,
+                  finalResponse?.responseModel ?? run.requestedModel,
                 finishedAt: completedAt,
               })
               .where(
@@ -4622,102 +2457,65 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
                 mode: "workspace_chat",
                 text: answer,
                 workspaceChat: {
+                  agentVersion: "v4",
                   outcome,
+                  taskSpec: {
+                    source: result.specSource,
+                    route: result.spec.route,
+                    task: result.spec.task,
+                    givens: result.spec.givens,
+                    answerFormat: result.spec.answer_format,
+                    needsDocuments: result.spec.needs_documents,
+                    searchQueries: result.spec.search_queries,
+                    difficulty: result.spec.difficulty,
+                    confidence: result.spec.confidence,
+                    language: result.spec.language,
+                  },
                   retrievalStrategy: requestedRetrievalStrategy,
-                  effectiveRetrievalStrategy:
-                    latestTargetInputArtifact?.strategyUsed ??
-                    effectiveRetrievalStrategy,
-                  retrievalReason:
-                    latestTargetInputArtifact?.retrievalReason ??
-                    retrievalRouteReason ??
-                    (selectedSourceIds.length ? null : "no_sources_selected"),
+                  effectiveRetrievalStrategy,
+                  retrievalReason: retrievalRouteReason,
                   sourceIds: selectedSourceIds,
                   graphSnapshotId:
-                    finalGraphEvidence?.snapshotId ??
-                    (requestedRetrievalStrategy === "graph"
-                      ? graphSnapshotId
-                      : null),
-                  graphEvidenceStatus:
                     effectiveRetrievalStrategy === "graph"
-                      ? !finalGraphEvidence
-                        ? "retrieval_not_run"
-                        : finalGraphEvidence.evidence.length
-                          ? "evidence_included"
-                          : "no_evidence_found"
-                      : "not_requested",
-                  graphEvidence: finalGraphEvidence?.evidence ?? [],
-                  graphTraceIds: finalGraphEvidence?.traceIds ?? [],
+                      ? (finalEvidence?.snapshotId ?? graphSnapshotId)
+                      : null,
+                  graphEvidenceStatus: "not_requested",
+                  graphEvidence: [],
+                  graphTraceIds: [],
                   trace: compactTrace(workspaceChatTraceSteps),
-                  retrievalEvidenceStatus: latestTargetEvidenceStatus,
-                  retrievalEvidence: latestTargetEvidence,
-                  retrievalTraceIds: latestTargetTraceIds,
-                  targetContextHash: latestTargetContextHash,
-                  ...(latestTargetInputArtifact
-                    ? { targetInputArtifact: latestTargetInputArtifact }
-                    : {}),
-                  ...buildWorkspaceChatOptimizationEvidence({
-                    clarificationRequired: Boolean(clarification),
-                    hasRecommendation: Boolean(recommendation),
-                    noChangeRecommended,
-                  }),
-                  optimizerCandidatePromptHash: recommendation
-                    ? sha256Text(recommendation.text)
-                    : null,
-                  recommendation,
+                  retrievalEvidenceStatus:
+                    finalEvidence?.status ??
+                    (selectedSourceIds.length
+                      ? "retrieval_not_run"
+                      : "not_requested"),
+                  retrievalEvidence: finalEvidence?.evidence ?? [],
+                  retrievalTraceIds: finalEvidence?.traceIds ?? [],
                   clarification,
-                  optimizerProvider,
-                  optimizerModel,
-                  targetModel: targetConfiguration?.requestedModel ?? null,
-                  targetPromptHash: latestTargetResponse
-                    ? sha256Text(executedPrompt)
-                    : null,
-                  targetPromptCharacters: latestTargetResponse
-                    ? executedPrompt.length
-                    : null,
-                  targetResponseId: latestTargetResponse?.responseId ?? null,
+                  recommendation: null,
+                  optimizerProvider: "vllm_local",
+                  optimizerModel: senopatiModel,
+                  targetModel: senopatiModel,
+                  targetResponseId:
+                    result.outcome === "answered"
+                      ? (finalResponse?.responseId ?? null)
+                      : null,
                   targetResponseHash:
-                    latestTargetResponse?.responseHash ?? null,
-                  decisionTurns: agentResult.decisionTurnCount,
-                  toolCalls: agentResult.toolCallCount,
-                  ...workspaceOptimizerCallMetrics(
-                    optimizerProvider,
-                    optimizerCallCount,
-                  ),
-                  codexTargetCalls: codexTargetCallCount,
-                  ...(latestTargetResponse && workspaceTargetRuntime
-                    ? {
-                        reasoningEffortSelection:
-                          workspaceTargetRuntime.targetSelection.selection
-                            .reasoningEffort,
-                        reasoningEffort:
-                          workspaceTargetRuntime.sentReasoningEffort ?? null,
-                        effortResolution:
-                          workspaceTargetRuntime.targetSelection
-                            .effortResolution,
-                      }
-                    : {}),
+                    result.outcome === "answered"
+                      ? (finalResponse?.responseHash ?? null)
+                      : null,
+                  answerMode,
+                  thinking:
+                    result.outcome === "answered"
+                      ? result.policy.enableThinking
+                      : false,
+                  modelCalls: result.modelCalls,
+                  optimizerCalls: pahamiCallCount,
+                  codexTargetCalls: answerCallCount,
                 },
-                requestedModel:
-                  targetConfiguration?.requestedModel ?? run.requestedModel,
+                requestedModel: senopatiModel,
                 responseModel:
-                  latestTargetResponse?.responseModel ??
-                  latestOptimizerResponse?.responseModel ??
-                  run.requestedModel,
-                responseId:
-                  latestTargetResponse?.responseId ??
-                  latestOptimizerResponse?.responseId ??
-                  null,
-                ...(latestTargetResponse && workspaceTargetRuntime
-                  ? {
-                      reasoningEffortSelection:
-                        workspaceTargetRuntime.targetSelection.selection
-                          .reasoningEffort,
-                      reasoningEffort:
-                        workspaceTargetRuntime.sentReasoningEffort ?? null,
-                      effortResolution:
-                        workspaceTargetRuntime.targetSelection.effortResolution,
-                    }
-                  : {}),
+                  finalResponse?.responseModel ?? run.requestedModel,
+                responseId: finalResponse?.responseId ?? null,
               },
             });
           },
@@ -4730,10 +2528,10 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
       log("workspace_chat_succeeded", {
         runId,
         outcome,
-        optimizerProvider,
-        ...workspaceOptimizerCallMetrics(optimizerProvider, optimizerCallCount),
-        codexTargetCalls: codexTargetCallCount,
-        toolCalls: agentResult.toolCallCount,
+        agentVersion: "v4",
+        route: result.spec.route,
+        specSource: result.specSource,
+        modelCalls: result.modelCalls,
       });
       return;
     }
@@ -6574,11 +4372,6 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
     });
   } finally {
     await statusWatcher.stop();
-    await (
-      workspaceTargetRuntime as Awaited<
-        ReturnType<typeof prepareCodexTarget>
-      > | null
-    )?.session.close();
     await codexRuntime?.session.close();
   }
 }

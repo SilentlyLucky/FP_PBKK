@@ -6,7 +6,6 @@ import {
   type RetrievalRequest,
   type RetrievalResult,
 } from "@promptlab/db";
-import type { ToolContext, ToolHandlers } from "@promptlab/tools";
 import {
   createWorkspaceQueryEmbedding,
   type KnowledgeEmbeddingAdapter,
@@ -18,51 +17,6 @@ type WorkspaceRetrievalStrategy =
 export interface WorkspaceTargetRetrievalAttempt {
   retrieval: RetrievalResult;
   fallbackReason: string | null;
-}
-
-export function resolveWorkspaceTargetRetrievalSourceIds(
-  requestedSourceIds: readonly string[] | undefined,
-  selectedSourceIds: readonly string[],
-): string[] {
-  return [
-    ...(requestedSourceIds?.length ? requestedSourceIds : selectedSourceIds),
-  ];
-}
-
-export function workspaceTargetRetrievalSatisfiesTargetPreparation(input: {
-  requestedStrategy: WorkspaceRetrievalStrategy;
-  retrievalQuery: string;
-  originalTask: string;
-  selectedSourceIds: readonly string[];
-  retrievedSourceIds: readonly string[];
-  evidenceCount: number;
-}): boolean {
-  if (!input.selectedSourceIds.length || !input.retrievedSourceIds.length) {
-    return false;
-  }
-
-  const selectedSourceIds = new Set(input.selectedSourceIds);
-  const retrievedSourceIds = new Set(input.retrievedSourceIds);
-  if (
-    retrievedSourceIds.size !== input.retrievedSourceIds.length ||
-    [...retrievedSourceIds].some((sourceId) => !selectedSourceIds.has(sourceId))
-  ) {
-    return false;
-  }
-
-  if (input.evidenceCount > 0) return true;
-
-  const retrievedFullSelection =
-    retrievedSourceIds.size === selectedSourceIds.size &&
-    [...selectedSourceIds].every((sourceId) =>
-      retrievedSourceIds.has(sourceId),
-    );
-  if (!retrievedFullSelection) return false;
-
-  return (
-    input.requestedStrategy === "full_context" ||
-    input.retrievalQuery === input.originalTask
-  );
 }
 
 /**
@@ -187,99 +141,4 @@ export async function retrieveWorkspaceTargetSourceContext(input: {
       fallbackReason: "lexical_all_prompt_terms_no_match_task_terms_retry",
     },
   ];
-}
-
-export type WorkspaceSearchReporter = (
-  tool: "search_knowledge" | "search_graph_entities",
-  state: "started" | "completed" | "unavailable" | "failed",
-) => Promise<void>;
-
-// These calls bypass the agent's normal tool event loop.
-export async function trackWorkspaceSearch<T>(
-  onSearch: WorkspaceSearchReporter | undefined,
-  name: "search_knowledge" | "search_graph_entities",
-  search: () => Promise<T>,
-): Promise<T> {
-  await onSearch?.(name, "started");
-  let result: T;
-  try {
-    result = await search();
-  } catch (error) {
-    await onSearch?.(name, "failed").catch(() => undefined);
-    throw error;
-  }
-  const unavailable =
-    result !== null &&
-    typeof result === "object" &&
-    "available" in result &&
-    result.available === false;
-  await onSearch?.(name, unavailable ? "unavailable" : "completed");
-  return result;
-}
-
-/**
- * Ensure selected-source context has been retrieved before the Workspace
- * target is called. Auto prefers GraphRAG when its frozen snapshot is
- * available, then falls back to lexical retrieval. Explicit Graph remains
- * strict and never falls back to lexical.
- */
-export async function ensureWorkspaceTargetSourceRetrieval(input: {
-  requestedStrategy: WorkspaceRetrievalStrategy;
-  sourceIds: readonly string[];
-  retrievalCompleted: boolean;
-  onSearch?: WorkspaceSearchReporter;
-  originalTask: string;
-  handlers: Pick<ToolHandlers, "search_knowledge" | "search_graph_entities">;
-  context: ToolContext;
-}): Promise<void> {
-  if (!input.sourceIds.length || input.retrievalCompleted) return;
-
-  const searchGraph = input.handlers.search_graph_entities;
-  if (
-    input.requestedStrategy === "graph" ||
-    (input.requestedStrategy === "auto" && searchGraph)
-  ) {
-    if (!searchGraph) {
-      throw new Error("WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE");
-    }
-    try {
-      const result = await trackWorkspaceSearch(
-        input.onSearch,
-        "search_graph_entities",
-        () =>
-          searchGraph({ query: input.originalTask, limit: 5 }, input.context),
-      );
-      if (
-        typeof result === "object" &&
-        result !== null &&
-        !Array.isArray(result) &&
-        "available" in result &&
-        result.available === true
-      ) {
-        return;
-      }
-      if (input.requestedStrategy === "graph") {
-        throw new Error("WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE");
-      }
-    } catch (error) {
-      if (
-        input.requestedStrategy !== "auto" ||
-        !(error instanceof Error) ||
-        error.message !== "WORKSPACE_CHAT_GRAPH_RETRIEVAL_UNAVAILABLE"
-      ) {
-        throw error;
-      }
-    }
-  }
-
-  const searchKnowledge = input.handlers.search_knowledge;
-  if (!searchKnowledge) {
-    throw new Error("WORKSPACE_CHAT_SOURCE_RETRIEVAL_UNAVAILABLE");
-  }
-  await trackWorkspaceSearch(input.onSearch, "search_knowledge", () =>
-    searchKnowledge(
-      { query: input.originalTask, sourceIds: [...input.sourceIds], limit: 5 },
-      input.context,
-    ),
-  );
 }

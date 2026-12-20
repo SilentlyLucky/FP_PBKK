@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { utf8ByteLength } from "./workspace-chat-context.ts";
+import { utf8ByteLength } from "./workspace-text.ts";
 import {
   buildWorkspaceEvidenceTargetContext,
   buildWorkspaceTargetInput,

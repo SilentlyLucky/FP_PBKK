@@ -6,6 +6,63 @@ import {
 } from "./run-activity.js";
 
 describe("run activity presentation", () => {
+  it("shows the v4 task specification without private fields", () => {
+    const activity = describeRunActivity({
+      sequence: 4,
+      eventType: "agent.action",
+      payload: {
+        mode: "workspace_chat",
+        phase: "task_spec",
+        specSource: "model",
+        route: "math",
+        task: "Cari nilai maksimum f(x) pada [0, 4]",
+        givenCount: 2,
+        needsDocuments: false,
+        searchQueryCount: 0,
+        difficulty: "medium",
+        confidence: 0.9,
+        hiddenReasoning: "must stay hidden",
+      },
+    });
+    expect(activity).toMatchObject({
+      title: "Spesifikasi tugas",
+      summary: "Cari nilai maksimum f(x) pada [0, 4]",
+    });
+    expect(activity.details).toEqual(
+      expect.arrayContaining([
+        { label: "Jenis tugas", value: "Matematika" },
+        { label: "Tingkat kesulitan", value: "Sedang" },
+        { label: "Sumber", value: "Tidak perlu" },
+        { label: "Data diketahui", value: "2" },
+      ]),
+    );
+    expect(JSON.stringify(activity)).not.toContain("must stay hidden");
+  });
+
+  it("labels the router safe path and a thinking answer", () => {
+    expect(
+      describeRunActivity({
+        sequence: 2,
+        eventType: "agent.action",
+        payload: {
+          phase: "task_spec",
+          specSource: "fallback",
+          route: "doc_qa",
+          needsDocuments: true,
+          searchQueryCount: 1,
+          task: "isi bab 2",
+        },
+      }),
+    ).toMatchObject({ title: "Spesifikasi tugas (jalur aman)" });
+    expect(
+      describeRunActivity({
+        sequence: 3,
+        eventType: "agent.action",
+        payload: { phase: "answering", route: "math", thinking: true },
+      }),
+    ).toMatchObject({ summary: "Senopati menjawab dengan thinking penuh." });
+  });
+
   it("describes a real Codex target call using its recorded provider, model, and subject", () => {
     const activity = describeRunActivity({
       sequence: 3,

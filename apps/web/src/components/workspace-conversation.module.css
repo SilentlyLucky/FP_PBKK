@@ -1309,6 +1309,11 @@
   background: var(--hover);
 }
 
+.targetName {
+  padding: 0 10px;
+  font-size: 15px;
+  font-weight: 650;
+}
 .targetPicker {
   display: grid;
   position: relative;
