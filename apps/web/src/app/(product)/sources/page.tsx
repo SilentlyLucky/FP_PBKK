@@ -5,8 +5,8 @@ export default function SourcesPage() {
   return (
     <>
       <PageHeading
-        title="Sumber"
-        description="Kelola file proyek dan telusuri hubungan antar sumber."
+        title="Sumber proyek"
+        description="Pilih dokumen yang boleh digunakan agen untuk menjawab."
       />
       <KnowledgeWorkspace />
     </>

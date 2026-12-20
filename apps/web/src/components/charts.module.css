@@ -9,7 +9,7 @@
 }
 .grid article {
   padding: clamp(14px, 2vw, 24px);
-  background: var(--surface);
+  background: var(--sidebar);
   border: 1px solid var(--border);
   border-radius: 16px;
   min-width: 0;
@@ -159,5 +159,150 @@
   }
   .breakdown button {
     min-height: 40px;
+  }
+}
+
+:global([data-theme="light"]) .grid article,
+:global([data-theme="light"]) .ring strong {
+  background: #fff;
+}
+.ring strong {
+  background: var(--sidebar);
+}
+.section {
+  margin-top: 4px;
+}
+.section .grid {
+  margin: 16px 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.section .head h1 {
+  margin-block: 10px;
+  flex: 1 1 240px;
+}
+.section .controls {
+  background: var(--sidebar);
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  gap: 4px;
+  margin: 4px 0;
+}
+.section .controls button {
+  font-size: 13px;
+  background: none;
+  border-color: transparent;
+}
+.section .controls button[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--foreground);
+  box-shadow: inset 3px 0 var(--accent-text);
+}
+.section .controls button:hover,
+.head .export:hover {
+  background: var(--hover);
+  border-color: var(--accent-text);
+}
+.head .export {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--control-boundary);
+  border-radius: 9px;
+  color: var(--foreground);
+  text-decoration: none;
+}
+.tag {
+  padding: 4px 10px;
+  border-radius: 25px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.figure {
+  font-size: clamp(32px, 4vw, 47px);
+  font-weight: 620;
+  line-height: 1.3;
+  letter-spacing: -0.055em;
+  margin-top: 8px;
+}
+.section small {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.row .head b:first-child {
+  flex: 1;
+}
+.section .row {
+  margin: 20px 0 12px;
+}
+.section .track {
+  height: 12px;
+  position: relative;
+  margin: 6px 0;
+  border-radius: 4px;
+  background: var(--raised);
+}
+.track em {
+  position: absolute;
+  top: 3px;
+  height: 6px;
+  background: var(--foreground);
+  border: 1px solid var(--canvas);
+  border-radius: 2px;
+}
+.grid .note {
+  border-top: 1px solid var(--border);
+  margin: 16px 0 0;
+  padding-top: 12px;
+  font-size: 13px;
+}
+.section h2 {
+  margin-top: 32px;
+  font-size: 21px;
+}
+.grid .matrix {
+  border-collapse: separate;
+  border-spacing: 4px;
+  font-size: 13px;
+}
+.grid .matrix :is(td, th) {
+  padding: 10px 2px;
+  border: 0;
+  font-weight: 500;
+}
+.grid .matrix td,
+.grid .matrix th:not(:first-child) {
+  text-align: center;
+}
+.matrix td {
+  background: var(--raised);
+  border-radius: 6px;
+}
+.matrix small {
+  display: block;
+  font-weight: 400;
+}
+.grid .matrix .best {
+  font-weight: 700;
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+@media (max-width: 1060px) {
+  .section .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 550px) {
+  .section .controls button {
+    padding: 7px;
+  }
+  .grid .matrix,
+  .grid .matrix small {
+    font-size: 11px;
+  }
+  .section .row .head {
+    gap: 5px;
+    font-size: 13px;
   }
 }

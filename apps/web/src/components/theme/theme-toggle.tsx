@@ -1,7 +1,7 @@
 "use client";
 
 import { Laptop, Moon, Sun } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useSyncExternalStore, useCallback, useEffect, useState } from "react";
 
 import {
   Menu,
@@ -31,13 +31,29 @@ function applyTheme(preference: ThemePreference) {
   document.documentElement.style.colorScheme = theme;
 }
 
-export function ThemeToggle() {
+function subscribeTheme(callback: () => void) {
+  const observer = new MutationObserver(callback);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+  return () => observer.disconnect();
+}
+export function ThemeToggle({ settings = false }: { settings?: boolean }) {
+  const dark = useSyncExternalStore(
+    subscribeTheme,
+    () => document.documentElement.dataset.theme === "dark",
+    () => false,
+  );
   const [preference, setPreference] = useState<ThemePreference>("system");
 
   useEffect(() => {
     // Preferensi hanya ada di browser; dibaca setelah hidrasi supaya markup server tetap sama.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPreference(readStoredPreference(window.localStorage));
+    const sync = () => setPreference(readStoredPreference(window.localStorage));
+    window.addEventListener("promptlab-theme", sync);
+    return () => window.removeEventListener("promptlab-theme", sync);
   }, []);
 
   useEffect(() => {
@@ -53,8 +69,24 @@ export function ThemeToggle() {
     setPreference(value);
     writeStoredPreference(window.localStorage, value);
     applyTheme(value);
+    window.dispatchEvent(new Event("promptlab-theme"));
   }, []);
 
+  if (!settings)
+    return (
+      <button
+        className="theme-switch"
+        type="button"
+        role="switch"
+        aria-label="Tema gelap"
+        aria-checked={dark}
+        onClick={() => choose(dark ? "light" : "dark")}
+      >
+        {dark ? <Moon size={18} /> : <Sun size={18} />}
+        <span className="nav-label">Tema gelap</span>
+        <i aria-hidden />
+      </button>
+    );
   const Icon =
     preference === "dark" ? Moon : preference === "light" ? Sun : Laptop;
   const current = options.find((option) => option.value === preference);

@@ -595,3 +595,41 @@
     font-size: 12px;
   }
 }
+
+.workspace > header h1 {
+  margin-block: 10px;
+}
+.workspace > header p {
+  color: var(--muted-foreground);
+  font-size: 15px;
+}
+.workspace .toolbar {
+  padding: 0;
+  background: none;
+  border: none;
+  min-height: 0;
+  box-shadow: none;
+}
+.workspace .metricGrid {
+  gap: 1px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--border);
+  border: 1px solid var(--border);
+}
+.workspace .metricCard {
+  border: none;
+  border-radius: 0;
+  background: var(--sidebar);
+}
+@media (max-width: 600px) {
+  .workspace .refreshControl {
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .refreshControl label {
+    flex: 1 1 150px;
+  }
+}

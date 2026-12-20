@@ -3,11 +3,11 @@
 import {
   Activity,
   BookOpenText,
-  ChevronsUpDown,
+  ChevronDown,
+  Folder,
   FlaskConical,
   Menu as MenuIcon,
   MessageSquareText,
-  MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -41,6 +41,7 @@ import {
   useProjectScope,
 } from "@/components/project-scope";
 import { SidebarContext } from "@/components/sidebar-slot";
+import { SidebarHistory } from "@/components/sidebar-history";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { useResizableWidth } from "@/components/use-resizable-width";
 
@@ -55,7 +56,7 @@ const navigation = [
 const SIDEBAR_STORAGE_KEY = "promptlab.sidebar";
 const SIDEBAR_WIDTH_STORAGE_KEY = "promptlab.sidebar-width";
 
-function PromptLabMark() {
+export function PromptLabMark() {
   return (
     <svg
       className="brand-mark"
@@ -113,8 +114,6 @@ function ProjectControls() {
       : error
         ? "Proyek tidak tersedia"
         : "Belum ada proyek");
-  const avatar = activeProject?.name.trim().charAt(0).toUpperCase() || "P";
-
   return (
     <div className="project-controls">
       <Menu>
@@ -126,14 +125,11 @@ function ProjectControls() {
           title={`Proyek: ${projectLabel}`}
           disabled={loading || projects.length === 0}
         >
-          <span className="project-avatar" aria-hidden="true">
-            {avatar}
-          </span>
+          <Folder size={18} aria-hidden="true" />
           <span className="project-meta">
-            <small>Proyek</small>
             <span>{projectLabel}</span>
           </span>
-          <ChevronsUpDown
+          <ChevronDown
             className="project-chevron"
             aria-hidden="true"
             size={15}
@@ -255,7 +251,7 @@ function ShellContent({ children }: { children: React.ReactNode }) {
   const isWorkspace = pathname === "/workspace";
   const sidebarResize = useResizableWidth({
     storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
-    defaultWidth: 260,
+    defaultWidth: 268,
     min: 200,
     max: 420,
     edge: "right",
@@ -333,7 +329,9 @@ function ShellContent({ children }: { children: React.ReactNode }) {
             onClick={() => setMobileMenuOpen(false)}
           >
             <PromptLabMark />
-            <span className="brand-name">PromptLab</span>
+            <span className="brand-name">
+              PromptLab <small>V4</small>
+            </span>
           </Link>
           <Button
             ref={mobileMenuTriggerRef}
@@ -373,7 +371,9 @@ function ShellContent({ children }: { children: React.ReactNode }) {
               onClick={() => setMobileMenuOpen(false)}
             >
               <PromptLabMark />
-              <span className="brand-name">PromptLab</span>
+              <span className="brand-name">
+                PromptLab <small>V4</small>
+              </span>
             </Link>
             <Button
               type="button"
@@ -398,7 +398,7 @@ function ShellContent({ children }: { children: React.ReactNode }) {
                 href="/workspace"
                 onClick={() => setMobileMenuOpen(false)}
               >
-                <MessageSquarePlus aria-hidden="true" size={17} />
+                <Plus aria-hidden="true" size={17} />
                 <span className="nav-label">Percakapan baru</span>
               </Link>
             ) : null}
@@ -430,7 +430,9 @@ function ShellContent({ children }: { children: React.ReactNode }) {
               );
             })}
           </nav>
-          <div ref={setSlot} className="sidebar-slot" />
+          <div ref={setSlot} className="sidebar-slot">
+            {!isWorkspace ? <SidebarHistory /> : null}
+          </div>
           <div className="sidebar-footer">
             <ProjectControls />
             <ThemeToggle />
@@ -447,11 +449,13 @@ function ShellContent({ children }: { children: React.ReactNode }) {
         <div className="main-column">
           {!isWorkspace ? (
             <div className="topbar">
+              <strong>{pageTitle}</strong>
               <span className="breadcrumb">
                 {activeProject?.name ?? "PromptLab"}
-                <span aria-hidden="true"> / </span>
-                {pageTitle}
               </span>
+              <Link href="/settings" aria-label="Pengaturan proyek">
+                <Settings2 size={18} />
+              </Link>
             </div>
           ) : null}
           <main

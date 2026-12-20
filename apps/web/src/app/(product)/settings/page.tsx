@@ -22,22 +22,11 @@ export default function SettingsPage() {
         description="Atur model proyek dan periksa koneksinya."
       />
       <div className={styles.page}>
-        <Card className={styles.providerSection}>
-          <CardHeader className={styles.sectionHeader}>
-            <div className={styles.sectionHeadingCopy}>
-              <CardTitle>Model proyek</CardTitle>
-              <CardDescription>
-                Model optimasi memperbaiki prompt. Model utama menjawabnya.
-              </CardDescription>
-            </div>
-            <Badge variant="muted">Status koneksi</Badge>
-          </CardHeader>
-          <CardContent className={styles.providerBody}>
-            <OptimizerModelSettings />
-            <ProviderSettings />
-          </CardContent>
-        </Card>
-
+        <ProviderSettings />
+        <details className="advanced-options">
+          <summary>Model optimasi dan opsi lanjutan</summary>
+          <OptimizerModelSettings />
+        </details>
         <LocalWorkspaceStatus />
 
         <div className={styles.secondaryGrid}>

@@ -516,7 +516,10 @@ function buildRequest(
         messages: messagePayload(request.messages),
         max_tokens: request.maxOutputTokens,
         stream,
-        chat_template_kwargs: { enable_thinking: false },
+        chat_template_kwargs: {
+          enable_thinking:
+            request.purpose === "target" && request.enableThinking === true,
+        },
         ...(stream ? { stream_options: { include_usage: true } } : {}),
         ...(request.temperature !== undefined
           ? { temperature: request.temperature }
