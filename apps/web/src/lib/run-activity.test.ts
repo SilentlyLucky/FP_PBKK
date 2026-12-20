@@ -63,6 +63,56 @@ describe("run activity presentation", () => {
     ).toMatchObject({ summary: "Senopati menjawab dengan thinking penuh." });
   });
 
+  it("describes v4 math attempts, the verdict and code tests", () => {
+    const attempt = describeRunActivity({
+      sequence: 4,
+      eventType: "agent.action",
+      payload: {
+        phase: "math_attempt",
+        attempt: "B",
+        status: "completed",
+        answer: "4",
+        cut: false,
+        execs: 2,
+        outTokens: 812,
+        seconds: 9,
+        code: "print(secret)",
+      },
+    });
+    expect(attempt).toMatchObject({
+      title: "Percobaan B (dengan Python)",
+      summary: "Jawaban 4",
+    });
+    expect(attempt.details).toEqual(
+      expect.arrayContaining([{ label: "Kode dijalankan", value: "2 kali" }]),
+    );
+    expect(JSON.stringify(attempt)).not.toContain("secret");
+    expect(
+      describeRunActivity({
+        sequence: 5,
+        eventType: "agent.action",
+        payload: { phase: "math_verdict", badge: "Terverifikasi", answer: "4" },
+      }),
+    ).toMatchObject({ title: "Lencana: Terverifikasi" });
+    expect(
+      describeRunActivity({
+        sequence: 6,
+        eventType: "agent.action",
+        payload: {
+          phase: "code_attempt",
+          mode: "direct",
+          status: "completed",
+          ok: false,
+          passed: 1,
+          total: 3,
+        },
+      }),
+    ).toMatchObject({
+      title: "Kode langsung",
+      summary: "Lolos 1 dari 3 contoh.",
+    });
+  });
+
   it("describes a real Codex target call using its recorded provider, model, and subject", () => {
     const activity = describeRunActivity({
       sequence: 3,

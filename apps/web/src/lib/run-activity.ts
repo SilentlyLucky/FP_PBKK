@@ -366,6 +366,124 @@ const taskRoutes = [
   "doc_relational",
 ] as const;
 
+const solverPhases = new Set([
+  "solving",
+  "math_attempt",
+  "math_tool",
+  "math_verdict",
+  "code_attempt",
+  "code_verdict",
+  "sandbox_unavailable",
+]);
+const mathAttempts = ["A", "B", "C", "think"] as const;
+const codeModes = ["think", "direct", "repair"] as const;
+const solverBadges = [
+  "Terverifikasi",
+  "Selesai penuh",
+  "Ragu",
+  "Lolos contoh",
+  "Lolos cek dasar",
+  "Tidak dieksekusi",
+] as const;
+
+/** Agen v4 math and coding steps: labels, counts and short final answers only. */
+function projectSolverStep(
+  payload: Record<string, unknown>,
+  projected: Record<string, unknown>,
+): void {
+  const route = allowedValue(payload.route, taskRoutes);
+  if (route) projected.route = route;
+  const stepStatus = allowedValue(payload.status, [
+    "started",
+    "completed",
+  ] as const);
+  if (stepStatus) projected.stepStatus = stepStatus;
+  const attempt = allowedValue(payload.attempt, mathAttempts);
+  if (attempt) projected.attempt = attempt;
+  const mode = allowedValue(payload.mode, [
+    ...codeModes,
+    "auto",
+    "none",
+    "thinking",
+  ] as const);
+  if (mode) projected.solverMode = mode;
+  const badge = allowedValue(payload.badge, solverBadges);
+  if (badge) projected.badge = badge;
+  const programLanguage = allowedValue(payload.programLanguage, [
+    "python",
+    "c",
+    "cpp",
+    "javascript",
+    "typescript",
+    "sql",
+    "bash",
+    "java",
+    "other",
+  ] as const);
+  if (programLanguage) projected.programLanguage = programLanguage;
+  for (const key of ["ok", "cut", "executed"]) {
+    if (typeof payload[key] === "boolean") projected[key] = payload[key];
+  }
+  for (const key of [
+    "execs",
+    "outTokens",
+    "seconds",
+    "passed",
+    "total",
+    "trials",
+    "attempts",
+    "testCount",
+  ]) {
+    const count = safeCount(payload[key]);
+    if (count !== null) projected[key] = count;
+  }
+  if (typeof payload.answer === "string" && payload.answer.trim())
+    projected.answer = payload.answer.trim().slice(0, 120);
+}
+
+function programLanguageLabel(value: unknown): string | null {
+  const labels: Record<string, string> = {
+    python: "Python",
+    c: "C",
+    cpp: "C++",
+    javascript: "JavaScript (Node.js)",
+    typescript: "TypeScript",
+    sql: "SQL (SQLite)",
+    bash: "Bash",
+    java: "Java",
+    other: "Lainnya, tidak dijalankan",
+  };
+  return typeof value === "string" ? (labels[value] ?? null) : null;
+}
+
+function attemptLabel(value: unknown): string | null {
+  switch (value) {
+    case "A":
+      return "Percobaan A (langsung)";
+    case "B":
+      return "Percobaan B (dengan Python)";
+    case "C":
+      return "Percobaan C (Python, seed lain)";
+    case "think":
+      return "Thinking penuh";
+    default:
+      return null;
+  }
+}
+
+function codeModeLabel(value: unknown): string | null {
+  switch (value) {
+    case "think":
+      return "Kode dengan thinking";
+    case "direct":
+      return "Kode langsung";
+    case "repair":
+      return "Perbaikan kode";
+    default:
+      return null;
+  }
+}
+
 function taskRouteLabel(value: unknown): string | null {
   switch (value) {
     case "math":
@@ -515,6 +633,13 @@ function projectWorkspaceChatProvenance(
     "optimized_prompt_executed",
   ] as const);
   if (outcome) projected.outcome = outcome;
+  const solver = record(workspaceChat.solver);
+  if (solver) {
+    const badge = allowedValue(solver.badge, solverBadges);
+    if (badge) projected.solverBadge = badge;
+    const kind = allowedValue(solver.kind, ["math", "code"] as const);
+    if (kind) projected.solverKind = kind;
+  }
   return Object.keys(projected).length ? projected : null;
 }
 
@@ -709,6 +834,7 @@ export function projectRunActivityPayload(
   }
   if (phase === "answering" && typeof payload.thinking === "boolean")
     projected.thinking = payload.thinking;
+  if (phase && solverPhases.has(phase)) projectSolverStep(payload, projected);
   if (phase === "task_spec") {
     const specSource = allowedValue(payload.specSource, [
       "model",
@@ -1653,6 +1779,107 @@ export function describeRunActivity(
             details.push(detail("Data diketahui", givenCount));
           break;
         }
+        case "solving":
+          title =
+            payload.route === "code" ? "Mengerjakan kode" : "Mengerjakan soal";
+          summary =
+            payload.route === "code"
+              ? payload.programLanguage === "other"
+                ? "Senopati menulis kode. Bahasa ini tidak dijalankan di sandbox."
+                : "Senopati menulis kode lalu mengujinya dengan contoh dari pesan."
+              : payload.solverMode === "thinking"
+                ? "Senopati langsung memakai thinking penuh."
+                : "Senopati mengerjakan soal dengan dua cara lalu mencocokkan jawabannya.";
+          if (payload.route === "code") {
+            details.push(
+              detail("Bahasa", programLanguageLabel(payload.programLanguage)),
+            );
+            const tests = countLabel(payload.testCount);
+            details.push(
+              detail(
+                "Contoh uji",
+                tests && tests !== "0" ? tests : "Tidak ada",
+              ),
+            );
+          }
+          break;
+        case "math_attempt": {
+          title = attemptLabel(payload.attempt) ?? "Percobaan";
+          if (payload.stepStatus === "started") {
+            summary = "Sedang berjalan.";
+            break;
+          }
+          summary =
+            typeof payload.answer === "string"
+              ? `Jawaban ${payload.answer}${payload.cut === true ? " (terpotong)" : ""}`
+              : payload.cut === true
+                ? "Terpotong sebelum ada jawaban."
+                : "Tidak ada jawaban akhir.";
+          const execs = countLabel(payload.execs);
+          if (execs && execs !== "0")
+            details.push(detail("Kode dijalankan", `${execs} kali`));
+          const tokens = countLabel(payload.outTokens);
+          if (tokens) details.push(detail("Token keluaran", tokens));
+          const seconds = countLabel(payload.seconds);
+          if (seconds) details.push(detail("Waktu", `${seconds} detik`));
+          break;
+        }
+        case "math_tool":
+          title = attemptLabel(payload.attempt) ?? "Percobaan";
+          summary =
+            payload.ok === true
+              ? "Menjalankan kode Python."
+              : "Kode Python gagal, hasilnya dikirim balik ke model.";
+          break;
+        case "math_verdict":
+          title = `Lencana: ${typeof payload.badge === "string" ? payload.badge : "tercatat"}`;
+          summary =
+            payload.badge === "Terverifikasi"
+              ? "Dua percobaan yang selesai memberi jawaban yang sama."
+              : payload.badge === "Selesai penuh"
+                ? "Thinking penuh selesai sebelum batas token."
+                : "Belum ada kesepakatan. Periksa jawabannya.";
+          if (typeof payload.answer === "string")
+            details.push(detail("Jawaban", payload.answer));
+          break;
+        case "code_attempt": {
+          title = codeModeLabel(payload.solverMode) ?? "Percobaan kode";
+          if (payload.stepStatus === "started") {
+            summary = "Sedang berjalan.";
+            break;
+          }
+          const total = safeCount(payload.total);
+          summary =
+            payload.ok === null || payload.ok === undefined
+              ? "Kode tersusun tanpa dijalankan."
+              : payload.ok === true
+                ? total
+                  ? `Lolos ${countLabel(payload.passed)} dari ${countLabel(total)} contoh.`
+                  : "Kode bisa dijalankan tanpa error."
+                : total
+                  ? `Lolos ${countLabel(payload.passed) ?? "0"} dari ${countLabel(total)} contoh.`
+                  : "Kode kosong, tidak valid, atau error saat dijalankan.";
+          const tokens = countLabel(payload.outTokens);
+          if (tokens) details.push(detail("Token keluaran", tokens));
+          const seconds = countLabel(payload.seconds);
+          if (seconds) details.push(detail("Waktu", `${seconds} detik`));
+          break;
+        }
+        case "code_verdict":
+          title = `Lencana: ${typeof payload.badge === "string" ? payload.badge : "tercatat"}`;
+          summary =
+            payload.badge === "Lolos contoh"
+              ? "Kode lolos semua contoh dari pesan."
+              : payload.badge === "Lolos cek dasar"
+                ? "Tidak ada contoh di pesan. Kode valid dan berjalan tanpa error."
+                : payload.badge === "Tidak dieksekusi"
+                  ? "Kode tidak dijalankan."
+                  : "Kode belum lolos pemeriksaan. Periksa sebelum dipakai.";
+          break;
+        case "sandbox_unavailable":
+          title = "Sandbox tidak tersedia";
+          summary = "Kode Python tidak bisa dijalankan saat ini.";
+          break;
         case "answering":
           title = "Menyusun jawaban";
           summary =
@@ -1911,6 +2138,9 @@ export function describeRunActivity(
         summary =
           "Event selesai tercatat; isi hasil tidak ditampilkan di timeline.";
       }
+      const chat = record(payload.workspaceChat);
+      if (typeof chat?.solverBadge === "string")
+        details.push(detail("Lencana", chat.solverBadge));
       break;
     }
     case "run.failed": {

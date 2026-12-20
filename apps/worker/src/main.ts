@@ -103,6 +103,11 @@ import {
 import { withProviderInferenceReservation } from "./provider-campaign.ts";
 import { runWorkspaceV4, type AnswerMode } from "./workspace-v4.ts";
 import {
+  createV4Solvers,
+  sandboxFromEnvironment,
+  v4StreamChatFromEnvironment,
+} from "./workspace-v4-runtime.ts";
+import {
   appendTraceStep,
   compactTrace,
   type WorkspaceChatTraceStep,
@@ -2196,9 +2201,11 @@ async function executeRun(raw: unknown): Promise<void> {
           throw new RunNoLongerActiveError(latest?.status ?? null);
         }
       };
+      // Thinking with a 60000 token cap takes up to about 9 minutes in the
+      // benchmark, after the two direct attempts. Each call has its own timeout.
       const workspaceSignal = AbortSignal.any([
         statusWatcher.signal,
-        AbortSignal.timeout(180_000),
+        AbortSignal.timeout(30 * 60 * 1_000),
       ]);
       let pahamiCallCount = 0;
       let answerCallCount = 0;
@@ -2217,11 +2224,82 @@ async function executeRun(raw: unknown): Promise<void> {
         typeof buildWorkspaceEvidenceTargetContext
       > | null = null;
 
+      const streamChat = v4StreamChatFromEnvironment(senopatiModel);
+      const reportedMetric = (value: number | null, observedAt: string) =>
+        value === null
+          ? ({
+              status: "unknown",
+              value: null,
+              reason: "vllm_stream_usage_missing",
+            } satisfies UsageMetric)
+          : ({
+              status: "reported",
+              value,
+              observedAt,
+              method: "vllm_stream_usage",
+            } satisfies UsageMetric);
+      const solvers = streamChat
+        ? createV4Solvers({
+            streamChat,
+            sandbox: sandboxFromEnvironment(),
+            signal: workspaceSignal,
+            emit: async (phase, payload) => {
+              await appendWorkspaceChatEvent("agent.action", {
+                phase,
+                ...payload,
+              });
+            },
+            onCall: async (label, request, call) => {
+              assertRunActive(workspaceSignal);
+              answerCallCount += 1;
+              const observedAt = new Date().toISOString();
+              const inputText = request.messages
+                .map((message) => message.content)
+                .join("\n\n");
+              const usage = optimizationUsage(
+                reportedMetric(call.promptTokens, observedAt),
+                reportedMetric(call.outTokens, observedAt),
+                inputText,
+                call.content,
+                observedAt,
+              );
+              latestResponse = {
+                responseModel: senopatiModel,
+                responseId: null,
+                responseHash: sha256Text(call.content),
+              };
+              await storeOptimizationUsage({
+                projectId,
+                runId,
+                attemptId: attempt.id,
+                provider: "vllm_local",
+                purpose: "target",
+                responseId: null,
+                usage,
+                observedAt,
+              });
+              await appendWorkspaceChatEvent("usage.snapshot", {
+                provider: "vllm_local",
+                purpose: "target",
+                stage: label,
+                responseModel: senopatiModel,
+                responseId: null,
+                elapsedMs: Math.round(call.seconds * 1_000),
+                stop: call.stop,
+                thinking: request.think,
+                maxTokens: call.maxTokens,
+                usage: usageSnapshotForOptimization(usage, null),
+              });
+            },
+          })
+        : undefined;
+      activeRemoteRequest = null;
       const result = await runWorkspaceV4({
         promptText: prompt.text,
         sourceNames,
         answerMode,
         outputBudget,
+        ...(solvers ? { solvers } : {}),
         emit: async (phase, payload) => {
           await appendWorkspaceChatEvent("agent.action", { phase, ...payload });
         },
@@ -2506,8 +2584,23 @@ async function executeRun(raw: unknown): Promise<void> {
                   answerMode,
                   thinking:
                     result.outcome === "answered"
-                      ? result.policy.enableThinking
+                      ? result.solver
+                        ? result.solver.attempts.some(
+                            (item) =>
+                              item.name === "think" || item.mode === "think",
+                          )
+                        : result.policy.enableThinking
                       : false,
+                  solver:
+                    result.outcome === "answered" && result.solver
+                      ? {
+                          kind: result.solver.kind,
+                          badge: result.solver.badge,
+                          source: result.solver.source,
+                          executed: result.solver.executed,
+                          attempts: result.solver.attempts,
+                        }
+                      : null,
                   modelCalls: result.modelCalls,
                   optimizerCalls: pahamiCallCount,
                   codexTargetCalls: answerCallCount,

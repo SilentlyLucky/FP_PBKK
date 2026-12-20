@@ -175,6 +175,7 @@ services:
       PROMPTLAB_PROVIDER_LEDGER_PATH: /var/lib/promptlab/provider-ledger/PROVIDER_SMOKE_LEDGER.json
       PROMPTLAB_CAMPUS_ADMISSION_DIR: /var/lib/promptlab/provider-ledger/campus-admission
       PROMPTLAB_WORKER_HEALTH_PORT: "3001"
+      PROMPTLAB_SANDBOX_URL: ${PROMPTLAB_SANDBOX_URL:-http://sandbox:8090}
     depends_on:
       postgres:
         condition: service_healthy
@@ -198,9 +199,51 @@ services:
       retries: 6
       start_period: 15s
     restart: unless-stopped
+    networks:
+      - default
+      - sandbox
     volumes:
       - app-data:/var/lib/promptlab/data
       - provider-ledger-data:/var/lib/promptlab/provider-ledger
+
+  # Runs model written code for the v4 agent (Python, C, C++, JavaScript,
+  # TypeScript, SQL, Bash, Java). Only reachable from the worker,
+  # no route out, no secrets, read-only root, limits per execution in server.py.
+  sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: sandbox
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 4g
+    cpus: 4
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - sandbox
+
+networks:
+  sandbox:
+    internal: true
 
 volumes:
   postgres-data:
