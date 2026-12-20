@@ -26,7 +26,6 @@ import {
 } from "@promptlab/contracts";
 import {
   createDatabaseClient,
-  currentCampusRetrievalEvidence,
   enqueueGraphBuild,
   expandAdjacentKnowledgeEvidence,
   GRAPH_RETRIEVAL_HARD_BOUNDS,
@@ -60,11 +59,7 @@ import {
   providerPurposePolicy,
 } from "@promptlab/providers";
 import { campusConfigurationFromEnvironment } from "@promptlab/providers/campus";
-import {
-  campusCredentialFingerprint,
-  campusCredentialFingerprintFromSnapshot,
-  campusVerificationMatchesConfiguration,
-} from "@promptlab/providers/campus-verification";
+import { campusVerificationMatchesConfiguration } from "@promptlab/providers/campus-verification";
 import { reserveInferenceCall } from "@promptlab/providers/provider-smoke-ledger";
 import { safeProviderFailureDiagnostics } from "./provider-failure-diagnostics.ts";
 import {
@@ -230,6 +225,8 @@ import {
 } from "./workspace-graph-context.ts";
 import {
   ensureWorkspaceTargetSourceRetrieval,
+  trackWorkspaceSearch,
+  type WorkspaceSearchReporter,
   resolveWorkspaceTargetRetrievalSourceIds,
   retrieveWorkspaceTargetSourceContext,
   workspaceTargetRetrievalSatisfiesTargetPreparation,
@@ -2377,6 +2374,27 @@ async function executeRun(raw: unknown): Promise<void> {
         null;
       let selectedSourceRetrievalCompleted = false;
       let targetSourceRetrievalInProgress = false;
+      const reportWorkspaceSearch: WorkspaceSearchReporter = (
+        toolName,
+        state,
+      ) =>
+        appendWorkspaceChatEvent(
+          state === "started" ? "tool.started" : "tool.completed",
+          {
+            toolName,
+            retrievalInitiatedBy: targetSourceRetrievalInProgress
+              ? "target_preparation"
+              : "planner",
+            ...(state === "started"
+              ? {}
+              : {
+                  resultSummary:
+                    state === "failed"
+                      ? { executionStatus: "failed" }
+                      : { available: state === "completed" },
+                }),
+          },
+        );
       const recordRetrievalRoute = async (input: {
         strategyUsed: "none" | "lexical" | "graph" | "full_context" | "hybrid";
         reason: string | null;
@@ -2902,6 +2920,7 @@ async function executeRun(raw: unknown): Promise<void> {
               requestedStrategy: requestedRetrievalStrategy,
               sourceIds: selectedSourceIds,
               retrievalCompleted: selectedSourceRetrievalCompleted,
+              onSearch: reportWorkspaceSearch,
               originalTask: prompt.text,
               handlers,
               context,
@@ -2963,6 +2982,10 @@ async function executeRun(raw: unknown): Promise<void> {
             ...targetInput.artifact,
             targetInputHash: latestTargetContextHash,
           };
+          await appendWorkspaceChatEvent("agent.action", {
+            phase: "answering",
+            summary: "Model mulai menyusun jawaban.",
+          });
           const response = await executeTargetTurn({
             session: workspaceTargetRuntime.session,
             cliVersion: workspaceTargetRuntime.cliVersion,
@@ -3138,9 +3161,15 @@ async function executeRun(raw: unknown): Promise<void> {
             retrievalRouteReason = "auto_graph_unavailable_during_retrieval";
             const lexicalSearch = handlers.search_knowledge;
             if (!lexicalSearch) throw error;
-            const result = await lexicalSearch(
-              { query: args.query, limit: 5 },
-              context,
+            await appendWorkspaceChatEvent("agent.action", {
+              phase: "graph_fallback",
+              summary:
+                "Peta hubungan tidak tersedia. Pencarian beralih ke isi dokumen.",
+            });
+            const result = await trackWorkspaceSearch(
+              reportWorkspaceSearch,
+              "search_knowledge",
+              () => lexicalSearch({ query: args.query, limit: 5 }, context),
             );
             const lexicalResult =
               typeof result === "object" &&
@@ -3293,6 +3322,12 @@ async function executeRun(raw: unknown): Promise<void> {
         },
         planner: async (context) => {
           assertRunActive(context.signal);
+          await appendWorkspaceChatEvent("agent.action", {
+            phase: "planning",
+            turn: context.turn,
+            summary:
+              "Senopati memeriksa permintaan dan memilih langkah berikutnya.",
+          });
           const allowSourceDetailLookup =
             context.turn >= 2 &&
             context.turn < WORKSPACE_CHAT_BUDGET.maxDecisionTurns - 1 &&
@@ -5927,6 +5962,8 @@ ${plannerRetryInstruction(workspaceChatOutputIssue(error), Boolean(inlineRewrite
     const taskOptimizer = new CampusChatProvider({
       apiKey: process.env.PROMPTLAB_CAMPUS_API_KEY!.trim(),
       timeoutMs: campusOptimizerTimeoutMsFromEnvironment(process.env),
+      // Thinking models (qwen3.5) otherwise spend the output budget on reasoning.
+      disableThinking: true,
     });
     let taskOptimizerCallCount = 0;
     let taskTargetCallCount = 0;

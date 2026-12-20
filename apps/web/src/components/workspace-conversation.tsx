@@ -79,7 +79,6 @@ import {
   writeConversations,
   type WorkspaceConversation,
   type WorkspacePreference,
-  type WorkspaceProvider,
   type WorkspaceRetrievalStrategy,
   type WorkspaceRunCreateRequest,
   type WorkspaceTurn,
@@ -299,19 +298,25 @@ function conversationTime(value: string): string {
   ).format(date);
 }
 
+function isRecentPause(turn: WorkspaceTurn) {
+  const pausedAt = Date.parse(turn.updatedAt ?? turn.createdAt);
+  return Number.isFinite(pausedAt) && Date.now() - pausedAt <= 10 * 60_000;
+}
+
 function statusText(status: string): string {
-  if (status === "created") return "Run dibuat";
-  if (status === "queued") return "Menunggu worker";
+  if (status === "created") return "Permintaan diterima";
+  if (status === "queued") return "Menunggu giliran";
   if (status === "running") return "Berjalan";
   if (status === "cancel_requested") return "Pembatalan sedang diproses";
   if (status === "succeeded") return "Eksekusi selesai";
   if (status === "failed" || status === "preparation_failed") return "Gagal";
   if (status === "canceled") return "Dibatalkan";
-  if (status === "interrupted_unknown") return "Hasil remote belum diketahui";
-  if (status === "run_creation_unconfirmed") return "Run belum dikonfirmasi";
+  if (status === "interrupted_unknown") return "Hasil belum diketahui";
+  if (status === "run_creation_unconfirmed")
+    return "Menunggu konfirmasi pengiriman";
   if (status.startsWith("paused_")) return "Perlu tindakan";
   if (status === "saving_prompt") return "Menyimpan permintaan";
-  if (status === "creating_run") return "Membuat run";
+  if (status === "creating_run") return "Mengirim permintaan";
   if (status === "preparing") return "Menyiapkan permintaan";
   return status;
 }
@@ -716,6 +721,27 @@ export function WorkspaceConversation() {
         source?.semanticReadiness?.status ?? "",
       );
     });
+  const setActiveConversationId = useCallback(
+    (conversationId: string | null) => {
+      if (!activeProjectId) return;
+      try {
+        writeActiveConversation(
+          window.localStorage,
+          activeProjectId,
+          conversationId,
+        );
+        setActiveConversationOverride(null);
+      } catch {
+        setActiveConversationOverride({
+          projectId: activeProjectId,
+          conversationId,
+        });
+        setHistoryStorageError(true);
+      }
+    },
+    [activeProjectId],
+  );
+
   useEffect(() => {
     if (!activeProjectId) return;
 
@@ -751,7 +777,7 @@ export function WorkspaceConversation() {
             error:
               cause instanceof Error
                 ? cause.message
-                : "Status provider tidak tersedia.",
+                : "Status koneksi model tidak tersedia.",
           });
         }
       });
@@ -768,12 +794,7 @@ export function WorkspaceConversation() {
     const controller = new AbortController();
     let current = true;
     const projectId = activeProjectId;
-    setConversationHistorySnapshot({
-      projectId,
-      status: "loading",
-      error: null,
-    });
-
+    // A different project already derives "loading" until its history arrives.
     void (async () => {
       const response = await fetch(conversationCollectionUrl(projectId), {
         cache: "no-store",
@@ -876,25 +897,7 @@ export function WorkspaceConversation() {
       current = false;
       controller.abort();
     };
-  }, [activeProjectId, historyReloadKey]);
-
-  function setActiveConversationId(conversationId: string | null) {
-    if (!activeProjectId) return;
-    try {
-      writeActiveConversation(
-        window.localStorage,
-        activeProjectId,
-        conversationId,
-      );
-      setActiveConversationOverride(null);
-    } catch {
-      setActiveConversationOverride({
-        projectId: activeProjectId,
-        conversationId,
-      });
-      setHistoryStorageError(true);
-    }
-  }
+  }, [activeProjectId, historyReloadKey, setActiveConversationId]);
 
   function queueConversationSave(
     projectId: string,
@@ -1212,7 +1215,7 @@ export function WorkspaceConversation() {
     const projectId = activeProjectId;
     if (!projectId || conversationHistoryStatus !== "ready") return;
     const confirmed = window.confirm(
-      `Hapus “${conversation.title}” beserta pesan, snapshot prompt, dan aktivitas run terkait dari database? Tindakan ini tidak dapat dibatalkan.`,
+      `Hapus “${conversation.title}” beserta pesan, versi pertanyaan, dan riwayat aktivitasnya? Tindakan ini tidak dapat dibatalkan.`,
     );
     if (!confirmed) return;
 
@@ -1353,7 +1356,7 @@ export function WorkspaceConversation() {
         loading: false,
       }));
       throw new Error(
-        `Status sumber terbaru tidak dapat diperiksa. Tidak ada sumber yang dikirim. ${detail}`,
+        `Izin sumber terbaru tidak dapat diverifikasi. Dokumen tidak dikirim. Periksa pilihan sumber lalu coba lagi.`,
       );
     }
   }
@@ -1378,19 +1381,21 @@ export function WorkspaceConversation() {
       const payload = await readResponse(response);
       const status = typeof payload.status === "string" ? payload.status : null;
       if (!response.ok || !status) {
-        throw new Error(responseError(payload, "Run tidak dapat dibatalkan."));
+        throw new Error(
+          responseError(payload, "Permintaan tidak dapat dibatalkan."),
+        );
       }
       updateTurn(conversationId, turn.id, { status });
       if (payload.canceled !== true && isConversationTurnBlocking(status)) {
         setConversationRunError(
-          "Run masih aktif. Periksa statusnya atau coba batalkan kembali.",
+          "Proses masih berjalan. Periksa statusnya atau coba batalkan kembali.",
         );
       }
     } catch (cause) {
       setConversationRunError(
         cause instanceof Error
           ? cause.message
-          : "Run tidak dapat dibatalkan. Periksa status run sebelum melanjutkan.",
+          : "Pembatalan gagal. Periksa status permintaan sebelum melanjutkan.",
       );
     } finally {
       setCancelingTurnId(null);
@@ -1418,7 +1423,10 @@ export function WorkspaceConversation() {
       const status = typeof payload.status === "string" ? payload.status : null;
       if (!response.ok || !status) {
         throw new Error(
-          responseError(payload, "Run yang tertahan belum dapat dicoba lagi."),
+          responseError(
+            payload,
+            "Permintaan yang dijeda belum dapat dicoba lagi.",
+          ),
         );
       }
       await updateTurn(conversationId, turn.id, { status }, projectId);
@@ -1426,7 +1434,7 @@ export function WorkspaceConversation() {
       updateDraft(turn.userText);
       if (payload.verified === false) {
         setConversationRunError(
-          "Koneksi optimizer masih gagal diverifikasi. Pesan dikembalikan ke kotak ketik. Periksa Pengaturan, lalu kirim lagi.",
+          "Koneksi model optimasi belum dapat dipastikan. Pesan dikembalikan ke kotak ketik. Periksa Pengaturan, lalu kirim lagi.",
         );
         return;
       }
@@ -1435,7 +1443,7 @@ export function WorkspaceConversation() {
       setConversationRunError(
         cause instanceof Error
           ? cause.message
-          : "Run yang tertahan belum dapat dicoba lagi.",
+          : "Permintaan yang dijeda belum dapat dicoba lagi.",
       );
     } finally {
       setRetryingTurnId((current) => (current === turn.id ? null : current));
@@ -1509,8 +1517,8 @@ export function WorkspaceConversation() {
             setSendError(
               latestBlockingTurn.status === "interrupted_unknown" ||
                 latestBlockingTurn.status === "run_creation_unconfirmed"
-                ? "Hasil run sebelumnya belum dapat dipastikan. Periksa run sebelum melanjutkan percakapan ini."
-                : "Tunggu jawaban sebelumnya selesai atau batalkan run yang masih aktif sebelum mengirim pesan berikutnya.",
+                ? "Periksa status pesan sebelumnya sebelum melanjutkan percakapan."
+                : "Tunggu jawaban selesai atau batalkan permintaan sebelum mengirim pesan berikutnya.",
             );
             return;
           }
@@ -1554,7 +1562,7 @@ export function WorkspaceConversation() {
                     issue.reason === WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE,
                 )
                   ? WORKSPACE_SOURCE_SELECTION_LIMIT_MESSAGE
-                  : "Status salah satu sumber berubah. Tidak ada run yang dibuat. Hapus pilihan bermasalah lalu coba lagi.",
+                  : "Status salah satu sumber berubah. Pesan belum dikirim. Hapus pilihan bermasalah lalu coba lagi.",
               );
               return;
             }
@@ -1756,7 +1764,7 @@ export function WorkspaceConversation() {
             }))
           ) {
             throw new Error(
-              "Run sudah dibuat, tetapi tautannya ke riwayat chat gagal disimpan. Periksa aktivitas run sebelum mencoba lagi.",
+              "Pesan sudah dikirim, tetapi belum tersimpan di riwayat. Periksa aktivitas sebelum mengirim ulang.",
             );
           }
         },
@@ -1835,7 +1843,7 @@ export function WorkspaceConversation() {
         throw new Error(
           responseError(
             payload,
-            "Status run belum dapat dipastikan. Percakapan tetap terkunci; coba periksa kembali nanti.",
+            "Status pesan belum diketahui. Periksa kembali nanti.",
           ),
         );
       }
@@ -1854,7 +1862,7 @@ export function WorkspaceConversation() {
         setConversationRunError(
           cause instanceof Error
             ? cause.message
-            : "Status run belum dapat dipastikan.",
+            : "Status pesan belum diketahui.",
         );
       }
     } finally {
@@ -1893,15 +1901,17 @@ export function WorkspaceConversation() {
 
   const blockingTurnMessage = !blockingTurn
     ? null
-    : blockingTurn.status === "interrupted_unknown"
-      ? "Provider belum memastikan hasil run ini. Log hanya menampilkan aktivitas. Anda bisa melanjutkan tanpa jawaban; permintaan lama tidak akan dikirim ulang."
-      : blockingTurn.status === "run_creation_unconfirmed"
-        ? "Respons pembuatan run belum dapat dipastikan. Follow-up ditahan sampai run yang sama ditemukan atau statusnya dipastikan."
-        : blockingTurn.status.startsWith("paused_")
-          ? "Run tertahan karena koneksi provider perlu diverifikasi ulang. Pilih Verifikasi ulang dan kirim lagi, pesan yang sama akan dikirim ulang."
-          : "Jawaban sebelumnya " +
-            statusText(blockingTurn.status).toLowerCase() +
-            ". Follow-up ditahan agar konteks percakapan tetap berurutan.";
+    : retryingTurnId === blockingTurn.id
+      ? "Memeriksa koneksi sebelum mencoba lagi."
+      : blockingTurn.status === "interrupted_unknown"
+        ? "Jawaban belum dapat dipastikan. Anda bisa melanjutkan tanpa mengirim ulang pesan lama."
+        : blockingTurn.status === "run_creation_unconfirmed"
+          ? "Pesan mungkin sudah diterima. Periksa statusnya sebelum mengirim lagi."
+          : blockingTurn.status.startsWith("paused_")
+            ? "Proses dijeda. Periksa penyebabnya di percakapan sebelum mengirim ulang pesan."
+            : blockingTurn.status === "cancel_requested"
+              ? "Menunggu konfirmasi pembatalan."
+              : "Pesan berikutnya bisa dikirim setelah jawaban selesai.";
   useEffect(() => {
     if (!autoSubmitAfterRetryRef.current || !draft.trim() || sending) return;
     autoSubmitAfterRetryRef.current = false;
@@ -1917,9 +1927,7 @@ export function WorkspaceConversation() {
       !blockingTurn?.runId ||
       !blockingTurn.status.startsWith("paused_") ||
       autoRetriedTurnIdsRef.current.has(blockingTurn.id) ||
-      Date.now() -
-        Date.parse(blockingTurn.updatedAt ?? blockingTurn.createdAt) >
-        10 * 60_000
+      !isRecentPause(blockingTurn)
     ) {
       return;
     }
@@ -2106,9 +2114,10 @@ export function WorkspaceConversation() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        onClick={() =>
-                          setHistoryReloadKey((value) => value + 1)
-                        }
+                        onClick={() => {
+                          setConversationHistorySnapshot(null);
+                          setHistoryReloadKey((value) => value + 1);
+                        }}
                       >
                         Coba lagi
                       </Button>
@@ -2296,7 +2305,8 @@ export function WorkspaceConversation() {
                   </p>
                   {providerError ? (
                     <p className={styles.unavailableText} role="status">
-                      Status provider tidak dapat dimuat: {providerError}
+                      Tidak dapat memeriksa koneksi model. Muat ulang halaman
+                      atau periksa Pengaturan.
                     </p>
                   ) : null}
                 </div>
@@ -2373,18 +2383,18 @@ export function WorkspaceConversation() {
                     </p>
                   ) : turn.status === "preparation_failed" ? (
                     <div className={styles.messageError} role="alert">
-                      Pesan ini belum menjadi run backend. Periksa kesalahan di
-                      composer lalu coba lagi.
+                      Pesan belum terkirim. Periksa keterangan di bawah kotak
+                      pesan lalu coba lagi.
                     </div>
                   ) : turn.status === "canceled" ? (
                     <p className={styles.pendingMessage} role="status">
-                      Run dibatalkan. Anda dapat melanjutkan percakapan.
+                      Permintaan dibatalkan. Anda dapat melanjutkan percakapan.
                     </p>
                   ) : null}
                   {turn.followUpWithoutResult ? (
                     <p className={styles.pendingMessage} role="status">
-                      Anda melanjutkan tanpa menunggu jawaban run ini. Status
-                      remote-nya tetap belum diketahui.
+                      Anda melanjutkan tanpa jawaban untuk pesan ini. Hasilnya
+                      belum dapat dipastikan.
                     </p>
                   ) : null}
                 </article>
@@ -2394,7 +2404,7 @@ export function WorkspaceConversation() {
             {providerError && activeProjectId ? (
               <div className={styles.inlineUnavailable} role="status">
                 <ShieldAlert aria-hidden="true" size={17} />
-                <span>Status koneksi provider gagal dimuat.</span>
+                <span>Status koneksi model tidak dapat dimuat.</span>
                 <Button asChild variant="secondary" size="sm">
                   <Link href="/settings">
                     Buka Pengaturan
@@ -2436,7 +2446,18 @@ export function WorkspaceConversation() {
             ) : null}
 
             {blockingTurn ? (
-              <div className={styles.runGate} role="status" aria-live="polite">
+              <div
+                className={styles.runGate}
+                data-busy={[
+                  "running",
+                  "queued",
+                  "creating_run",
+                  "preparing",
+                  "created",
+                ].includes(blockingTurn.status)}
+                role="status"
+                aria-live="polite"
+              >
                 <p>{blockingTurnMessage}</p>
                 {blockingTurn.status === "run_creation_unconfirmed" &&
                 blockingTurn.runCreateRequest ? (
@@ -2452,8 +2473,8 @@ export function WorkspaceConversation() {
                     }
                   >
                     {reconcilingTurnId === blockingTurn.id
-                      ? "Memeriksa run…"
-                      : "Periksa atau temukan run"}
+                      ? "Memeriksa status"
+                      : "Periksa status pesan"}
                   </Button>
                 ) : null}
                 {blockingTurn.runId &&
@@ -2467,7 +2488,7 @@ export function WorkspaceConversation() {
                     }
                   >
                     {retryingTurnId === blockingTurn.id
-                      ? "Memverifikasi ulang…"
+                      ? "Memeriksa kembali"
                       : "Verifikasi ulang dan kirim lagi"}
                   </Button>
                 ) : null}
@@ -2482,10 +2503,10 @@ export function WorkspaceConversation() {
                     onClick={() => void cancelConversationRun(blockingTurn)}
                   >
                     {cancelingTurnId === blockingTurn.id
-                      ? "Membatalkan run…"
+                      ? "Membatalkan permintaan"
                       : blockingTurn.status === "cancel_requested"
                         ? "Periksa pembatalan"
-                        : "Batalkan run"}
+                        : "Batalkan permintaan"}
                   </Button>
                 ) : null}
                 {blockingTurn.runId &&
@@ -2500,7 +2521,7 @@ export function WorkspaceConversation() {
                         : "")
                     }
                   >
-                    Lihat log run
+                    Lihat aktivitas
                   </Link>
                 ) : null}
                 {blockingTurn.status === "interrupted_unknown" ? (
@@ -2534,6 +2555,13 @@ export function WorkspaceConversation() {
                 <label className="sr-only" htmlFor="workspace-message">
                   Pesan
                 </label>
+                {selectedSourceIds.length && !sourceError ? (
+                  <p className={styles.composerHelp} role="status">
+                    {sourceLoading
+                      ? "Memeriksa izin dokumen yang dipilih."
+                      : "Sumber pilihan akan dipakai setelah izin diverifikasi."}
+                  </p>
+                ) : null}
                 {selectedSourceChips.length ? (
                   <div className={styles.sourceChips}>
                     {selectedSourceChips.map((source) => (
@@ -2594,8 +2622,8 @@ export function WorkspaceConversation() {
                 ) : null}
                 {historyStorageError ? (
                   <p className={styles.composerError} role="status">
-                    Salinan browser tidak tersimpan. Riwayat utama tetap
-                    disimpan di database aplikasi.
+                    Salinan di perangkat ini gagal disimpan. Riwayat utama tetap
+                    tersimpan di aplikasi.
                   </p>
                 ) : null}
                 <div className={styles.composerBar}>
@@ -2635,7 +2663,7 @@ export function WorkspaceConversation() {
                     <ComposerChoicePill
                       id="workspace-thinking"
                       name={`Reasoning effort ${mainName}`}
-                      visibleName="Thinking"
+                      visibleName="Penalaran"
                       value={
                         selectedThinkingValue === ""
                           ? THINKING_STANDARD_VALUE
@@ -2782,8 +2810,8 @@ export function WorkspaceConversation() {
                           </small>
                           <small>
                             {source.permission === "campus_indexer_allowed"
-                              ? `Izin Campus Gateway; target ${mainName} memiliki izin terpisah.`
-                              : "Hanya PromptLab; konten tidak dikirim ke model atau indexer kampus."}
+                              ? `Akses layanan kampus diizinkan. Akses ${mainName} diperiksa terpisah.`
+                              : "Hanya di PromptLab. Isi dokumen tidak dikirim ke layanan kampus."}
                           </small>
                         </span>
                       </label>
@@ -2841,8 +2869,8 @@ export function WorkspaceConversation() {
                           {source.deleted
                             ? "Izin penggunaan tidak dapat diperiksa."
                             : source.permission === "campus_indexer_allowed"
-                              ? `Izin Campus Gateway; target ${mainName} memiliki izin terpisah.`
-                              : "Hanya PromptLab; konten tidak dikirim ke model atau indexer kampus."}
+                              ? `Akses layanan kampus diizinkan. Akses ${mainName} diperiksa terpisah.`
+                              : "Hanya di PromptLab. Isi dokumen tidak dikirim ke layanan kampus."}
                         </small>
                       </span>
                     </label>
@@ -2921,7 +2949,7 @@ export function WorkspaceConversation() {
             </section>
 
             <section className={styles.contextSection}>
-              <h3>Mode retrieval</h3>
+              <h3>Pencarian dokumen</h3>
               <label className={styles.retrievalControl}>
                 <span>Strategi</span>
                 <select
@@ -2937,32 +2965,32 @@ export function WorkspaceConversation() {
                   }
                 >
                   <option value="auto">Otomatis</option>
-                  <option value="lexical">Leksikal</option>
-                  <option value="graph">GraphRAG</option>
+                  <option value="lexical">Kata kunci</option>
+                  <option value="graph">Hubungan antartopik</option>
                   {hybridRetrievalReady ||
                   selectedRetrievalStrategy === "hybrid" ? (
                     <option value="hybrid" disabled={!hybridRetrievalReady}>
-                      Hybrid
-                      {!hybridRetrievalReady
-                        ? " · indeks embedding tidak siap"
-                        : ""}
+                      Kata kunci dan makna
+                      {!hybridRetrievalReady ? " (belum siap)" : ""}
                     </option>
                   ) : null}
-                  <option value="full_context">Konteks sumber penuh</option>
+                  <option value="full_context">Seluruh isi dokumen</option>
                 </select>
               </label>
               <p className={styles.contextNotice}>
-                Strategi dan rute fallback aktual dicatat di detail run.
+                Pilih Otomatis agar Senopati menentukan cara mencari informasi
+                di dokumen yang Anda pilih.
               </p>
               {selectedSourceIds.length > 0 && !hybridRetrievalReady ? (
                 <p className={styles.contextNotice}>
-                  Hybrid tersedia setelah indeks embedding siap untuk sumber
-                  yang dipilih.
+                  Pencarian berdasarkan makna belum tersedia untuk dokumen yang
+                  dipilih.
                 </p>
               ) : null}
               {selectedRetrievalStrategy === "graph" ? (
                 <p className={styles.contextNotice}>
-                  GraphRAG memerlukan snapshot aktif untuk sumber pilihan.
+                  Buat peta hubungan untuk dokumen yang dipilih melalui halaman
+                  Sumber sebelum memakai pilihan ini.
                 </p>
               ) : null}
             </section>
@@ -3036,7 +3064,7 @@ export function WorkspaceConversation() {
             </section>
 
             <section className={styles.contextSection}>
-              <h3>Model & Effort</h3>
+              <h3>Model dan penalaran</h3>
               <div className={styles.modelSummary}>
                 <span className={styles.statusDot} aria-hidden="true" />
                 <span>
@@ -3045,8 +3073,8 @@ export function WorkspaceConversation() {
                   </strong>
                   <small>
                     {codexTargetReady
-                      ? "Target tersedia di Pengaturan"
-                      : "Target belum terverifikasi"}
+                      ? "Model siap digunakan"
+                      : "Periksa koneksi model"}
                   </small>
                 </span>
                 <Button asChild variant="ghost" size="sm">
@@ -3060,9 +3088,8 @@ export function WorkspaceConversation() {
                   id="workspace-thinking-help"
                   className={styles.contextNotice}
                 >
-                  Tingkat usaha berpikir mengatur seberapa banyak model
-                  melakukan penalaran; penalaran internal tetap tidak
-                  ditampilkan.
+                  Tingkat penalaran yang lebih tinggi dapat membantu menjawab
+                  pertanyaan rumit dan memerlukan waktu lebih lama.
                 </p>
               ) : null}
             </section>

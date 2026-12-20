@@ -15,13 +15,17 @@ import {
 import { RunActivityList } from "@/components/run-activity";
 import { RunTokenBreakdown } from "@/components/run-token-breakdown";
 import { WorkspaceMessage } from "@/components/workspace-message";
-import { describeRunActivity, type RunActivityEvent } from "@/lib/run-activity";
+import type { RunActivityEvent } from "@/lib/run-activity";
 import {
-  formatTraceValues,
   parseWorkspaceTrace,
   type WorkspaceTraceStep,
 } from "@/lib/workspace-run-trace";
 import { formatAssistantTextForDisplay } from "@/lib/workspace-message-content";
+import {
+  progressStep,
+  traceProgress,
+  type ProgressStep,
+} from "@/lib/workspace-progress";
 import styles from "./workspace-run-result.module.css";
 
 function OptimizationMark() {
@@ -85,10 +89,12 @@ function CopyAnswerButton({ text }: { text: string }) {
 }
 
 const retrievalStrategyLabels: Record<string, string> = {
-  graph: "GraphRAG",
-  lexical: "Leksikal",
-  hybrid: "Hybrid",
-  full_context: "Konteks sumber penuh",
+  graph: "Hubungan antartopik",
+  lexical: "Kata kunci",
+  hybrid: "Kata kunci dan makna",
+  full_context: "Seluruh isi sumber",
+  none: "Tanpa pencarian",
+  auto: "Otomatis",
 };
 
 interface RunEvent extends RunActivityEvent {
@@ -106,6 +112,9 @@ interface RunResultSnapshot {
   errorCode: string | null;
   connection: "connecting" | "connected" | "reconnecting" | "closed";
   activityEvents: RunEvent[];
+  steps: ProgressStep[];
+  omitted: number;
+  invalidEvent: boolean;
   recommendation: WorkspaceChatRecommendation | null;
   workspaceChatOutcome: string | null;
   optimizationEvidenceStatus: string | null;
@@ -187,34 +196,41 @@ function statusLabel(status: string, completed: boolean, failed: boolean) {
   if (failed || status === "failed") return "Gagal";
   if (status.startsWith("paused_")) return "Perlu tindakan";
   if (status === "queued") return "Menunggu";
-  if (status === "running") return "Sedang menjawab";
+  if (status === "running") return "Sedang diproses";
+  if (status === "cancel_requested") return "Menghentikan proses";
   if (status === "canceled") return "Dibatalkan";
   return "Memuat";
 }
 
-function retrievalReasonLabel(reason: string): string {
+function retrievalReasonLabel(reason: string) {
   switch (reason) {
     case "workspace_target_preflight":
-      return "server menyiapkan bukti sumber sebelum Codex dijalankan";
-    case "senopati_selected_lexical":
-      return "Senopati memilih pencarian leksikal";
-    case "senopati_selected_hybrid":
-      return "Senopati memilih retrieval hybrid";
-    case "senopati_selected_graph":
-      return "Senopati memilih GraphRAG";
+      return "Dokumen diperiksa sebelum jawaban dibuat.";
     case "senopati_skipped_retrieval":
-      return "Senopati tidak memerlukan pencarian sumber";
+      return "Pertanyaan ini dijawab tanpa mencari dokumen.";
     case "auto_graph_unavailable_at_enqueue":
-      return "snapshot GraphRAG tidak tersedia saat run dibuat; Auto memakai retrieval hybrid jika embedding siap, lalu leksikal";
     case "auto_graph_unavailable_at_worker_preflight":
-      return "snapshot GraphRAG tidak lagi tersedia saat run dimulai; Auto memakai retrieval hybrid jika embedding siap, lalu leksikal";
     case "auto_graph_unavailable_during_retrieval":
-      return "snapshot berubah; Auto beralih ke retrieval hybrid, dengan fallback leksikal bila embedding tidak tersedia";
+      return "Peta hubungan tidak tersedia. Pencarian beralih ke isi dokumen.";
     case "no_sources_selected":
-      return "tidak ada sumber yang dipilih";
+      return "Tidak ada sumber yang dipilih.";
     default:
-      return "alasan tidak tersedia";
+      return "";
   }
+}
+
+const stepStates = {
+  start: "Dimulai",
+  done: "Selesai",
+  failed: "Gagal",
+  warning: "Perlu perhatian",
+  info: "",
+};
+
+function stepLabel(step: ProgressStep) {
+  return step.tool && step.state === "warning"
+    ? "Tidak tersedia"
+    : stepStates[step.state];
 }
 
 function isTerminal(status: string) {
@@ -313,6 +329,9 @@ export function WorkspaceRunResult({
     errorCode: null,
     connection: "connecting",
     activityEvents: [],
+    steps: [],
+    omitted: 0,
+    invalidEvent: false,
     recommendation: null,
     workspaceChatOutcome: null,
     optimizationEvidenceStatus: null,
@@ -337,6 +356,9 @@ export function WorkspaceRunResult({
           errorCode: null,
           connection: "connecting" as const,
           activityEvents: [],
+          steps: [],
+          omitted: 0,
+          invalidEvent: false,
           recommendation: null,
           workspaceChatOutcome: null,
           optimizationEvidenceStatus: null,
@@ -350,15 +372,17 @@ export function WorkspaceRunResult({
           workspaceTrace: [],
         };
   const current =
-    initialAnswer && !runSnapshot.completed
-      ? {
-          ...runSnapshot,
-          status: "succeeded",
-          text: initialAnswer,
-          completed: true,
-          failed: false,
-        }
-      : runSnapshot;
+    initialStatus === "canceled" && !runSnapshot.completed
+      ? { ...runSnapshot, status: "canceled" }
+      : initialAnswer && !runSnapshot.completed
+        ? {
+            ...runSnapshot,
+            status: "succeeded",
+            text: initialAnswer,
+            completed: true,
+            failed: false,
+          }
+        : runSnapshot;
   const label = statusLabel(current.status, current.completed, current.failed);
   const terminal =
     isTerminal(current.status) || current.completed || current.failed;
@@ -392,6 +416,7 @@ export function WorkspaceRunResult({
     };
 
     source.onopen = () => {
+      if (stopped) return;
       setSnapshot((previous) => {
         const base = previous.key === runKey ? previous : current;
         return { ...base, connection: "connected" };
@@ -411,13 +436,41 @@ export function WorkspaceRunResult({
       });
     };
 
+    const reportInvalid = () => {
+      if (stopped) return;
+      setSnapshot((previous) => ({
+        ...(previous.key === runKey ? previous : current),
+        invalidEvent: true,
+      }));
+    };
+    source.addEventListener("run.stream.ended", (message) => {
+      if (stopped) return;
+      try {
+        const { status } = JSON.parse((message as MessageEvent<string>).data);
+        if (!terminalStatuses.has(status)) return reportInvalid();
+        setSnapshot((previous) => ({
+          ...(previous.key === runKey ? previous : current),
+          status,
+          failed: status === "failed",
+        }));
+        onStatusChangeRef.current?.(status);
+        closeAfterTerminal();
+      } catch {
+        reportInvalid();
+      }
+    });
+
     const onMessage = (message: MessageEvent<string>) => {
       try {
         const value: unknown = JSON.parse(message.data);
-        if (!isRunEvent(value) || value.sequence <= lastSequence) return;
+        if (stopped) return;
+        if (!isRunEvent(value) || value.eventType !== message.type)
+          return reportInvalid();
+        if (value.sequence <= lastSequence) return;
         lastSequence = value.sequence;
         const event = value;
         const payload = event.payload;
+        const step = progressStep(event.eventType, payload);
         const workspaceChat =
           event.eventType === "run.completed" &&
           typeof payload.workspaceChat === "object" &&
@@ -475,6 +528,11 @@ export function WorkspaceRunResult({
             )
           : [...new Set(selectedRetrievalEvidence.map((item) => item.traceId))];
         const workspaceTrace = parseWorkspaceTrace(workspaceChat?.trace);
+        const trace = workspaceChat?.trace;
+        const skipped =
+          trace && typeof trace === "object" && "omittedSteps" in trace
+            ? trace.omittedSteps
+            : null;
         const rawRecommendation = workspaceChat?.recommendation;
         let recommendation: WorkspaceChatRecommendation | null = null;
         if (
@@ -499,7 +557,19 @@ export function WorkspaceRunResult({
           const base = previous.key === runKey ? previous : current;
           return {
             ...base,
-            activityEvents: [...base.activityEvents, event].slice(-32),
+            activityEvents:
+              event.eventType === "output.delta"
+                ? base.activityEvents
+                : [...base.activityEvents, event].slice(-32),
+            steps: step ? [...base.steps, step].slice(-128) : base.steps,
+            omitted:
+              workspaceTrace.length &&
+              !base.steps.some((s) => s.tool) &&
+              typeof skipped === "number" &&
+              Number.isSafeInteger(skipped) &&
+              skipped > 0
+                ? skipped
+                : base.omitted + (step && base.steps.length >= 128 ? 1 : 0),
             recommendation: recommendation ?? base.recommendation,
             workspaceChatOutcome:
               workspaceChatOutcome ?? base.workspaceChatOutcome,
@@ -526,9 +596,15 @@ export function WorkspaceRunResult({
           };
         });
         const nextStatus =
-          typeof payload.status === "string" ? payload.status : null;
+          (event.eventType === "run.status" ||
+            event.eventType === "run.completed" ||
+            event.eventType === "run.failed") &&
+          typeof payload.status === "string"
+            ? payload.status
+            : null;
         const answerText =
           event.eventType === "run.completed" &&
+          (nextStatus === null || nextStatus === "succeeded") &&
           typeof payload.text === "string"
             ? formatAssistantTextForDisplay(
                 payload.text,
@@ -553,7 +629,10 @@ export function WorkspaceRunResult({
 
         setSnapshot((previous) => {
           const base = previous.key === runKey ? previous : current;
-          if (event.eventType === "run.completed") {
+          if (
+            event.eventType === "run.completed" &&
+            (nextStatus === null || nextStatus === "succeeded")
+          ) {
             return {
               ...base,
               status: nextStatus ?? "succeeded",
@@ -566,7 +645,9 @@ export function WorkspaceRunResult({
             return {
               ...base,
               status: nextStatus ?? "failed",
-              failed: nextStatus !== "interrupted_unknown",
+              failed:
+                nextStatus !== "interrupted_unknown" &&
+                nextStatus !== "canceled",
               errorCode:
                 typeof payload.errorCode === "string"
                   ? payload.errorCode
@@ -610,10 +691,7 @@ export function WorkspaceRunResult({
           closeAfterTerminal();
         }
       } catch {
-        setSnapshot((previous) => {
-          const base = previous.key === runKey ? previous : current;
-          return { ...base, connection: "reconnecting" };
-        });
+        reportInvalid();
       }
     };
 
@@ -638,18 +716,22 @@ export function WorkspaceRunResult({
       ? "warning"
       : "muted";
 
-  const latestWorkEvent = [...current.activityEvents]
-    .reverse()
-    .find((event) =>
-      ["agent.action", "tool.started", "tool.completed"].includes(
-        event.eventType,
-      ),
-    );
-  const latestWork =
-    latestWorkEvent &&
-    ["agent.action", "tool.started"].includes(latestWorkEvent.eventType)
-      ? describeRunActivity(latestWorkEvent, { providerLabel })
-      : null;
+  const steps =
+    current.steps.some((s) => s.tool) || !current.workspaceTrace.length
+      ? current.steps
+      : current.workspaceTrace.map(traceProgress);
+  const latest = steps.at(-1);
+  const lastFailure = [...steps].reverse().find((s) => s.state === "failed");
+  const activeLabel =
+    current.status === "cancel_requested"
+      ? "Permintaan berhenti sedang diproses"
+      : latest
+        ? latest.state === "start"
+          ? latest.label
+          : [latest.label, stepLabel(latest)].filter(Boolean).join(" • ")
+        : current.status === "queued"
+          ? "Menunggu giliran"
+          : "Menyiapkan jawaban";
   const chatAnswerLabel =
     current.workspaceChatOutcome === "clarification_required"
       ? "Klarifikasi Senopati"
@@ -662,14 +744,14 @@ export function WorkspaceRunResult({
   const optimizationSummary = [
     current.effectiveRetrievalStrategy
       ? (retrievalStrategyLabels[current.effectiveRetrievalStrategy] ??
-        current.effectiveRetrievalStrategy)
+        "Pencarian dokumen")
       : null,
     current.retrievalEvidenceStatus === "evidence_included"
       ? `${current.retrievalEvidence.length} kutipan`
       : null,
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(", ");
 
   if (chatPresentation) {
     return (
@@ -677,7 +759,13 @@ export function WorkspaceRunResult({
         className={styles.chatAnswer}
         aria-label={chatAnswerLabel}
         data-state={
-          current.failed ? "failed" : current.completed ? "complete" : "working"
+          current.failed
+            ? "failed"
+            : current.completed
+              ? "complete"
+              : terminal
+                ? "stopped"
+                : "working"
         }
       >
         <div className={styles.chatAnswerHeading}>
@@ -696,8 +784,8 @@ export function WorkspaceRunResult({
         </div>
         {current.workspaceChatOutcome === "no_change_recommended" ? (
           <p className="helper" role="status">
-            Senopati menilai prompt sudah memadai; prompt asli otomatis dikirim
-            ke {providerLabel}. Prompt ini belum dinilai pada contoh uji.
+            Senopati meneruskan pertanyaan asli ke {providerLabel} tanpa
+            perubahan. Belum diuji dengan contoh.
           </p>
         ) : null}
 
@@ -708,23 +796,31 @@ export function WorkspaceRunResult({
           </p>
         ) : null}
 
-        {current.workspaceTrace.length ? (
-          <details>
-            <summary>Jejak langkah ({current.workspaceTrace.length})</summary>
-            <ol>
-              {current.workspaceTrace.map((item) => (
-                <li key={item.step}>
-                  <strong>{item.name}</strong>
+        {current.invalidEvent ? (
+          <p className="helper" role="status">
+            Sebagian pembaruan tidak terbaca. Periksa aktivitas lengkap untuk
+            memastikan hasilnya.
+          </p>
+        ) : null}
+        {steps.length ? (
+          <details className={styles.steps}>
+            <summary>
+              Jejak langkah ({steps.length})
+              {lastFailure ? " • Ada langkah yang gagal" : ""}
+            </summary>
+            {current.omitted ? (
+              <p>
+                {current.omitted} langkah lain tersedia di aktivitas lengkap.
+              </p>
+            ) : null}
+            <ol aria-label="Langkah pengerjaan">
+              {steps.map((step, i) => (
+                <li key={i + current.omitted} data-state={step.state}>
                   <span>
-                    {" "}
-                    ({item.kind}, {item.status})
+                    {step.label}
+                    {step.tool ? <code>{step.tool}</code> : null}
                   </span>
-                  {formatTraceValues(item.input) ? (
-                    <div>Masuk: {formatTraceValues(item.input)}</div>
-                  ) : null}
-                  {formatTraceValues(item.output) ? (
-                    <div>Hasil: {formatTraceValues(item.output)}</div>
-                  ) : null}
+                  <small>{stepLabel(step)}</small>
                 </li>
               ))}
             </ol>
@@ -770,40 +866,40 @@ export function WorkspaceRunResult({
                   className={styles.chatGraphEvidence}
                   aria-label={
                     current.effectiveRetrievalStrategy === "graph"
-                      ? `Bukti GraphRAG yang disertakan ke ${providerLabel}`
-                      : `Bukti sumber yang disertakan ke ${providerLabel}`
+                      ? `Kutipan terkait untuk ${providerLabel}`
+                      : `Kutipan dokumen untuk ${providerLabel}`
                   }
                 >
                   <div>
                     <strong>
                       {current.effectiveRetrievalStrategy === "graph"
-                        ? `Bukti GraphRAG yang disertakan ke ${providerLabel}`
-                        : `Bukti sumber yang disertakan ke ${providerLabel}`}
+                        ? `Kutipan terkait untuk ${providerLabel}`
+                        : `Kutipan dokumen untuk ${providerLabel}`}
                     </strong>
                     <p>
-                      Diminta {current.retrievalStrategy ?? "tidak tersedia"}
-                      {current.effectiveRetrievalStrategy
-                        ? ` · dipakai ${current.effectiveRetrievalStrategy}`
-                        : " · rute aktual tidak tersedia"}
                       {current.retrievalReason
-                        ? ` · ${retrievalReasonLabel(current.retrievalReason)}`
-                        : ""}
-                      {current.graphSnapshotId
-                        ? ` · Snapshot ${current.graphSnapshotId}`
-                        : ""}
+                        ? retrievalReasonLabel(current.retrievalReason)
+                        : ""}{" "}
                       {current.retrievalEvidenceStatus === "evidence_included"
-                        ? ` · ${current.retrievalEvidence.length} kutipan sumber digunakan`
+                        ? `${current.retrievalEvidence.length} kutipan sumber digunakan`
                         : current.retrievalEvidenceStatus ===
                             "no_evidence_found"
-                          ? " · tidak ada kutipan yang cocok"
+                          ? "Tidak ada kutipan yang cocok."
                           : current.retrievalEvidenceStatus ===
                               "retrieval_not_run"
-                            ? " · pencarian belum dijalankan"
-                            : " · bukti tidak tersedia"}
+                            ? "Dokumen tidak ditelusuri."
+                            : "Kutipan tidak tersedia."}
                     </p>
                   </div>
-                  {current.retrievalTraceIds.length ? (
-                    <p>Trace: {current.retrievalTraceIds.join(", ")}</p>
+                  {current.graphSnapshotId ||
+                  current.retrievalTraceIds.length ? (
+                    <details>
+                      <summary>Referensi pencarian</summary>
+                      {current.graphSnapshotId ? (
+                        <p>Versi peta hubungan {current.graphSnapshotId}</p>
+                      ) : null}
+                      <p>{current.retrievalTraceIds.join(", ")}</p>
+                    </details>
                   ) : null}
                   {current.retrievalEvidence.length ? (
                     <ul>
@@ -812,16 +908,20 @@ export function WorkspaceRunResult({
                           <div className={styles.chatGraphEvidenceSource}>
                             <strong>{evidence.documentName}</strong>
                             <span>
-                              {evidence.kind === "graph" ? "GraphRAG" : "RAG"} ·
-                              Izin berbagi terverifikasi · Versi{" "}
-                              {evidence.documentVersion} ·{" "}
-                              {evidence.documentVersionId}
+                              Versi {evidence.documentVersion}. Izin berbagi
+                              sudah diperiksa.
                             </span>
-                            <span>Checksum {evidence.sourceChecksum}</span>
-                            {evidence.chunkId ? (
-                              <span>Chunk {evidence.chunkId}</span>
-                            ) : null}
-                            <span>Trace {evidence.traceId}</span>
+                            <details>
+                              <summary>Identitas sumber</summary>
+                              <span>Versi {evidence.documentVersionId}</span>
+                              <span>
+                                Sidik berkas {evidence.sourceChecksum}
+                              </span>
+                              {evidence.chunkId ? (
+                                <span>Bagian {evidence.chunkId}</span>
+                              ) : null}
+                              <span>Pencarian {evidence.traceId}</span>
+                            </details>
                           </div>
                           <blockquote>{evidence.quote}</blockquote>
                         </li>
@@ -842,7 +942,7 @@ export function WorkspaceRunResult({
             />
           ) : (
             <p className="helper" role="status">
-              Run selesai, tetapi belum ada teks jawaban.
+              Proses selesai tanpa jawaban tertulis. Periksa aktivitas lengkap.
             </p>
           )
         ) : current.completed ? (
@@ -857,49 +957,48 @@ export function WorkspaceRunResult({
         ) : current.failed || current.status === "failed" ? (
           <div>
             <p className="error-message" role="status">
-              Saya belum dapat menyelesaikan jawaban ini. Coba lagi setelah
-              memeriksa koneksi provider.
+              Saya belum dapat menyelesaikan jawaban ini.{" "}
+              {lastFailure
+                ? `Langkah yang gagal adalah “${lastFailure.label}”.`
+                : "Periksa aktivitas lengkap sebelum mencoba lagi."}
             </p>
           </div>
         ) : current.status.startsWith("paused_") ? (
           <p className="helper" role="status">
-            Provider memerlukan tindakan sebelum dapat menjawab. Periksa
-            pengaturan koneksi.
+            {current.status === "paused_quota"
+              ? "Batas penggunaan tercapai. Periksa kuota sebelum melanjutkan."
+              : current.status === "paused_awaiting_user"
+                ? "Jawab pertanyaan klarifikasi untuk melanjutkan."
+                : "Proses dijeda. Periksa pengaturan koneksi untuk melanjutkan."}
+          </p>
+        ) : current.status === "canceled" ? (
+          <p className="helper" role="status">
+            Permintaan dibatalkan.
           </p>
         ) : current.connection === "reconnecting" ? (
           <p className="helper" role="status">
-            Koneksi jawaban terputus. Sedang menyambungkan kembali…
+            Koneksi terputus. Sedang menyambungkan kembali.
           </p>
-        ) : current.connection === "closed" && terminal ? (
+        ) : current.connection === "closed" || terminal ? (
           <p className="helper" role="status">
-            Jawaban belum tersedia. Buka aktivitas untuk memeriksa statusnya.
-          </p>
-        ) : current.status === "queued" ? (
-          <p
-            className={styles.chatAnswerPending}
-            role="status"
-            aria-live="polite"
-          >
-            Menunggu giliran…
-            <PendingDots />
+            Pembaruan berhenti. Buka aktivitas lengkap untuk memeriksa hasilnya.
           </p>
         ) : (
-          <p
+          <div
             className={styles.chatAnswerPending}
             role="status"
             aria-live="polite"
+            aria-atomic="true"
           >
-            Sedang menyiapkan jawaban…
             <PendingDots />
-          </p>
-        )}
-
-        {latestWork && !terminal ? (
-          <div className={styles.chatActionSummary}>
-            <strong>{latestWork.title}</strong>
-            <p>{latestWork.summary}</p>
+            <span>
+              {activeLabel}
+              {latest?.tool && current.status !== "cancel_requested" ? (
+                <code className={styles.activeTool}>{latest.tool}</code>
+              ) : null}
+            </span>
           </div>
-        ) : null}
+        )}
 
         <RunTokenBreakdown
           projectId={projectId}
@@ -913,7 +1012,7 @@ export function WorkspaceRunResult({
             <div className={styles.activityContent}>
               {current.errorCode ? (
                 <section className={styles.failureDetails}>
-                  <h3>Detail kegagalan</h3>
+                  <h3>Kode untuk bantuan</h3>
                   <code>{current.errorCode}</code>
                 </section>
               ) : null}
@@ -922,7 +1021,6 @@ export function WorkspaceRunResult({
                   events={current.activityEvents}
                   context={{ providerLabel }}
                   label="Aktivitas percakapan"
-                  maxEvents={8}
                 />
               ) : null}
             </div>
@@ -939,7 +1037,7 @@ export function WorkspaceRunResult({
           >
             Lihat aktivitas lengkap
           </Link>
-          {needsAttention && current.status.startsWith("paused_") ? (
+          {needsAttention && current.status === "paused_auth_required" ? (
             <Link className="workspace-result-link" href="/settings">
               Periksa koneksi
             </Link>
@@ -962,7 +1060,7 @@ export function WorkspaceRunResult({
             <CardTitle>Jawaban {providerLabel}</CardTitle>
           </div>
           <CardDescription>
-            Status dan hasil berasal dari run yang tersimpan.
+            Status dan jawaban diambil dari riwayat permintaan ini.
           </CardDescription>
         </div>
         <Badge variant={badgeVariant}>{label}</Badge>
@@ -980,7 +1078,7 @@ export function WorkspaceRunResult({
             </div>
           ) : (
             <p className="helper" role="status">
-              Run selesai, tetapi tidak ada teks jawaban yang diterima.
+              Proses selesai tanpa jawaban tertulis.
             </p>
           )
         ) : current.completed ? (
@@ -989,32 +1087,32 @@ export function WorkspaceRunResult({
           </p>
         ) : current.status === "interrupted_unknown" ? (
           <p className="error-message" role="status">
-            Run terhenti sebelum hasil remote dapat dipastikan. Periksa detail
-            run sebelum mencoba lagi.
+            Koneksi terputus sebelum jawaban dapat dipastikan. Periksa aktivitas
+            sebelum mencoba lagi.
           </p>
         ) : current.failed || current.status === "failed" ? (
           <div>
             <p className="error-message" role="status">
-              Run gagal. Periksa status di detail run sebelum mencoba lagi.
+              Proses gagal. Periksa aktivitas lengkap sebelum mencoba lagi.
             </p>
           </div>
         ) : current.status.startsWith("paused_") ? (
           <p className="helper" role="status">
-            {providerLabel} memerlukan tindakan sebelum run dapat berjalan.
-            Periksa koneksi provider atau detail run.
+            Proses dijeda. Periksa koneksi ke {providerLabel} atau buka
+            aktivitas lengkap.
           </p>
         ) : current.connection === "reconnecting" ? (
           <p className="helper" role="status">
-            Koneksi hasil terputus. Sedang mencoba memuat jawaban kembali…
+            Koneksi hasil terputus. Sedang mencoba memuat jawaban kembali.
           </p>
         ) : current.connection === "closed" && terminal ? (
           <p className="helper" role="status">
-            Run selesai, tetapi jawabannya tidak tersedia. Buka detail run untuk
-            memeriksa statusnya.
+            Run selesai, tetapi jawabannya tidak tersedia. Buka aktivitas
+            lengkap untuk memeriksa statusnya.
           </p>
         ) : current.status === "queued" ? (
           <p className="helper" role="status" aria-live="polite">
-            Run dibuat. Menunggu {providerLabel} mulai menjawab
+            Menunggu {providerLabel} mulai menjawab
           </p>
         ) : (
           <p className="helper" role="status" aria-live="polite">
@@ -1033,7 +1131,7 @@ export function WorkspaceRunResult({
             <div className={styles.activityContent}>
               {current.errorCode ? (
                 <section className={styles.failureDetails}>
-                  <h3>Detail kegagalan</h3>
+                  <h3>Kode untuk bantuan</h3>
                   <code>{current.errorCode}</code>
                 </section>
               ) : null}
@@ -1058,7 +1156,7 @@ export function WorkspaceRunResult({
             className="workspace-result-link"
             href={`/runs?run=${encodeURIComponent(runId)}&project=${encodeURIComponent(projectId)}`}
           >
-            Buka detail run
+            Buka aktivitas lengkap
           </Link>
         </div>
       </CardContent>

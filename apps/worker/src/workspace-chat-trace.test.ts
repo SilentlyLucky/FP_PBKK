@@ -87,6 +87,31 @@ describe("workspace chat trace", () => {
     expect(retry).toMatchObject({ kind: "retry", status: "failed" });
   });
 
+  it("keeps a safe record of preparation and fallback without raw input", () => {
+    expect(traceKindForTool("search_graph_entities")).toBe("retrieve");
+    const step = traceStepForEvent(
+      "agent.action",
+      {
+        phase: "knowledge_retrieval",
+        strategyUsed: "hybrid",
+        query: "private",
+        evidenceCount: 2,
+      },
+      1,
+    );
+    expect(step?.output).toEqual({ strategyUsed: "hybrid", evidenceCount: 2 });
+    expect(
+      traceStepForEvent("agent.action", { phase: "graph_fallback" }, 2)?.name,
+    ).toBe("graph_fallback");
+    expect(
+      traceStepForEvent(
+        "tool.completed",
+        { toolName: "get_source", resultSummary: { status: "failed" } },
+        3,
+      )?.status,
+    ).toBe("failed");
+  });
+
   it("ignores events that are not part of the step trace", () => {
     expect(
       traceStepForEvent("usage.snapshot", { usage: { inputTokens: 10 } }, 1),

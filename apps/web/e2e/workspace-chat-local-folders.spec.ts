@@ -1139,7 +1139,9 @@ test("Workspace result shows the collapsed step trace of the run", async ({
   await expect(summary).toBeVisible();
   await summary.click();
   await expect(page.getByText("search_knowledge").first()).toBeVisible();
-  await expect(page.getByText("optimizer_decision").first()).toBeVisible();
+  await expect(
+    page.getByText("Menggunakan pertanyaan asli").first(),
+  ).toBeVisible();
   expect(fixture.unexpectedRequests).toEqual([]);
 });
 
@@ -1213,7 +1215,7 @@ test("Workspace shows the two source-versioned GraphRAG quotes carried to Codex"
     .filter({ hasText: "Dioptimasi Senopati" })
     .click();
   const evidencePanel = page.getByRole("region", {
-    name: "Bukti GraphRAG yang disertakan ke Codex",
+    name: "Kutipan terkait untuk Codex",
   });
   await expect(evidencePanel).toBeVisible();
   await expect(evidencePanel).toContainText(graphSnapshotId);
@@ -1313,7 +1315,7 @@ test("provider failure, empty output, no-op, and an executed candidate stay dist
 
   await send("Kedua");
   await expect(
-    page.getByText("Run selesai, tetapi belum ada teks jawaban."),
+    page.getByText("Proses selesai tanpa jawaban tertulis."),
   ).toBeVisible();
   await expect(page.getByText("Gagal", { exact: true })).toHaveCount(1);
 
@@ -1321,7 +1323,7 @@ test("provider failure, empty output, no-op, and an executed candidate stay dist
   await expect(page.getByText("Halo kembali.", { exact: true })).toBeVisible();
   await expect(
     page.getByText(
-      "Senopati menilai prompt sudah memadai; prompt asli otomatis dikirim ke Codex.",
+      "Senopati meneruskan pertanyaan asli ke Codex tanpa perubahan.",
     ),
   ).toBeVisible();
   await expect(
@@ -1692,4 +1694,108 @@ test("remote or untrusted deployments show folder chooser as unavailable", async
   ).toBeDisabled();
   expect(fixture.registrationWrites).toEqual([]);
   expect(fixture.unexpectedRequests).toEqual([]);
+});
+
+test("chat shows live tools, recovery and interrupted updates on a narrow screen", async ({
+  page,
+}, testInfo) => {
+  await installWorkspaceFixtures(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    const Native = window.EventSource;
+    class Feed extends EventTarget {
+      static CLOSED = 2;
+      readyState = 1;
+      onerror: (() => void) | null = null;
+      onopen: (() => void) | null = null;
+      constructor(url: string) {
+        super();
+        if (!String(url).includes("/runs/workspace-chat-run-"))
+          return new Native(url) as unknown as Feed;
+        Object.assign(window, { testFeed: this });
+        queueMicrotask(() => this.onopen?.());
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    window.EventSource = Feed as unknown as typeof EventSource;
+  });
+  await page.goto("/workspace");
+  await page
+    .getByRole("textbox", { name: "Pesan" })
+    .fill("Periksa dokumen untuk saya");
+  await page.getByRole("button", { name: "Kirim pesan", exact: true }).click();
+  await page.waitForFunction(() => "testFeed" in window);
+  async function send(
+    sequence: number,
+    eventType: string,
+    payload: Record<string, unknown>,
+  ) {
+    await page.evaluate(
+      ({ sequence, eventType, payload }) => {
+        const feed = (window as unknown as { testFeed: EventSource }).testFeed;
+        feed.dispatchEvent(
+          new MessageEvent(eventType, {
+            data: JSON.stringify(
+              eventType === "run.stream.ended"
+                ? payload
+                : { sequence, eventType, payload },
+            ),
+          }),
+        );
+      },
+      { sequence, eventType, payload },
+    );
+  }
+  await send(1, "run.status", { status: "running" });
+  await send(2, "agent.action", { phase: "optimizer_decision" });
+  const live = page.locator('[role="status"][aria-atomic="true"]');
+  await expect(live).toHaveText("Menentukan langkah berikutnya");
+  await send(3, "tool.started", { toolName: "search_knowledge" });
+  await expect(live).toContainText("Mencari informasi di dokumen");
+  await page.getByText("Jejak langkah (2)").click();
+  const list = page.getByRole("list", { name: "Langkah pengerjaan" });
+  await expect(list).toContainText("search_knowledge");
+  await send(3, "tool.started", { toolName: "search_knowledge" });
+  await expect(list.locator("li")).toHaveCount(2);
+  await send(4, "tool.completed", {
+    toolName: "search_knowledge",
+    resultSummary: { resultCount: 2 },
+  });
+  await expect(live).toContainText("2 hasil");
+  await send(5, "tool.started", { toolName: "get_source" });
+  await expect(live).toContainText("Membaca bagian dokumen");
+  await expect(list).toContainText("get_source");
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  await expect(live).toContainText("get_source");
+  // Exclude the Next dev launcher from UX captures only.
+  await page.screenshot({
+    path: testInfo.outputPath("progress-mobile.png"),
+    style: "nextjs-portal { display:none !important }",
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({
+    path: testInfo.outputPath("progress-desktop.png"),
+    style: "nextjs-portal { display:none !important }",
+  });
+  await send(6, "tool.completed", {
+    toolName: "get_source",
+    resultSummary: { executionStatus: "failed" },
+  });
+  await expect(live).toContainText("Gagal");
+  await page.evaluate(() => {
+    const feed = (window as unknown as { testFeed: EventSource }).testFeed;
+    feed.dispatchEvent(new MessageEvent("agent.action", { data: "invalid" }));
+    feed.onerror?.(new Event("error"));
+  });
+  await expect(
+    page.getByText(/Sebagian pembaruan tidak terbaca/),
+  ).toBeVisible();
+  await expect(page.getByText(/Sedang menyambungkan kembali/)).toBeVisible();
+  await send(7, "run.stream.ended", { status: "failed" });
+  await expect(page.getByText(/Langkah yang gagal/)).toBeVisible();
+  await expect(live).toHaveCount(0);
 });

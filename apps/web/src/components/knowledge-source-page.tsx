@@ -302,7 +302,7 @@ export function KnowledgeSourcePageControls({
   return (
     <>
       <div className="field">
-        <label htmlFor={`${idPrefix}-search`}>Cari sumber knowledge</label>
+        <label htmlFor={`${idPrefix}-search`}>Cari sumber</label>
         <input
           id={`${idPrefix}-search`}
           className="input"

@@ -126,6 +126,61 @@ async function installOfflineWorkspaceFixtures(
     }
 
     const projectPath = `/api/projects/${projectId}`;
+    if (path === `${projectPath}/optimizer` && method === "GET") {
+      const model = "offline-fixture-model";
+      const provider = "campus_gateway";
+      return jsonResponse(route, {
+        selection: { model, provider },
+        providers: [
+          {
+            provider,
+            label: "Senopati",
+            configured: true,
+            modelListConfigured: true,
+            models: [model],
+            defaultModel: model,
+          },
+        ],
+        connection: {
+          id: "offline-connection",
+          provider,
+          requestedModel: model,
+          connectionStatus:
+            fixtures.state.mode === "ready" &&
+            fixtures.state.projectScopedCodexVerified
+              ? "verified"
+              : "configured_unverified",
+          checkedAt: null,
+        },
+      });
+    }
+    if (path === `${projectPath}/knowledge/sources` && method === "GET") {
+      fixtures.knowledgeRequests++;
+      if (
+        fixtures.knowledgeRequests === fixtures.state.knowledgeFailureOnRequest
+      )
+        return jsonResponse(
+          route,
+          { error: "OFFLINE_CONSENT_REFRESH_FAILED" },
+          503,
+        );
+      const sources = fixtures.state.sourceRows;
+      return jsonResponse(route, {
+        projectId,
+        sources,
+        page: 1,
+        pageSize: 20,
+        total: sources.length,
+        totalPages: sources.length ? 1 : 0,
+        projectTotal: sources.length,
+      });
+    }
+    if (
+      path.startsWith(`${projectPath}/runs/`) &&
+      path.endsWith("/usage") &&
+      method === "GET"
+    )
+      return jsonResponse(route, { steps: [], totals: { calls: 0 } });
     const conversationCollectionPath = `${projectPath}/workspace/conversations`;
     if (path === conversationCollectionPath && method === "GET") {
       return jsonResponse(route, { conversations: storedConversations });
@@ -161,7 +216,6 @@ async function installOfflineWorkspaceFixtures(
       return jsonResponse(route, { deleted: true });
     }
     if (path === `${projectPath}/knowledge` && method === "GET") {
-      fixtures.knowledgeRequests += 1;
       if (
         fixtures.state.knowledgeFailureOnRequest === fixtures.knowledgeRequests
       ) {
@@ -349,8 +403,8 @@ test("loads provider status for the selected project", async ({ page }) => {
   ).toBeVisible();
   await expect.poll(() => fixtures.providerProjectIds).toContain(projectId);
   await expect(
-    page.getByRole("link", { name: "Status target Codex" }),
-  ).toContainText("Codex target siap");
+    page.getByRole("link", { name: "Status model utama Codex" }),
+  ).toContainText("Codex siap");
   expect(fixtures.unexpectedApiRequests).toEqual([]);
 });
 
@@ -380,19 +434,15 @@ test("serializes follow-ups, offers cancellation, and keeps one new conversation
   await composer.fill("Pertanyaan pertama fixture.");
   await sendButton.click();
   await expect(
-    page.getByText(
-      /follow-up ditahan agar konteks percakapan tetap berurutan/i,
-    ),
+    page.getByText(/Pesan berikutnya bisa dikirim setelah jawaban selesai/i),
   ).toBeVisible();
   await expect(sendButton).toBeDisabled();
   await composer.fill("Pertanyaan lanjutan fixture.");
   await expect.poll(() => fixtures.runRequests.length).toBe(1);
 
-  await page.getByRole("button", { name: "Batalkan run" }).click();
+  await page.getByRole("button", { name: "Batalkan permintaan" }).click();
   await expect(
-    page.getByText(
-      /follow-up ditahan agar konteks percakapan tetap berurutan/i,
-    ),
+    page.getByText(/Pesan berikutnya bisa dikirim setelah jawaban selesai/i),
   ).toHaveCount(0);
   await expect(page.getByText("Dibatalkan", { exact: true })).toBeVisible();
   await expect(composer).toHaveValue("Pertanyaan lanjutan fixture.");
@@ -490,7 +540,7 @@ test("keeps an uncertain run creation blocked until the same idempotent run is f
   await page.getByRole("button", { name: "Kirim pesan" }).click();
   await expect.poll(() => fixtures.runRequests.length).toBe(1);
   const reconcile = page.getByRole("button", {
-    name: "Periksa atau temukan run",
+    name: "Periksa status pesan",
   });
   await expect(reconcile).toBeVisible();
   await expect(
@@ -514,9 +564,7 @@ test("keeps an uncertain run creation blocked until the same idempotent run is f
   await reconcile.click();
   await expect(reconcile).toHaveCount(0);
   await expect(
-    page.getByText(
-      /follow-up ditahan agar konteks percakapan tetap berurutan/i,
-    ),
+    page.getByText(/Pesan berikutnya bisa dikirim setelah jawaban selesai/i),
   ).toBeVisible();
   expect(fixtures.runRequests).toHaveLength(1);
   expect(fixtures.unexpectedApiRequests).toEqual([]);
@@ -530,14 +578,14 @@ test("blocks source egress after a failed consent refresh and allows an explicit
     knowledgeFailureOnRequest: 2,
     sourceRows: [
       {
-        id: "source-offline-fixture",
+        id: "2c6143c7-0ad8-41fb-9efb-79b9d836dcda",
         displayName: "Kebijakan offline",
         sourceKind: "paste",
         permission: "campus_indexer_allowed",
         deleted: false,
         eligible: true,
         version: 1,
-        versionId: "source-version-1",
+        versionId: "8e2238aa-90d0-4eca-9399-8785fa7d74ab",
         extractStatus: "ready",
         chunkCount: 1,
       },
@@ -561,7 +609,7 @@ test("blocks source egress after a failed consent refresh and allows an explicit
     }),
   ).toBeVisible();
   await expect(
-    page.getByText("Kebijakan offline", { exact: true }),
+    page.getByRole("status").getByText("Kebijakan offline", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Hapus pilihan bermasalah" }),
@@ -604,12 +652,14 @@ test("shows honest empty-project and disconnected-provider states", async ({
   await expect(
     page
       .getByRole("status")
-      .getByText("Hubungkan Senopati dan Codex untuk mulai."),
+      .getByText("Siapkan model optimasi dan Codex untuk mulai."),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Kirim pesan" }),
   ).toBeDisabled();
-  await expect(page.getByRole("link", { name: "Atur Senopati" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Atur model optimasi" }),
+  ).toBeVisible();
   expect(fixtures.unexpectedApiRequests).toEqual([]);
 });
 

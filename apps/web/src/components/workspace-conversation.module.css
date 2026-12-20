@@ -532,6 +532,14 @@
   padding: 12px 20px;
 }
 
+.runGate[data-busy="true"] {
+  background: transparent;
+  padding-block: 6px;
+}
+.runGate[data-busy="true"] p {
+  color: var(--muted-foreground);
+}
+
 .runGate p {
   min-width: 0;
   flex: 1;
@@ -1188,7 +1196,40 @@
   }
 
   .composerBar {
-    flex-wrap: nowrap;
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    column-gap: 6px;
+  }
+  .composerBar > :nth-child(2) {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+  .composerBar select {
+    max-width: 100%;
+    width: 100%;
+  }
+  .sendButton {
+    grid-area: 1 / 3;
+  }
+  .composerSpacer {
+    display: none;
+  }
+  .composerBar .pill {
+    grid-area: 2 / 1 / 3 / 4;
+    justify-self: start;
+    max-width: 36%;
+    min-width: 0;
+  }
+  .composerBar .pillWide {
+    justify-self: end;
+    max-width: 62%;
+  }
+  .pillFace svg {
+    flex-shrink: 0;
+  }
+  .pillName {
+    display: none;
   }
 
   .pill {
