@@ -84,7 +84,7 @@ describe("run activity presentation", () => {
     });
 
     expect(activity).toMatchObject({
-      provider: "Senopati",
+      provider: "Gateway kampus",
       model: "qwen3:14b",
     });
     expect(
@@ -282,7 +282,7 @@ describe("run activity presentation", () => {
       payload: {
         mode: "prompt_optimization",
         phase: "decision",
-        provider: "campus_gateway",
+        provider: "vllm_local",
         model: "senopati-optimizer",
         turn: 2,
         selectedTools: ["search_knowledge", "get_graph_evidence"],
@@ -491,7 +491,7 @@ describe("run activity presentation", () => {
       title: "Mengekstrak graf sumber",
       toolName: "campus_graph_extraction",
       toolState: "started",
-      provider: "Senopati",
+      provider: "Gateway kampus",
     });
     expect(started.details).toContainEqual({ label: "Tahap", value: "repair" });
     expect(started.details).toContainEqual({ label: "Percobaan", value: "2" });
