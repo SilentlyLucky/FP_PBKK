@@ -190,7 +190,15 @@ export const ChatCompletionRequestSchema = z.strictObject({
   // Optional decoding controls. Only the vLLM provider sends them; other
   // providers ignore them, so callers must not rely on them elsewhere.
   temperature: z.number().min(0).max(2).optional(),
+  topP: z.number().gt(0).max(1).optional(),
+  topK: z.number().int().min(1).max(200).optional(),
+  presencePenalty: z.number().min(-2).max(2).optional(),
+  seed: z.number().int().min(0).max(2_147_483_647).optional(),
   jsonSchema: z.record(z.string(), z.unknown()).optional(),
+  jsonSchemaName: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/u)
+    .optional(),
 });
 
 export const ProviderCompletionSchema = z.strictObject({

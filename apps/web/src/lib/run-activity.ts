@@ -358,6 +358,40 @@ const optimizationOutcomes = [
   "candidate_rejected",
 ] as const;
 const subjects = ["baseline", "candidate"] as const;
+const taskRoutes = [
+  "chat",
+  "math",
+  "code",
+  "doc_qa",
+  "doc_relational",
+] as const;
+
+function taskRouteLabel(value: unknown): string | null {
+  switch (value) {
+    case "math":
+      return "Matematika";
+    case "code":
+      return "Kode";
+    case "doc_qa":
+      return "Pertanyaan dokumen";
+    case "doc_relational":
+      return "Hubungan antar dokumen";
+    case "chat":
+      return "Percakapan";
+    default:
+      return null;
+  }
+}
+
+function difficultyLabel(value: unknown): string | null {
+  return value === "easy"
+    ? "Mudah"
+    : value === "medium"
+      ? "Sedang"
+      : value === "hard"
+        ? "Sulit"
+        : null;
+}
 const sources = ["user", "generated"] as const;
 const completenessValues = ["complete", "partial", "unknown"] as const;
 const effortValues = [
@@ -475,6 +509,7 @@ function projectWorkspaceChatProvenance(
     artifact?.format === "promptlab-workspace-target-input-v1" &&
     typeof artifact.targetInput === "string";
   const outcome = allowedValue(workspaceChat.outcome, [
+    "answered",
     "clarification_required",
     "no_change_recommended",
     "optimized_prompt_executed",
@@ -668,6 +703,33 @@ export function projectRunActivityPayload(
     retrievalStrategies,
   );
   if (retrievalStrategy) projected.retrievalStrategy = retrievalStrategy;
+  if (phase === "task_spec" || phase === "answering") {
+    const route = allowedValue(payload.route, taskRoutes);
+    if (route) projected.route = route;
+  }
+  if (phase === "answering" && typeof payload.thinking === "boolean")
+    projected.thinking = payload.thinking;
+  if (phase === "task_spec") {
+    const specSource = allowedValue(payload.specSource, [
+      "model",
+      "fallback",
+    ] as const);
+    if (specSource) projected.specSource = specSource;
+    const difficulty = allowedValue(payload.difficulty, [
+      "easy",
+      "medium",
+      "hard",
+    ] as const);
+    if (difficulty) projected.difficulty = difficulty;
+    if (typeof payload.needsDocuments === "boolean")
+      projected.needsDocuments = payload.needsDocuments;
+    for (const key of ["givenCount", "searchQueryCount"]) {
+      const count = safeCount(payload[key]);
+      if (count !== null) projected[key] = count;
+    }
+    if (typeof payload.task === "string" && payload.task.trim())
+      projected.task = payload.task.trim().slice(0, 600);
+  }
   if (phase === "knowledge_retrieval") {
     const strategyRequested = allowedValue(
       payload.strategyRequested,
@@ -1559,9 +1621,45 @@ export function describeRunActivity(
           title = "Memeriksa permintaan";
           summary = "Senopati memeriksa pertanyaan dan sumber yang Anda pilih.";
           break;
+        case "pahami":
+          title = "Memahami permintaan";
+          summary =
+            "Senopati membaca pesan dan menyusun spesifikasi tugas sebelum menjawab.";
+          break;
+        case "task_spec": {
+          title =
+            payload.specSource === "fallback"
+              ? "Spesifikasi tugas (jalur aman)"
+              : "Spesifikasi tugas";
+          summary =
+            typeof payload.task === "string"
+              ? payload.task
+              : "Spesifikasi tugas tersusun.";
+          details.push(detail("Jenis tugas", taskRouteLabel(payload.route)));
+          details.push(
+            detail("Tingkat kesulitan", difficultyLabel(payload.difficulty)),
+          );
+          if (typeof payload.needsDocuments === "boolean")
+            details.push(
+              detail(
+                "Sumber",
+                payload.needsDocuments
+                  ? `Dicari (${countLabel(payload.searchQueryCount) ?? "0"} kueri)`
+                  : "Tidak perlu",
+              ),
+            );
+          const givenCount = countLabel(payload.givenCount);
+          if (givenCount !== null && givenCount !== "0")
+            details.push(detail("Data diketahui", givenCount));
+          break;
+        }
         case "answering":
           title = "Menyusun jawaban";
-          summary = "Permintaan sudah diteruskan ke model.";
+          summary =
+            payload.thinking === true
+              ? "Senopati menjawab dengan thinking penuh."
+              : "Senopati menyusun jawaban.";
+          details.push(detail("Jenis tugas", taskRouteLabel(payload.route)));
           break;
         case "optimizer_decision":
         case "senopati_decision":

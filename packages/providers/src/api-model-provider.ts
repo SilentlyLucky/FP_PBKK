@@ -524,12 +524,18 @@ function buildRequest(
         ...(request.temperature !== undefined
           ? { temperature: request.temperature }
           : {}),
+        ...(request.topP !== undefined ? { top_p: request.topP } : {}),
+        ...(request.topK !== undefined ? { top_k: request.topK } : {}),
+        ...(request.presencePenalty !== undefined
+          ? { presence_penalty: request.presencePenalty }
+          : {}),
+        ...(request.seed !== undefined ? { seed: request.seed } : {}),
         ...(request.jsonSchema
           ? {
               response_format: {
                 type: "json_schema",
                 json_schema: {
-                  name: "workspace_planner_action",
+                  name: request.jsonSchemaName ?? "workspace_planner_action",
                   schema: request.jsonSchema,
                   strict: true,
                 },
