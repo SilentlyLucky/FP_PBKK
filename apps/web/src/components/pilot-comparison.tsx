@@ -409,7 +409,6 @@ export function PilotComparison() {
 
   return (
     <section className={s.section} aria-label="Hasil pilot">
-      <div className="report-label">SENOPATI / QWEN3.5-9B / PILOT 0B</div>
       <div className={s.head}>
         <h1 className="report-title">Perbandingan performa</h1>
         <div className={s.actions}>
