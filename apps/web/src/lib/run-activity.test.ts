@@ -655,10 +655,9 @@ describe("run activity presentation", () => {
     expect(activity.summary).toBe(
       "Input: 1.200 dilaporkan token · output: 47 estimasi token.",
     );
-    expect(activity.details).toContainEqual({
-      label: "Cache dibaca",
-      value: "tidak tersedia token",
-    });
+    expect(activity.details.map((item) => item.label)).not.toContain(
+      "Cache dibaca",
+    );
     expect(activity.provider).toBe("Codex");
     expect(activity.model).toBe("gpt-6-codex");
     expect(JSON.stringify(activity)).not.toContain("private provider payload");

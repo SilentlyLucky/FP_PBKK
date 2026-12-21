@@ -513,8 +513,6 @@ function formatUsage(usage: UsageSnapshot): string {
   return [
     "Input " + formatMetric(usage.inputTokens),
     "output " + formatMetric(usage.outputTokens),
-    "cache read " + formatMetric(usage.cacheReadTokens),
-    "cache write " + formatMetric(usage.cacheWriteTokens),
     "kelengkapan " + usage.completeness,
   ].join(" · ");
 }

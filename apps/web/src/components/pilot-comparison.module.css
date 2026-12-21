@@ -509,6 +509,9 @@
 
 /* Pratinjau tabel gaya spreadsheet */
 .dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
   width: min(96vw, 1180px);
   max-height: 90vh;
   padding: 18px 20px;

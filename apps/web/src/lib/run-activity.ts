@@ -2079,8 +2079,6 @@ export function describeRunActivity(
       for (const [key, label] of [
         ["inputTokens", "Input"],
         ["outputTokens", "Output"],
-        ["cacheReadTokens", "Cache dibaca"],
-        ["cacheWriteTokens", "Cache ditulis"],
       ] as const) {
         const metric = usageMetricLabel(usage[key]);
         details.push(detail(label, `${metric} token`));
