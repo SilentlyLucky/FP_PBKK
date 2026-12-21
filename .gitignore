@@ -11,7 +11,6 @@ test-results/
 !.env.container.example
 !.env.example
 # Per-machine writable workspace mount and project UUID.
-compose.workspace.yaml
 .local/
 *.log
 docs/design/mockups
