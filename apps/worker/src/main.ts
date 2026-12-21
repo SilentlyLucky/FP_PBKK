@@ -2503,6 +2503,16 @@ async function executeRun(raw: unknown): Promise<void> {
                     queries: [query],
                     found,
                     strategy: effectiveRetrievalStrategy,
+                    requestedStrategy: requestedRetrievalStrategy,
+                    fallbackReason: attempts.at(-1)?.fallbackReason ?? null,
+                    sources: attempts.flatMap((item) =>
+                      item.retrieval.evidence.map((evidence) => ({
+                        name: evidence.documentName,
+                        page: evidence.pageNumber,
+                        kind: evidence.kind,
+                        quote: evidence.quote,
+                      })),
+                    ),
                   });
                   await appendWorkspaceChatEvent("agent.action", {
                     phase: "knowledge_retrieval",

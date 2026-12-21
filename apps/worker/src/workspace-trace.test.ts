@@ -68,6 +68,34 @@ describe("TraceRecorder", () => {
     });
   });
 
+  it("pencarian bukti menyebut dokumen, halaman, dan metodenya", async () => {
+    const trace = new TraceRecorder();
+    await trace.retrieve({
+      queries: ["batas SKS"],
+      found: 2,
+      strategy: "hybrid",
+      requestedStrategy: "graph",
+      fallbackReason: "graf belum siap",
+      sources: [
+        {
+          name: "Panduan Akademik.pdf",
+          page: 12,
+          kind: "chunk",
+          quote: "Maksimum 24 SKS",
+        },
+        { name: "Peraturan Rektor.pdf", page: null, kind: "graph", quote: "" },
+      ],
+    });
+    const step = trace.steps[0];
+    expect(step?.output).toContain("2 bukti dari 2 dokumen");
+    expect(step?.output).toContain(
+      'Panduan Akademik.pdf, hal. 12 (potongan teks): "Maksimum 24 SKS"',
+    );
+    expect(step?.output).toContain("Peraturan Rektor.pdf (relasi graf)");
+    expect(step?.process).toContain("hybrid (leksikal + GraphRAG)");
+    expect(step?.process).toContain("beralih karena graf belum siap");
+  });
+
   it("verifikasi menampilkan suara tiap percobaan", async () => {
     const trace = new TraceRecorder();
     await trace.event("math_verdict", {
@@ -82,7 +110,7 @@ describe("TraceRecorder", () => {
     });
     expect(trace.steps[0]).toMatchObject({
       kind: "verify",
-      input: "A=681, B=681",
+      input: "Jawab langsung=681, TIR=681",
       decision: { choice: "Terverifikasi" },
     });
   });
