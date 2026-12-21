@@ -1,4 +1,5 @@
 import katex from "katex";
+import "katex/dist/katex.min.css";
 import { useMemo } from "react";
 export default function Formula({
   expression,
@@ -10,7 +11,8 @@ export default function Formula({
   const markup = useMemo(() => {
     try {
       return katex.renderToString(expression, {
-        output: "mathml",
+        // HTML untuk tampilan yang sama di semua peramban, MathML untuk pembaca layar.
+        output: "htmlAndMathml",
         displayMode: display,
         trust: false,
         maxExpand: 500,
@@ -22,12 +24,10 @@ export default function Formula({
     }
   }, [expression, display]);
   return markup ? (
-    <span
-      aria-label={expression}
-      role="math"
-      dangerouslySetInnerHTML={{ __html: markup }}
-    />
+    <span dangerouslySetInnerHTML={{ __html: markup }} />
   ) : (
-    <code>{expression}</code>
+    <code title="Rumus tidak dapat ditampilkan, ini teks aslinya">
+      {expression}
+    </code>
   );
 }

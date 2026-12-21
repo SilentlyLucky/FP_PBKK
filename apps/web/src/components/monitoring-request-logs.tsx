@@ -494,16 +494,6 @@ export function MonitoringRequestLogs({
                             </dd>
                           </div>
                           <div>
-                            <dt>Cache read</dt>
-                            <dd>{formatMetric(item.usage?.cacheReadTokens)}</dd>
-                          </div>
-                          <div>
-                            <dt>Cache write</dt>
-                            <dd>
-                              {formatMetric(item.usage?.cacheWriteTokens)}
-                            </dd>
-                          </div>
-                          <div>
                             <dt>Kelengkapan usage</dt>
                             <dd>
                               {item.usage?.completeness ?? "Tidak tersedia"}

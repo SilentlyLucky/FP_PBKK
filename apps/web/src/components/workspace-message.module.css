@@ -240,6 +240,26 @@
   text-align: center;
 }
 
+/* KaTeX: ukuran, warna mengikuti tema, dan kotak jawaban akhir. */
+.inlineMath :global(.katex) {
+  font-size: 1.06em;
+}
+
+.displayMath :global(.katex) {
+  font-size: 1.18em;
+}
+
+.displayMath :global(.katex-display) {
+  margin: 0;
+}
+
+.inlineMath :global(.katex) :global(.fbox),
+.displayMath :global(.katex) :global(.fbox) {
+  border: 1.5px solid var(--accent-text);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent-text) 10%, transparent);
+}
+
 .inlineMath math,
 .displayMath math {
   font-family: var(--font-serif, Georgia, serif);

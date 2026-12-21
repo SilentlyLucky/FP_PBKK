@@ -486,10 +486,6 @@ export function KnowledgeWorkspace() {
   const [retrievalError, setRetrievalError] = useState<string | null>(null);
 
   const data = snapshot?.projectId === activeProjectId ? snapshot.data : null;
-  const previewChunkCount =
-    sourcePreview?.source.chunkCount ??
-    sourcePreview?.source.chunks.length ??
-    0;
   const availableGraphSnapshots =
     graphSnapshotList?.projectId === activeProjectId
       ? graphSnapshotList.snapshots
@@ -1011,6 +1007,7 @@ export function KnowledgeWorkspace() {
         );
       }
       setSourcePreview({ projectId, source: result.source });
+      setReading(true);
     } catch (cause) {
       setSourcePreview(null);
       setSourcePreviewError(
@@ -1794,7 +1791,7 @@ export function KnowledgeWorkspace() {
               </p>
             ) : null}
             <div
-              className={`${styles.sourceListAndPreview} ${sourcePreview?.projectId === activeProjectId ? styles.withPreview : ""}`}
+              className={styles.sourceListAndPreview}
             >
               <div className={styles.sourceListPane}>
                 {visibleSources.length ? (
@@ -2006,64 +2003,20 @@ export function KnowledgeWorkspace() {
                   </p>
                 ) : null}
               </div>
-              {sourcePreview?.projectId === activeProjectId ? (
-                <section
-                  className={styles.sourcePreview}
-                  aria-label="Pratinjau sumber terpilih"
-                >
-                  <div className={styles.sourcePreviewHeading}>
-                    <div>
-                      <h3>{sourcePreview.source.displayName}</h3>
-                      <p className="helper">
-                        Versi {sourcePreview.source.version},{" "}
-                        {previewChunkCount} chunk
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setSourcePreview(null)}
-                    >
-                      Tutup pratinjau
-                    </Button>
-                  </div>
-                  <Button type="button" onClick={() => setReading(true)}>
-                    Buka dokumen lengkap
-                  </Button>
-                  {reading && activeProjectId && (
-                    <SourceReader
-                      key={
-                        sourcePreview.source.id +
-                        ":" +
-                        sourcePreview.source.version
-                      }
-                      projectId={activeProjectId}
-                      source={sourcePreview.source}
-                      onClose={() => setReading(false)}
-                    />
-                  )}
-                  {sourcePreview.source.chunks.slice(0, 5).map((chunk) => (
-                    <article
-                      className={styles.sourcePreviewChunk}
-                      key={chunk.id}
-                    >
-                      <strong>
-                        {chunk.heading || "Bagian " + (chunk.ordinal + 1)}
-                        {chunk.pageNumber
-                          ? " · halaman " + chunk.pageNumber
-                          : ""}
-                      </strong>
-                      <p>{chunk.content}</p>
-                    </article>
-                  ))}
-                  {previewChunkCount > sourcePreview.source.chunks.length ? (
-                    <p className="helper">
-                      Menampilkan {sourcePreview.source.chunks.length} dari{" "}
-                      {previewChunkCount} chunk.
-                    </p>
-                  ) : null}
-                </section>
+              {sourcePreview?.projectId === activeProjectId &&
+              reading &&
+              activeProjectId ? (
+                <SourceReader
+                  key={
+                    sourcePreview.source.id + ":" + sourcePreview.source.version
+                  }
+                  projectId={activeProjectId}
+                  source={sourcePreview.source}
+                  onClose={() => {
+                    setReading(false);
+                    setSourcePreview(null);
+                  }}
+                />
               ) : null}
             </div>
           </CardContent>

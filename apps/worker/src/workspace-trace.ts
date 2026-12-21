@@ -54,15 +54,37 @@ export function clip(value: unknown, max: number): string {
 
 const TITLES: Record<string, string> = {
   baseline: "Qwen menjawab langsung",
-  A: "Percobaan A, jawab langsung",
-  B: "Percobaan B, tool Python",
-  C: "Percobaan C, tool Python",
+  A: "Menjawab langsung tanpa tool",
+  B: "Menjawab dengan TIR (Tool-Integrated Reasoning)",
+  C: "Menjawab ulang dengan TIR (Tool-Integrated Reasoning)",
   think: "Thinking penuh",
   rescue: "Ringkas jawaban dari sisa teks",
   direct: "Kandidat kode, jawab langsung",
   repair: "Kandidat kode, perbaikan",
   answer: "Menyusun jawaban",
   pahami_examples: "Mengambil contoh uji dari pesan",
+};
+
+export interface TraceSource {
+  name: string;
+  page: number | null;
+  kind: "graph" | "chunk";
+  quote: string;
+}
+
+const STRATEGY_NAME: Record<string, string> = {
+  lexical: "leksikal (kata kunci)",
+  graph: "GraphRAG (relasi entitas)",
+  hybrid: "hybrid (leksikal + GraphRAG)",
+  full_context: "konteks penuh",
+  none: "tanpa pencarian",
+};
+
+const ATTEMPT_NAME: Record<string, string> = {
+  A: "Jawab langsung",
+  B: "TIR",
+  C: "TIR (ulang)",
+  think: "Thinking penuh",
 };
 
 function titleFor(label: string, request?: StreamChatRequest): string {
@@ -230,13 +252,35 @@ export class TraceRecorder {
     queries: readonly string[];
     found: number;
     strategy: string;
+    requestedStrategy?: string | undefined;
+    fallbackReason?: string | null | undefined;
+    sources?: readonly TraceSource[] | undefined;
   }): Promise<void> {
+    const sources = input.sources ?? [];
+    const documents = new Set(sources.map((item) => item.name));
+    const lines = sources.slice(0, 6).map((item) => {
+      const place = item.page !== null ? `, hal. ${item.page}` : "";
+      const kind = item.kind === "graph" ? "relasi graf" : "potongan teks";
+      const quote = item.quote ? `: "${clip(item.quote, 90)}"` : "";
+      return `• ${clip(item.name, 60)}${place} (${kind})${quote}`;
+    });
+    const hidden = sources.length - lines.length;
+    if (hidden > 0) lines.push(`• dan ${hidden} bukti lain`);
+    const strategy = STRATEGY_NAME[input.strategy] ?? input.strategy;
+    const switched =
+      input.requestedStrategy &&
+      input.requestedStrategy !== "auto" &&
+      input.requestedStrategy !== input.strategy
+        ? ` (diminta ${STRATEGY_NAME[input.requestedStrategy] ?? input.requestedStrategy}, beralih karena ${clip(input.fallbackReason ?? "tidak tersedia", 80)})`
+        : "";
     await this.add({
       kind: "retrieve",
       title: "Cari bukti di dokumen",
       input: clip(input.queries.map((q) => `"${q}"`).join(", "), CLIP.input),
-      process: `tool search_knowledge, strategi=${input.strategy}`,
-      output: `${input.found} potongan bukti ditemukan`,
+      process: `tool search_knowledge, strategi ${strategy}${switched}`,
+      output: lines.length
+        ? `${input.found} bukti dari ${documents.size} dokumen\n${lines.join("\n")}`
+        : `${input.found} bukti ditemukan`,
     });
   }
 
@@ -339,7 +383,12 @@ export class TraceRecorder {
         output:
           mode === "thinking"
             ? "Thinking penuh 60K langsung, tanpa percobaan lain"
-            : "A jawab langsung 8192 tok, B tool Python 4096 tok maks 4 run. C bila A dan B beda. Thinking 60K bila belum ada dua jawaban selesai yang sama",
+            : [
+                "1. Jawab langsung, maks 8192 token",
+                "2. TIR (Tool-Integrated Reasoning): Qwen bernalar sambil menjalankan kode Python, maks 4 run",
+                "3. TIR sekali lagi, kalau dua jawaban pertama beda",
+                "4. Thinking 60K, kalau belum ada dua jawaban selesai yang sama",
+              ].join("\n"),
         decision: {
           choice: mode === "thinking" ? "Thinking penuh" : "Hybrid",
           reason:
@@ -375,11 +424,12 @@ export class TraceRecorder {
   private async mathTool(payload: Payload): Promise<void> {
     await this.add({
       kind: "tool",
-      title: `Tool run_python (percobaan ${text(payload.attempt) ?? "B"})`,
-      input: `panggilan ke-${num(payload.execs) ?? 1}`,
-      process: "Sandbox Python terisolasi, tanpa jaringan",
+      title: "TIR: menjalankan kode Python untuk menghitung",
+      input: `Kode Python yang ditulis Qwen (run ke-${num(payload.execs) ?? 1} dari maks 4)`,
+      process:
+        "Dijalankan lewat tool run_python di sandbox terisolasi, tanpa jaringan. Hasilnya dikembalikan ke Qwen",
       output:
-        payload.ok === true ? "selesai tanpa error" : "error saat dijalankan",
+        payload.ok === true ? "Berhasil dijalankan" : "Error saat dijalankan",
       tool: {
         name: "run_python",
         ...(text(payload.code) ? { code: clip(payload.code, CLIP.code) } : {}),
@@ -395,7 +445,7 @@ export class TraceRecorder {
     const line = votes
       .map((item) => {
         const vote = item as Payload;
-        return `${text(vote.name) ?? "?"}=${text(vote.answer) ?? "-"}${vote.cut === true ? " (terpotong)" : ""}`;
+        return `${ATTEMPT_NAME[text(vote.name) ?? ""] ?? text(vote.name) ?? "?"}=${text(vote.answer) ?? "-"}${vote.cut === true ? " (terpotong)" : ""}`;
       })
       .join(", ");
     const source = text(payload.source) ?? "";

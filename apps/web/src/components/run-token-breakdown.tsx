@@ -85,7 +85,6 @@ export function RunTokenBreakdown({
               <th scope="col">Langkah</th>
               <th scope="col">Panggilan</th>
               <th scope="col">Masuk</th>
-              <th scope="col">Dari cache</th>
               <th scope="col">Keluar</th>
               <th scope="col">Waktu</th>
             </tr>
@@ -96,7 +95,6 @@ export function RunTokenBreakdown({
                 <th scope="row">{step.label}</th>
                 <td>{numberFormat.format(step.calls)}</td>
                 <td>{tokens(step.inputTokens)}</td>
-                <td>{tokens(step.cacheReadTokens)}</td>
                 <td>{tokens(step.outputTokens)}</td>
                 <td>{seconds(step.elapsedMs)}</td>
               </tr>
@@ -107,7 +105,6 @@ export function RunTokenBreakdown({
               <th scope="row">Total</th>
               <td>{numberFormat.format(totals.calls)}</td>
               <td>{tokens(totals.inputTokens)}</td>
-              <td>{tokens(totals.cacheReadTokens)}</td>
               <td>{tokens(totals.outputTokens)}</td>
               <td />
             </tr>
@@ -115,8 +112,7 @@ export function RunTokenBreakdown({
         </table>
         <p className={styles.note}>
           Optimizer {tokens(totals.optimizerTokens)} token, model utama{" "}
-          {tokens(totals.targetTokens)} token. Angka masuk sudah termasuk token
-          dari cache.
+          {tokens(totals.targetTokens)} token.
           {partial
             ? " Sebagian panggilan tidak melaporkan semua angka dari provider."
             : ""}
