@@ -1,7 +1,6 @@
 import { HardDrive } from "lucide-react";
 
 import { PageHeading } from "@/components/page-heading";
-import { LocalWorkspaceStatus } from "@/components/local-workspace-status";
 import { ProviderSettings } from "@/components/provider-settings";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -22,7 +21,6 @@ export default function SettingsPage() {
       />
       <div className={styles.page}>
         <ProviderSettings />
-        <LocalWorkspaceStatus />
 
         <div className={styles.secondaryGrid}>
           <Card>
@@ -73,15 +71,6 @@ export default function SettingsPage() {
                 <span>Kuota dan tembolok</span>
                 <Badge variant="muted">Jika penyedia memberi info</Badge>
               </div>
-              <div>
-                <span>Folder kerja</span>
-                <Badge variant="muted">Akses hanya membaca</Badge>
-              </div>
-              <p>
-                Pilih folder di komputer tempat PromptLab berjalan, lalu izinkan
-                akses baca sementara. Pilih dan impor file sendiri jika ingin
-                menambahkannya sebagai sumber.
-              </p>
             </CardContent>
           </Card>
         </div>

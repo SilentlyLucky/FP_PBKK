@@ -319,6 +319,26 @@ export const documentVersions = pgTable(
   ],
 );
 
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+
+export const documentOriginals = pgTable(
+  "document_originals",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    sha256: varchar("sha256", { length: 64 }).notNull(),
+    content: bytea("content").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectId, table.sha256] }),
+    check(
+      "document_originals_digest_ck",
+      sql`encode(sha256(${table.content}), 'hex') = ${table.sha256}`,
+    ),
+  ],
+);
+
 export const chunks = pgTable(
   "chunks",
   {

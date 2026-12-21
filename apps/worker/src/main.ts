@@ -102,6 +102,9 @@ import {
 } from "./file-draft-optimization.ts";
 import { withProviderInferenceReservation } from "./provider-campaign.ts";
 import { runWorkspaceV4, type AnswerMode } from "./workspace-v4.ts";
+import { runWorkspaceBaseline } from "./workspace-v4-baseline.ts";
+import { describeSampling, TraceRecorder } from "./workspace-trace.ts";
+import type { StreamChatRequest, StreamChatResult } from "./vllm-stream.ts";
 import {
   createV4Solvers,
   sandboxFromEnvironment,
@@ -2209,6 +2212,26 @@ async function executeRun(raw: unknown): Promise<void> {
       ]);
       let pahamiCallCount = 0;
       let answerCallCount = 0;
+      const blockStartedAt = performance.now();
+      const callLog: {
+        label: string;
+        inputTokens: number | null;
+        outputTokens: number | null;
+        seconds: number;
+        stop: string;
+        thinking: boolean;
+      }[] = [];
+      // Jejak kegiatan hanya untuk tampilan. Dicatat dari hasil yang sudah ada,
+      // tanpa panggilan model tambahan dan tidak masuk ke prompt.
+      const trace = new TraceRecorder(async (step) => {
+        await appendWorkspaceChatEvent("agent.action", {
+          phase: "step",
+          step,
+        });
+      });
+      const workspaceEngine = storedWorkspaceChat?.success
+        ? (storedWorkspaceChat.data.engine ?? "agent")
+        : "agent";
       let latestResponse: {
         responseModel: string | null;
         responseId: string | null;
@@ -2238,213 +2261,286 @@ async function executeRun(raw: unknown): Promise<void> {
               observedAt,
               method: "vllm_stream_usage",
             } satisfies UsageMetric);
+      const recordStreamCall = async (
+        label: string,
+        request: StreamChatRequest,
+        call: StreamChatResult,
+      ) => {
+        assertRunActive(workspaceSignal);
+        answerCallCount += 1;
+        callLog.push({
+          label,
+          inputTokens: call.promptTokens,
+          outputTokens: call.outTokens,
+          seconds: call.seconds,
+          stop: call.stop,
+          thinking: request.think,
+        });
+        await trace.llm(label, request, call);
+        const observedAt = new Date().toISOString();
+        const inputText = request.messages
+          .map((message) => message.content)
+          .join("\n\n");
+        const usage = optimizationUsage(
+          reportedMetric(call.promptTokens, observedAt),
+          reportedMetric(call.outTokens, observedAt),
+          inputText,
+          call.content,
+          observedAt,
+        );
+        latestResponse = {
+          responseModel: senopatiModel,
+          responseId: null,
+          responseHash: sha256Text(call.content),
+        };
+        await storeOptimizationUsage({
+          projectId,
+          runId,
+          attemptId: attempt.id,
+          provider: "vllm_local",
+          purpose: "target",
+          responseId: null,
+          usage,
+          observedAt,
+        });
+        await appendWorkspaceChatEvent("usage.snapshot", {
+          provider: "vllm_local",
+          purpose: "target",
+          stage: label,
+          responseModel: senopatiModel,
+          responseId: null,
+          elapsedMs: Math.round(call.seconds * 1_000),
+          stop: call.stop,
+          thinking: request.think,
+          maxTokens: call.maxTokens,
+          usage: usageSnapshotForOptimization(usage, null),
+        });
+      };
       const solvers = streamChat
         ? createV4Solvers({
             streamChat,
             sandbox: sandboxFromEnvironment(),
             signal: workspaceSignal,
             emit: async (phase, payload) => {
+              await trace.event(phase, payload);
               await appendWorkspaceChatEvent("agent.action", {
                 phase,
                 ...payload,
               });
             },
-            onCall: async (label, request, call) => {
-              assertRunActive(workspaceSignal);
-              answerCallCount += 1;
-              const observedAt = new Date().toISOString();
-              const inputText = request.messages
-                .map((message) => message.content)
-                .join("\n\n");
-              const usage = optimizationUsage(
-                reportedMetric(call.promptTokens, observedAt),
-                reportedMetric(call.outTokens, observedAt),
-                inputText,
-                call.content,
-                observedAt,
-              );
-              latestResponse = {
-                responseModel: senopatiModel,
-                responseId: null,
-                responseHash: sha256Text(call.content),
-              };
-              await storeOptimizationUsage({
-                projectId,
-                runId,
-                attemptId: attempt.id,
-                provider: "vllm_local",
-                purpose: "target",
-                responseId: null,
-                usage,
-                observedAt,
-              });
-              await appendWorkspaceChatEvent("usage.snapshot", {
-                provider: "vllm_local",
-                purpose: "target",
-                stage: label,
-                responseModel: senopatiModel,
-                responseId: null,
-                elapsedMs: Math.round(call.seconds * 1_000),
-                stop: call.stop,
-                thinking: request.think,
-                maxTokens: call.maxTokens,
-                usage: usageSnapshotForOptimization(usage, null),
-              });
-            },
+            onCall: recordStreamCall,
           })
         : undefined;
       activeRemoteRequest = null;
-      const result = await runWorkspaceV4({
-        promptText: prompt.text,
-        sourceNames,
-        answerMode,
-        outputBudget,
-        ...(solvers ? { solvers } : {}),
-        emit: async (phase, payload) => {
-          await appendWorkspaceChatEvent("agent.action", { phase, ...payload });
-        },
-        complete: async (request) => {
-          assertRunActive(workspaceSignal);
-          const purpose = request.stage === "pahami" ? "optimizer" : "target";
-          const started = performance.now();
-          activeRemoteRequest = {
-            provider: "vllm_local",
-            stage:
-              request.stage === "pahami"
-                ? "workspace_chat_pahami"
-                : "workspace_chat_answer",
-          };
-          const completion = await senopati.complete(
-            {
-              model: senopatiModel,
-              purpose,
-              messages: request.messages,
-              maxOutputTokens: request.maxOutputTokens,
-              enableThinking: request.enableThinking,
-              temperature: request.temperature,
-              topP: request.topP,
-              topK: request.topK,
-              presencePenalty: request.presencePenalty,
-              ...(request.jsonSchema
-                ? {
-                    jsonSchema: request.jsonSchema,
-                    ...(request.jsonSchemaName
-                      ? { jsonSchemaName: request.jsonSchemaName }
+      if (workspaceEngine === "baseline" && !streamChat) {
+        throw new Error("OPTIMIZER_CONNECTION_MISSING");
+      }
+      const result =
+        workspaceEngine === "baseline" && streamChat
+          ? await runWorkspaceBaseline({
+              promptText: prompt.text,
+              thinking: answerMode === "thinking",
+              chat: streamChat,
+              signal: workspaceSignal,
+              onCall: recordStreamCall,
+              emit: async (phase, payload) => {
+                await trace.event(phase, payload);
+                await appendWorkspaceChatEvent("agent.action", {
+                  phase,
+                  ...payload,
+                });
+              },
+            })
+          : await runWorkspaceV4({
+              promptText: prompt.text,
+              sourceNames,
+              answerMode,
+              outputBudget,
+              ...(solvers ? { solvers } : {}),
+              emit: async (phase, payload) => {
+                await trace.event(phase, payload);
+                await appendWorkspaceChatEvent("agent.action", {
+                  phase,
+                  ...payload,
+                });
+              },
+              complete: async (request) => {
+                assertRunActive(workspaceSignal);
+                const purpose =
+                  request.stage === "pahami" ? "optimizer" : "target";
+                const started = performance.now();
+                activeRemoteRequest = {
+                  provider: "vllm_local",
+                  stage:
+                    request.stage === "pahami"
+                      ? "workspace_chat_pahami"
+                      : "workspace_chat_answer",
+                };
+                const completion = await senopati.complete(
+                  {
+                    model: senopatiModel,
+                    purpose,
+                    messages: request.messages,
+                    maxOutputTokens: request.maxOutputTokens,
+                    enableThinking: request.enableThinking,
+                    temperature: request.temperature,
+                    topP: request.topP,
+                    topK: request.topK,
+                    presencePenalty: request.presencePenalty,
+                    ...(request.jsonSchema
+                      ? {
+                          jsonSchema: request.jsonSchema,
+                          ...(request.jsonSchemaName
+                            ? { jsonSchemaName: request.jsonSchemaName }
+                            : {}),
+                        }
                       : {}),
+                  },
+                  { signal: workspaceSignal },
+                );
+                activeRemoteRequest = null;
+                if (request.stage === "pahami") pahamiCallCount += 1;
+                else answerCallCount += 1;
+                callLog.push({
+                  label: request.stage,
+                  inputTokens: completion.usage.inputTokens.value ?? null,
+                  outputTokens: completion.usage.outputTokens.value ?? null,
+                  seconds: (performance.now() - started) / 1_000,
+                  stop: "done",
+                  thinking: Boolean(request.enableThinking),
+                });
+                await trace.completion({
+                  stage: request.stage,
+                  messages: request.messages,
+                  answer: completion.text,
+                  seconds: (performance.now() - started) / 1_000,
+                  inputTokens: completion.usage.inputTokens.value ?? null,
+                  outputTokens: completion.usage.outputTokens.value ?? null,
+                  thinking: Boolean(request.enableThinking),
+                  sampling: describeSampling({
+                    think: Boolean(request.enableThinking),
+                    temperature: request.temperature,
+                    topP: request.topP,
+                    maxTokens: request.maxOutputTokens,
+                    presencePenalty: request.presencePenalty,
+                  }),
+                });
+                latestResponse = {
+                  responseModel: completion.responseModel,
+                  responseId: completion.responseId,
+                  responseHash: sha256Text(completion.text),
+                };
+                const observedAt = completion.observedAt;
+                await storeOptimizationUsage({
+                  projectId,
+                  runId,
+                  attemptId: attempt.id,
+                  provider: "vllm_local",
+                  purpose,
+                  responseId: completion.responseId,
+                  usage: optimizationUsage(
+                    completion.usage.inputTokens,
+                    completion.usage.outputTokens,
+                    request.messages
+                      .map((message) => message.content)
+                      .join("\n\n"),
+                    completion.text,
+                    observedAt,
+                  ),
+                  observedAt,
+                });
+                await appendWorkspaceChatEvent("usage.snapshot", {
+                  provider: "vllm_local",
+                  purpose,
+                  stage: request.stage,
+                  responseModel: completion.responseModel,
+                  responseId: completion.responseId,
+                  elapsedMs: Math.round(performance.now() - started),
+                  usage: completion.usage,
+                });
+                return { text: completion.text };
+              },
+              search: async (queries) => {
+                for (const query of queries) {
+                  assertRunActive(workspaceSignal);
+                  await appendWorkspaceChatEvent("tool.started", {
+                    toolName: "search_knowledge",
+                    retrievalInitiatedBy: "planner",
+                  });
+                  const attempts = await retrieveWorkspaceTargetSourceContext({
+                    db,
+                    projectId,
+                    sourceIds: selectedSourceIds,
+                    sourceManifest: workspaceSourceManifest,
+                    requestedStrategy: requestedRetrievalStrategy,
+                    originalTask: query,
+                    limit: 6,
+                    graphSnapshotId,
+                    runId,
+                    maxEstimatedContextTokens:
+                      GRAPH_RETRIEVAL_HARD_BOUNDS.maxEstimatedContextTokens,
+                    embeddingAdapter: campusEmbeddingRuntime.provider,
+                    embeddingRequestedModel:
+                      campusEmbeddingRuntime.requestedModel,
+                    embeddingUnavailableReason:
+                      campusEmbeddingRuntime.unavailableReason,
+                  });
+                  let found = 0;
+                  for (const item of attempts) {
+                    evidencePacks.push(
+                      createWorkspaceTargetEvidencePack(
+                        item.retrieval,
+                        requestedRetrievalStrategy,
+                        item.fallbackReason,
+                      ),
+                    );
+                    found += item.retrieval.evidence.length;
+                    effectiveRetrievalStrategy = item.retrieval.strategyUsed;
                   }
-                : {}),
-            },
-            { signal: workspaceSignal },
-          );
-          activeRemoteRequest = null;
-          if (request.stage === "pahami") pahamiCallCount += 1;
-          else answerCallCount += 1;
-          latestResponse = {
-            responseModel: completion.responseModel,
-            responseId: completion.responseId,
-            responseHash: sha256Text(completion.text),
-          };
-          const observedAt = completion.observedAt;
-          await storeOptimizationUsage({
-            projectId,
-            runId,
-            attemptId: attempt.id,
-            provider: "vllm_local",
-            purpose,
-            responseId: completion.responseId,
-            usage: optimizationUsage(
-              completion.usage.inputTokens,
-              completion.usage.outputTokens,
-              request.messages.map((message) => message.content).join("\n\n"),
-              completion.text,
-              observedAt,
-            ),
-            observedAt,
-          });
-          await appendWorkspaceChatEvent("usage.snapshot", {
-            provider: "vllm_local",
-            purpose,
-            stage: request.stage,
-            responseModel: completion.responseModel,
-            responseId: completion.responseId,
-            elapsedMs: Math.round(performance.now() - started),
-            usage: completion.usage,
-          });
-          return { text: completion.text };
-        },
-        search: async (queries) => {
-          for (const query of queries) {
-            assertRunActive(workspaceSignal);
-            await appendWorkspaceChatEvent("tool.started", {
-              toolName: "search_knowledge",
-              retrievalInitiatedBy: "planner",
+                  const last = attempts.at(-1)?.retrieval;
+                  retrievalRouteReason = "pahami_search_queries";
+                  await trace.retrieve({
+                    queries: [query],
+                    found,
+                    strategy: effectiveRetrievalStrategy,
+                  });
+                  await appendWorkspaceChatEvent("agent.action", {
+                    phase: "knowledge_retrieval",
+                    strategyRequested: requestedRetrievalStrategy,
+                    strategyUsed: effectiveRetrievalStrategy,
+                    retrievalReason: retrievalRouteReason,
+                    retrievalInitiatedBy: "planner",
+                    ...(attempts.at(-1)?.fallbackReason
+                      ? { fallbackReason: attempts.at(-1)!.fallbackReason }
+                      : {}),
+                    evidenceCount: found,
+                    pathCount: last?.paths.length ?? 0,
+                    estimatedContextTokens: last?.estimatedContextTokens ?? 0,
+                    summary: "Senopati mencari di sumber terpilih.",
+                  });
+                  await appendWorkspaceChatEvent("tool.completed", {
+                    toolName: "search_knowledge",
+                    retrievalInitiatedBy: "planner",
+                    resultSummary: { available: true, resultCount: found },
+                  });
+                }
+                evidenceContext = buildWorkspaceEvidenceTargetContext({
+                  prompt: "",
+                  requestedStrategy: requestedRetrievalStrategy,
+                  sourceIds: selectedSourceIds,
+                  graphSnapshotId:
+                    effectiveRetrievalStrategy === "graph"
+                      ? graphSnapshotId
+                      : null,
+                  evidencePacks,
+                  retrievalReason: retrievalRouteReason,
+                });
+                return {
+                  text: evidenceContext.text || null,
+                  evidenceCount: evidenceContext.evidence.length,
+                };
+              },
             });
-            const attempts = await retrieveWorkspaceTargetSourceContext({
-              db,
-              projectId,
-              sourceIds: selectedSourceIds,
-              sourceManifest: workspaceSourceManifest,
-              requestedStrategy: requestedRetrievalStrategy,
-              originalTask: query,
-              limit: 6,
-              graphSnapshotId,
-              runId,
-              maxEstimatedContextTokens:
-                GRAPH_RETRIEVAL_HARD_BOUNDS.maxEstimatedContextTokens,
-              embeddingAdapter: campusEmbeddingRuntime.provider,
-              embeddingRequestedModel: campusEmbeddingRuntime.requestedModel,
-              embeddingUnavailableReason:
-                campusEmbeddingRuntime.unavailableReason,
-            });
-            let found = 0;
-            for (const item of attempts) {
-              evidencePacks.push(
-                createWorkspaceTargetEvidencePack(
-                  item.retrieval,
-                  requestedRetrievalStrategy,
-                  item.fallbackReason,
-                ),
-              );
-              found += item.retrieval.evidence.length;
-              effectiveRetrievalStrategy = item.retrieval.strategyUsed;
-            }
-            const last = attempts.at(-1)?.retrieval;
-            retrievalRouteReason = "pahami_search_queries";
-            await appendWorkspaceChatEvent("agent.action", {
-              phase: "knowledge_retrieval",
-              strategyRequested: requestedRetrievalStrategy,
-              strategyUsed: effectiveRetrievalStrategy,
-              retrievalReason: retrievalRouteReason,
-              retrievalInitiatedBy: "planner",
-              ...(attempts.at(-1)?.fallbackReason
-                ? { fallbackReason: attempts.at(-1)!.fallbackReason }
-                : {}),
-              evidenceCount: found,
-              pathCount: last?.paths.length ?? 0,
-              estimatedContextTokens: last?.estimatedContextTokens ?? 0,
-              summary: "Senopati mencari di sumber terpilih.",
-            });
-            await appendWorkspaceChatEvent("tool.completed", {
-              toolName: "search_knowledge",
-              retrievalInitiatedBy: "planner",
-              resultSummary: { available: true, resultCount: found },
-            });
-          }
-          evidenceContext = buildWorkspaceEvidenceTargetContext({
-            prompt: "",
-            requestedStrategy: requestedRetrievalStrategy,
-            sourceIds: selectedSourceIds,
-            graphSnapshotId:
-              effectiveRetrievalStrategy === "graph" ? graphSnapshotId : null,
-            evidencePacks,
-            retrievalReason: retrievalRouteReason,
-          });
-          return {
-            text: evidenceContext.text || null,
-            evidenceCount: evidenceContext.evidence.length,
-          };
-        },
-      });
       assertRunActive(statusWatcher.signal);
       if (
         selectedSourceIds.length > 0 &&
@@ -2462,6 +2558,23 @@ async function executeRun(raw: unknown): Promise<void> {
           : null;
       const outcome = result.outcome;
       const answer = result.answer;
+      await trace.final({
+        answer,
+        seconds: (performance.now() - blockStartedAt) / 1_000,
+        calls: callLog.length,
+        inputTokens: callLog.reduce(
+          (sum, item) => sum + (item.inputTokens ?? 0),
+          0,
+        ),
+        outputTokens: callLog.reduce(
+          (sum, item) => sum + (item.outputTokens ?? 0),
+          0,
+        ),
+        badge:
+          result.outcome === "answered" && result.solver
+            ? result.solver.badge
+            : null,
+      });
       const finalEvidence = evidenceContext as ReturnType<
         typeof buildWorkspaceEvidenceTargetContext
       > | null;
@@ -2536,19 +2649,39 @@ async function executeRun(raw: unknown): Promise<void> {
                 text: answer,
                 workspaceChat: {
                   agentVersion: "v4",
-                  outcome,
-                  taskSpec: {
-                    source: result.specSource,
-                    route: result.spec.route,
-                    task: result.spec.task,
-                    givens: result.spec.givens,
-                    answerFormat: result.spec.answer_format,
-                    needsDocuments: result.spec.needs_documents,
-                    searchQueries: result.spec.search_queries,
-                    difficulty: result.spec.difficulty,
-                    confidence: result.spec.confidence,
-                    language: result.spec.language,
+                  engine: workspaceEngine,
+                  activityTrace: { steps: trace.steps, dropped: trace.dropped },
+                  metrics: {
+                    elapsedMs: Math.round(performance.now() - blockStartedAt),
+                    modelCalls: callLog.length,
+                    inputTokens: callLog.reduce(
+                      (sum, item) => sum + (item.inputTokens ?? 0),
+                      0,
+                    ),
+                    outputTokens: callLog.reduce(
+                      (sum, item) => sum + (item.outputTokens ?? 0),
+                      0,
+                    ),
+                    calls: callLog.slice(0, 40).map((item) => ({
+                      ...item,
+                      seconds: Math.round(item.seconds * 10) / 10,
+                    })),
                   },
+                  taskSpec:
+                    workspaceEngine === "baseline"
+                      ? null
+                      : {
+                          source: result.specSource,
+                          route: result.spec.route,
+                          task: result.spec.task,
+                          givens: result.spec.givens,
+                          answerFormat: result.spec.answer_format,
+                          needsDocuments: result.spec.needs_documents,
+                          searchQueries: result.spec.search_queries,
+                          difficulty: result.spec.difficulty,
+                          confidence: result.spec.confidence,
+                          language: result.spec.language,
+                        },
                   retrievalStrategy: requestedRetrievalStrategy,
                   effectiveRetrievalStrategy,
                   retrievalReason: retrievalRouteReason,

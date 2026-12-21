@@ -51,6 +51,7 @@ export interface KnowledgeSourceInput {
   contentType: "text/plain" | "text/markdown" | "application/pdf";
   sourceKind: "upload" | "paste" | "reference_pack";
   permission: SourcePermission;
+  rawBytes?: Uint8Array;
   rawByteSha256?: string | null;
   rawByteSize?: number | null;
   sourceRef?: string | null;
@@ -144,6 +145,30 @@ export function checksumText(content: string): string {
 interface RawByteSnapshot {
   rawByteSha256: string | null;
   rawByteSize: number | null;
+}
+
+async function storeOriginal(
+  tx: QueryDatabase,
+  input: KnowledgeSourceInput,
+  current?: RawByteSnapshot,
+): Promise<RawByteSnapshot> {
+  if (!input.rawBytes) {
+    return validateRawByteSnapshot(
+      input.rawByteSha256 === undefined
+        ? current?.rawByteSha256
+        : input.rawByteSha256,
+      input.rawByteSize === undefined
+        ? current?.rawByteSize
+        : input.rawByteSize,
+    );
+  }
+  const content = Buffer.from(input.rawBytes);
+  const sha256 = createHash("sha256").update(content).digest("hex");
+  await tx
+    .insert(schema.documentOriginals)
+    .values({ projectId: input.projectId, sha256, content })
+    .onConflictDoNothing();
+  return { rawByteSha256: sha256, rawByteSize: content.length };
 }
 
 function validateRawByteSnapshot(
@@ -636,10 +661,6 @@ async function createKnowledgeSourceInTransaction(
     ),
     input,
   );
-  const rawBytes = validateRawByteSnapshot(
-    input.rawByteSha256,
-    input.rawByteSize,
-  );
   const checksum = checksumText(clean.content);
   const chunks = knowledgeChunksForInput(clean.content, input);
 
@@ -660,6 +681,7 @@ async function createKnowledgeSourceInTransaction(
       "Proyek tidak tersedia.",
     );
   }
+  const rawBytes = await storeOriginal(tx, input);
   const [document] = await tx
     .insert(schema.documents)
     .values({
@@ -951,12 +973,7 @@ async function replaceKnowledgeSourceInTransaction(
     ),
     input,
   );
-  const rawBytes = validateRawByteSnapshot(
-    input.rawByteSha256 === undefined
-      ? current?.rawByteSha256
-      : input.rawByteSha256,
-    input.rawByteSize === undefined ? current?.rawByteSize : input.rawByteSize,
-  );
+  const rawBytes = await storeOriginal(tx, input, current ?? undefined);
   if (
     document.trust !== input.permission &&
     input.permission === "local_only"
@@ -1343,35 +1360,6 @@ export async function listKnowledgeSources(
     .where(eq(schema.documents.projectId, projectId))
     .orderBy(desc(schema.documents.updatedAt), desc(schema.documents.id));
   return hydrateKnowledgeSources(db, projectId, documents);
-}
-
-export async function findLocalWorkspaceKnowledgeSource(
-  db: QueryDatabase,
-  projectId: string,
-  relativePath: string,
-): Promise<string | null> {
-  const [source] = await db
-    .select({ id: schema.documents.id })
-    .from(schema.documents)
-    .innerJoin(
-      schema.documentVersions,
-      and(
-        eq(schema.documentVersions.projectId, schema.documents.projectId),
-        eq(schema.documentVersions.documentId, schema.documents.id),
-        eq(schema.documentVersions.id, schema.documents.activeVersionId),
-      ),
-    )
-    .where(
-      and(
-        eq(schema.documents.projectId, projectId),
-        isNull(schema.documents.deletedAt),
-        sql`${schema.documentVersions.sourceMetadata} ->> 'origin' = ${"local_workspace"}`,
-        sql`${schema.documentVersions.sourceMetadata} ->> 'relativePath' = ${relativePath}`,
-      ),
-    )
-    .orderBy(desc(schema.documents.updatedAt), desc(schema.documents.id))
-    .limit(1);
-  return source?.id ?? null;
 }
 
 export const DEFAULT_KNOWLEDGE_SOURCE_PAGE_SIZE = 25;
@@ -1880,7 +1868,10 @@ export async function importKnowledgeReferencePack(
       }
       if (existing) {
         const expectedChecksum = checksumText(input.content);
-        const expectedMetadata = validateSourceMetadata(input.sourceMetadata);
+        const expectedMetadata = sourceMetadataWithChunkingPolicy(
+          validateSourceMetadata(input.sourceMetadata),
+          input,
+        );
         const unchanged =
           existing.sourceRef === sourceRef &&
           existing.checksum === expectedChecksum &&

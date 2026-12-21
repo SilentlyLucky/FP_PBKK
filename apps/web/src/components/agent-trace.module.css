@@ -1,0 +1,215 @@
+.root {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+.toggle {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+.toggle button {
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.toggle button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flow li {
+  padding: 2px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 99px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.flow li[data-state="done"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.flow li[data-state="active"] {
+  border-color: var(--primary);
+  color: var(--foreground);
+  animation: glow 1.4s infinite ease-in-out;
+}
+@keyframes glow {
+  50% {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+}
+.list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.step {
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  min-width: 0;
+}
+.step[data-kind="decision"],
+.step[data-kind="verify"],
+.step[data-kind="final"] {
+  border-left-color: var(--primary);
+}
+.step[data-kind="tool"],
+.step[data-kind="sandbox"],
+.step[data-kind="retrieve"] {
+  border-left-color: var(--success);
+}
+.step[data-kind="router"],
+.step[data-kind="policy"] {
+  border-left-color: var(--warning);
+}
+.step[data-kind="llm"] {
+  border-left-color: var(--control-boundary);
+}
+.step summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.num {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--raised);
+  font-size: 11px;
+}
+.kind {
+  color: var(--muted-foreground);
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+.title {
+  flex: 1 1 140px;
+  font-weight: 600;
+}
+.metrics {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.body {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0 10px 8px;
+}
+.row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.row dt {
+  color: var(--muted-foreground);
+}
+.row dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tool {
+  display: grid;
+  gap: 4px;
+  margin: 0 10px 8px;
+}
+.toolName {
+  color: var(--success-text);
+  font-family: var(--font-code);
+  font-size: 11.5px;
+}
+.tool pre {
+  margin: 0;
+  padding: 7px 9px;
+  max-height: 150px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--canvas);
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tool .result {
+  border-left: 2px solid var(--success);
+}
+.warn {
+  margin: 0 10px 8px;
+  color: var(--warning-text);
+  font-size: 12px;
+}
+.decision {
+  display: grid;
+  gap: 1px;
+  margin: 0 10px 9px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  font-size: 12.5px;
+}
+.decision b {
+  color: var(--accent-text);
+}
+.decision span {
+  color: var(--muted-foreground);
+}
+.empty {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+.foot {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow li[data-state="active"] {
+    animation: none;
+  }
+}

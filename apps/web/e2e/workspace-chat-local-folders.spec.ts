@@ -14,8 +14,6 @@ const sourceVersionId = "01a80fb2-8748-44d4-9ba4-9509e11bd813";
 const secondSourceId = "27b15266-2c88-4f48-8374-4c248a0c2d30";
 const secondSourceVersionId = "52bcdb96-c1ed-4c01-a8db-e3617c2b3775";
 const promptId = "9cf60647-c8d1-4b8c-85b0-713c8772dc21";
-const firstRootId = "0dc10c15-5c88-4d5e-8477-17cb41c568e9";
-const secondRootId = "2f8e94c2-12bb-411c-a421-8a5e8fce3d14";
 
 type FixtureOutcome =
   | { kind: "failed"; errorCode?: string }
@@ -76,10 +74,6 @@ type FixtureOutcome =
 interface WorkspaceFixtureOptions {
   senopatiAvailable?: boolean;
   codexTargetAvailable?: boolean;
-  directoryPickerAvailable?: boolean;
-  secondFolderAvailable?: boolean;
-  failGrantNumbers?: number[];
-  staleSearchOnGrantNumber?: number;
   graphEvidenceJourney?: boolean;
   outcomes?: FixtureOutcome[];
 }
@@ -87,11 +81,6 @@ interface WorkspaceFixtureOptions {
 interface WorkspaceFixtureLog {
   promptWrites: Array<Record<string, unknown>>;
   runWrites: Array<Record<string, unknown>>;
-  registrationWrites: Array<Record<string, unknown>>;
-  grantWrites: Array<Record<string, unknown>>;
-  importWrites: Array<Record<string, unknown>>;
-  deletedGrantIds: string[];
-  revokedRootIds: string[];
   versionWrites: Array<Record<string, unknown>>;
   unexpectedRequests: string[];
 }
@@ -125,8 +114,6 @@ async function installWorkspaceFixtures(
 ): Promise<WorkspaceFixtureLog> {
   const senopatiAvailable = options.senopatiAvailable ?? true;
   const codexTargetAvailable = options.codexTargetAvailable ?? true;
-  const directoryPickerAvailable = options.directoryPickerAvailable ?? true;
-  const secondFolderAvailable = options.secondFolderAvailable ?? false;
   const graphEvidenceJourney = options.graphEvidenceJourney ?? false;
   const outcomes = options.outcomes ?? [
     {
@@ -135,22 +122,13 @@ async function installWorkspaceFixtures(
       outcome: "answered",
     },
   ];
-  const roots: Array<Record<string, unknown>> = [];
-  let activeGrantId: string | null = null;
-  let activeGrantRootId: string | null = null;
-  let grantNumber = 0;
-  let sourceImported = graphEvidenceJourney;
+  const sourceImported = graphEvidenceJourney;
   let runNumber = 0;
   let promptNumber = 0;
   const storedConversations: Array<Record<string, unknown>> = [];
   const log: WorkspaceFixtureLog = {
     promptWrites: [],
     runWrites: [],
-    registrationWrites: [],
-    grantWrites: [],
-    importWrites: [],
-    deletedGrantIds: [],
-    revokedRootIds: [],
     versionWrites: [],
     unexpectedRequests: [],
   };
@@ -358,275 +336,6 @@ async function installWorkspaceFixtures(
     }
 
     if (
-      pathname === `/api/projects/${projectId}/workspace` &&
-      method === "GET"
-    ) {
-      await json(route, {
-        projectConfigured: roots.some((root) => root.available === true),
-        databaseConfigured: true,
-        reason: null,
-        grantDurationSeconds: 900,
-        writeAvailable: false,
-        writeGrantDurationSeconds: null,
-      });
-      return;
-    }
-
-    if (
-      pathname === `/api/projects/${projectId}/workspace/roots` &&
-      method === "GET"
-    ) {
-      if (!directoryPickerAvailable) {
-        await json(
-          route,
-          {
-            error: "ORIGIN_NOT_ALLOWED",
-            message:
-              "Pemilih folder hanya tersedia dari aplikasi lokal loopback dengan koneksi same-origin.",
-          },
-          403,
-        );
-        return;
-      }
-      await json(route, {
-        roots: roots.map((root) => ({ ...root })),
-        canChooseDirectory: true,
-        runtimeAvailable: true,
-        unavailableReason: null,
-      });
-      return;
-    }
-
-    if (
-      pathname === `/api/projects/${projectId}/workspace/roots/picker` &&
-      method === "GET"
-    ) {
-      if (!directoryPickerAvailable) {
-        await json(route, { error: "ORIGIN_NOT_ALLOWED" }, 403);
-      } else if (url.searchParams.get("token") === "folder-token") {
-        await json(route, {
-          currentName: "FP_PBKK",
-          breadcrumbs: ["FP_PBKK"],
-          currentToken: "selection-token",
-          parentToken: "home-token",
-          directories: [{ name: "docs", token: "docs-token" }],
-          truncated: false,
-        });
-      } else if (
-        secondFolderAvailable &&
-        url.searchParams.get("token") === "second-folder-token"
-      ) {
-        await json(route, {
-          currentName: "Dokumen",
-          breadcrumbs: ["Dokumen"],
-          currentToken: "second-selection-token",
-          parentToken: "home-token",
-          directories: [],
-          truncated: false,
-        });
-      } else {
-        await json(route, {
-          currentName: "Folder pengguna",
-          breadcrumbs: [],
-          currentToken: null,
-          parentToken: null,
-          directories: [
-            { name: "FP_PBKK", token: "folder-token" },
-            ...(secondFolderAvailable
-              ? [{ name: "Dokumen", token: "second-folder-token" }]
-              : []),
-          ],
-          truncated: false,
-        });
-      }
-      return;
-    }
-
-    if (
-      pathname === `/api/projects/${projectId}/workspace/roots` &&
-      method === "POST"
-    ) {
-      const body = request.postDataJSON() as Record<string, unknown>;
-      log.registrationWrites.push(body);
-      const root =
-        body.selectionToken === "selection-token"
-          ? {
-              rootId: firstRootId,
-              displayName: "FP_PBKK",
-              source: "registered",
-              available: true,
-              createdAt: "2026-10-17T08:00:00.000Z",
-            }
-          : body.selectionToken === "second-selection-token" &&
-              secondFolderAvailable
-            ? {
-                rootId: secondRootId,
-                displayName: "Dokumen",
-                source: "registered",
-                available: true,
-                createdAt: "2026-10-17T08:01:00.000Z",
-              }
-            : null;
-      if (!root) {
-        await json(
-          route,
-          {
-            error: "REQUEST_INVALID",
-            message: "Folder tidak dapat didaftarkan.",
-          },
-          400,
-        );
-        return;
-      }
-      roots.push(root);
-      activeGrantId = null;
-      activeGrantRootId = null;
-      await json(route, { root }, 201);
-      return;
-    }
-
-    if (
-      pathname === `/api/projects/${projectId}/workspace/roots` &&
-      method === "DELETE"
-    ) {
-      const body = request.postDataJSON() as Record<string, unknown>;
-      const rootId = String(body.rootId ?? "");
-      log.revokedRootIds.push(rootId);
-      const index = roots.findIndex((root) => root.rootId === rootId);
-      if (index >= 0) roots.splice(index, 1);
-      activeGrantId = null;
-      activeGrantRootId = null;
-      await json(route, { revoked: index >= 0 });
-      return;
-    }
-
-    if (
-      pathname === `/api/projects/${projectId}/workspace/grants` &&
-      method === "POST"
-    ) {
-      const body = request.postDataJSON() as Record<string, unknown>;
-      log.grantWrites.push(body);
-      grantNumber += 1;
-      if (options.failGrantNumbers?.includes(grantNumber)) {
-        await json(
-          route,
-          {
-            error: "WORKSPACE_NOT_CONFIGURED",
-            message: "Izin baca sementara belum tersedia.",
-          },
-          503,
-        );
-        return;
-      }
-      activeGrantId = `e12f49b8-2f08-44bc-90ee-f9956ac288${String(grantNumber).padStart(2, "0")}`;
-      activeGrantRootId = String(body.rootId ?? "");
-      await json(
-        route,
-        {
-          grantId: activeGrantId,
-          rootId: body.rootId,
-          expiresAt: new Date(Date.now() + 300_000).toISOString(),
-          access: "read_only",
-        },
-        201,
-      );
-      return;
-    }
-
-    const grantMatch = new RegExp(
-      `^/api/projects/${projectId}/workspace/grants/([^/]+)(?:/(list|read|search|import))?$`,
-    ).exec(pathname);
-    if (grantMatch) {
-      const requestedGrantId = grantMatch[1]!;
-      const operation = grantMatch[2] ?? null;
-      const grantIsActive = activeGrantId === requestedGrantId;
-      const isSecondFolder = activeGrantRootId === secondRootId;
-      const fileName = isSecondFolder ? "MULAI.md" : "README.md";
-      const fileContent = isSecondFolder
-        ? "Petunjuk folder Dokumen"
-        : "Panduan proyek FP_PBKK";
-
-      if (method === "DELETE" && operation === null) {
-        if (grantIsActive) {
-          activeGrantId = null;
-          activeGrantRootId = null;
-        }
-        log.deletedGrantIds.push(requestedGrantId);
-        await json(route, { revoked: grantIsActive });
-        return;
-      }
-      if (method === "GET" && operation === "list") {
-        if (!grantIsActive) {
-          await json(route, { error: "GRANT_NOT_FOUND" }, 404);
-        } else {
-          await json(route, {
-            path: url.searchParams.get("path") ?? "",
-            entries: [{ name: fileName, path: fileName, kind: "file" }],
-            truncated: false,
-          });
-        }
-        return;
-      }
-      if (method === "GET" && operation === "read") {
-        if (!grantIsActive) {
-          await json(route, { error: "GRANT_NOT_FOUND" }, 404);
-        } else {
-          await json(route, {
-            path: url.searchParams.get("path") ?? fileName,
-            encoding: "utf-8",
-            bytes: fileContent.length,
-            content: fileContent,
-          });
-        }
-        return;
-      }
-      if (method === "GET" && operation === "search") {
-        if (options.staleSearchOnGrantNumber === grantNumber && grantIsActive) {
-          activeGrantId = null;
-          activeGrantRootId = null;
-          await json(route, { error: "GRANT_NOT_FOUND" }, 404);
-        } else if (!grantIsActive) {
-          await json(route, { error: "GRANT_NOT_FOUND" }, 404);
-        } else {
-          await json(route, {
-            matches: [
-              {
-                path: fileName,
-                line: 1,
-                snippet: fileContent,
-              },
-            ],
-            truncated: false,
-            filesSkipped: 0,
-          });
-        }
-        return;
-      }
-      if (method === "POST" && operation === "import") {
-        const body = request.postDataJSON() as Record<string, unknown>;
-        log.importWrites.push(body);
-        if (!grantIsActive || body.path !== fileName) {
-          await json(route, { error: "GRANT_NOT_FOUND" }, 404);
-          return;
-        }
-        sourceImported = true;
-        await json(
-          route,
-          {
-            sourceId,
-            version: 1,
-            checksum: "a".repeat(64),
-            chunkCount: 1,
-            updated: false,
-            permission: "campus_indexer_allowed",
-          },
-          201,
-        );
-        return;
-      }
-    }
-
-    if (
       pathname === `/api/projects/${projectId}/workspace/prompts` &&
       method === "POST"
     ) {
@@ -816,7 +525,7 @@ async function installWorkspaceFixtures(
 async function openWorkspaceContext(page: Page) {
   const toggle = page
     .getByTestId("workspace-chat-panel")
-    .getByRole("button", { name: "Konteks", exact: true });
+    .getByRole("button", { name: "Konteks dan opsi lanjutan", exact: true });
   if ((await toggle.getAttribute("aria-expanded")) !== "true") {
     await toggle.click();
   }
@@ -825,19 +534,10 @@ async function openWorkspaceContext(page: Page) {
   ).toBeVisible();
 }
 
-async function openWorkspaceFolderAccess(page: Page) {
-  await openWorkspaceContext(page);
-  await page
-    .getByRole("complementary", { name: "Konteks percakapan" })
-    .locator("summary")
-    .filter({ hasText: "Baca file workspace" })
-    .click();
-}
-
 async function closeWorkspaceContext(page: Page) {
   const toggle = page
     .getByTestId("workspace-chat-panel")
-    .getByRole("button", { name: "Konteks", exact: true });
+    .getByRole("button", { name: "Konteks dan opsi lanjutan", exact: true });
   if ((await toggle.getAttribute("aria-expanded")) === "true") {
     await page
       .getByRole("complementary", { name: "Konteks percakapan" })
@@ -1387,315 +1087,27 @@ test("Workspace refuses to send when Codex target is unavailable", async ({
   expect(fixture.runWrites).toEqual([]);
 });
 
-test("composer folder flow connects with read-only consent, imports one file, selects context, and disconnects", async ({
+test("Workspace shows project sources without requesting local folder access", async ({
   page,
 }) => {
-  const fixture = await installWorkspaceFixtures(page);
-  const nestedFormWarnings: string[] = [];
-  page.on("console", (message) => {
+  await installWorkspaceFixtures(page);
+  const folderRequests: string[] = [];
+  page.on("request", (request) => {
     if (
-      message.type() === "error" &&
-      /<form>.*(?:descendant|nested)/iu.test(message.text())
-    ) {
-      nestedFormWarnings.push(message.text());
-    }
+      /\/api\/projects\/[^/]+\/workspace(?:$|\/(roots|grants)(?:\/|$))/.test(
+        new URL(request.url()).pathname,
+      )
+    )
+      folderRequests.push(new URL(request.url()).pathname);
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/workspace");
-  await openWorkspaceFolderAccess(page);
-
-  await page
-    .getByRole("button", { name: "Hubungkan folder", exact: true })
-    .click();
-  await expect(
-    page.getByText("Pilih folder di komputer yang menjalankan PromptLab", {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "FP_PBKK", exact: true }).click();
-  await page.getByRole("button", { name: "Pilih folder “FP_PBKK”" }).click();
-  await page
-    .getByRole("button", {
-      name: "Hubungkan dan izinkan baca untuk FP_PBKK",
-    })
-    .click();
-  await expect(
-    page.getByRole("search", { name: "Cari di folder lokal" }),
-  ).toBeVisible();
-  await expect(page.locator("#workspace-composer form")).toHaveCount(0);
-  expect(nestedFormWarnings).toEqual([]);
-  const localSearch = page.getByRole("textbox", {
-    name: "Cari teks di folder lokal",
-  });
-  await localSearch.fill("Panduan");
-  await localSearch.press("Enter");
-  await expect(
-    page.getByRole("button", { name: /README\.md · baris 1/ }),
-  ).toBeVisible();
-  expect(fixture.runWrites).toEqual([]);
-  await page.getByRole("button", { name: "README.md", exact: true }).click();
-  await expect(
-    page.locator("pre").getByText("Panduan proyek FP_PBKK", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Impor file terpilih" }).click();
-  await expect(
-    page.getByText("Sumber lokal diimpor sebagai v1.", { exact: true }),
-  ).toBeVisible();
-
   await openWorkspaceContext(page);
-  const selectedSource = page.getByRole("checkbox", { name: /README\.md/ });
-  await expect(selectedSource).toBeChecked();
-  await closeWorkspaceContext(page);
-  for (const width of [320, 360, 390, 768, 1024, 1440]) {
-    await page.setViewportSize({ width, height: 844 });
-    const viewportDimensions = await page.evaluate(() => ({
-      documentWidth: document.documentElement.scrollWidth,
-      viewportWidth: document.documentElement.clientWidth,
-    }));
-    expect(
-      viewportDimensions.documentWidth,
-      `Workspace has no horizontal overflow at ${width}px`,
-    ).toBeLessThanOrEqual(viewportDimensions.viewportWidth);
-  }
-  await page.setViewportSize({ width: 390, height: 844 });
   await expect(
-    page
-      .getByTestId("workspace-chat-panel")
-      .getByRole("button", { name: "Konteks", exact: true }),
-  ).toHaveAttribute("aria-expanded", "false");
-
-  const screenshotDirectory = resolve(
-    process.cwd(),
-    "docs/implementation/screenshots",
-  );
-  await mkdir(screenshotDirectory, { recursive: true });
-  await page.evaluate(() => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-  });
-  await page.locator("#workspace-composer").screenshot({
-    path: resolve(
-      screenshotDirectory,
-      "workspace-folder-source-context-390.png",
-    ),
-    style: "nextjs-portal { display: none !important; }",
-  });
-
-  await page
-    .getByRole("textbox", { name: "Pesan" })
-    .fill("Ringkas file yang saya pilih.");
-  await page.getByRole("button", { name: "Kirim pesan", exact: true }).click();
-  await expect(
-    page.getByText("Halo! Ada yang bisa saya bantu?", { exact: true }),
-  ).toBeVisible();
-  expect(fixture.registrationWrites).toEqual([
-    { selectionToken: "selection-token" },
-  ]);
-  expect(fixture.grantWrites).toEqual([
-    {
-      approval: "read_only_project_root",
-      rootId: "0dc10c15-5c88-4d5e-8477-17cb41c568e9",
-    },
-  ]);
-  expect(fixture.importWrites).toEqual([{ path: "README.md" }]);
-  expect(fixture.runWrites[0]).toMatchObject({
-    retrieval: { strategy: "auto", sourceIds: [sourceId] },
-  });
-  expect(JSON.stringify(fixture.registrationWrites)).not.toContain("/home/");
-
-  await openWorkspaceContext(page);
-  await page.getByRole("button", { name: "Cabut", exact: true }).click();
-  await expect(
-    page
-      .getByRole("status")
-      .filter({ hasText: "Belum ada folder yang terhubung." }),
-  ).toContainText("Belum ada folder yang terhubung.");
-  expect(fixture.deletedGrantIds).toEqual([
-    "e12f49b8-2f08-44bc-90ee-f9956ac28801",
-  ]);
-  expect(fixture.revokedRootIds).toEqual([
-    "0dc10c15-5c88-4d5e-8477-17cb41c568e9",
-  ]);
-  expect(fixture.unexpectedRequests).toEqual([]);
-});
-
-test("registering another folder clears the old grant and allows a fresh connection", async ({
-  page,
-}) => {
-  const fixture = await installWorkspaceFixtures(page, {
-    secondFolderAvailable: true,
-    staleSearchOnGrantNumber: 2,
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/workspace");
-  await openWorkspaceFolderAccess(page);
-  await page.getByRole("button", { name: "Hubungkan folder" }).click();
-
-  await page.getByRole("button", { name: "FP_PBKK", exact: true }).click();
-  await page.getByRole("button", { name: "Pilih folder “FP_PBKK”" }).click();
-  await page
-    .getByRole("button", {
-      name: "Hubungkan dan izinkan baca untuk FP_PBKK",
-    })
-    .click();
-  const localSearch = page.getByRole("textbox", {
-    name: "Cari teks di folder lokal",
-  });
-  await expect(localSearch).toBeVisible();
-  await localSearch.fill("Panduan");
-  await page.getByRole("button", { name: "Cari", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: /README\.md · baris 1/ }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "README.md", exact: true }).click();
-  await expect(
-    page.locator("pre").getByText("Panduan proyek FP_PBKK", { exact: true }),
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: "Hubungkan folder" }).click();
-  await page.getByRole("button", { name: "Dokumen", exact: true }).click();
-  await page.getByRole("button", { name: "Pilih folder “Dokumen”" }).click();
-  await page
-    .getByRole("button", {
-      name: "Hubungkan dan izinkan baca untuk Dokumen",
-    })
-    .click();
-  await expect(localSearch).toBeVisible();
-  await expect(localSearch).toHaveValue("");
-  await expect(
-    page.getByText("Pilih file teks untuk membaca isinya.", { exact: true }),
-  ).toBeVisible();
-  expect(fixture.registrationWrites).toEqual([
-    { selectionToken: "selection-token" },
-    { selectionToken: "second-selection-token" },
-  ]);
-  expect(fixture.grantWrites).toEqual([
-    { approval: "read_only_project_root", rootId: firstRootId },
-    { approval: "read_only_project_root", rootId: secondRootId },
-  ]);
-
-  await localSearch.fill("Kadaluarsa");
-  await page.getByRole("button", { name: "Cari", exact: true }).click();
-  await expect(
-    page.getByText(
-      "Izin baca sudah tidak berlaku. Hubungkan kembali folder untuk memilih file.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("search", { name: "Cari di folder lokal" }),
+    page.getByText(/Baca file workspace|Hubungkan folder|File di komputer/),
   ).toHaveCount(0);
-  await expect(
-    page.getByText("Petunjuk folder Dokumen", { exact: true }),
-  ).toHaveCount(0);
-
-  await page
-    .getByRole("button", {
-      name: "Hubungkan dan izinkan baca untuk Dokumen",
-    })
-    .click();
-  await expect(localSearch).toBeVisible();
-  expect(fixture.grantWrites).toHaveLength(3);
-  expect(fixture.grantWrites[2]).toEqual({
-    approval: "read_only_project_root",
-    rootId: secondRootId,
-  });
-
-  const screenshotDirectory = resolve(
-    process.cwd(),
-    "docs/implementation/screenshots",
-  );
-  await mkdir(screenshotDirectory, { recursive: true });
-  await page.evaluate(() => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-  });
-  await page.locator("#workspace-composer").screenshot({
-    path: resolve(screenshotDirectory, "workspace-folder-reconnect-390.png"),
-    style: "nextjs-portal { display: none !important; }",
-  });
-
-  await localSearch.fill("Pulih");
-  await page.getByRole("button", { name: "Cari", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: /MULAI\.md · baris 1/ }),
-  ).toBeVisible();
-  expect(fixture.unexpectedRequests).toEqual([]);
+  expect(folderRequests).toEqual([]);
 });
-
-test("a folder remains connected when read access fails and can be retried", async ({
-  page,
-}) => {
-  const fixture = await installWorkspaceFixtures(page, {
-    failGrantNumbers: [1],
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/workspace");
-  await openWorkspaceFolderAccess(page);
-  await page.getByRole("button", { name: "Hubungkan folder" }).click();
-  await page.getByRole("button", { name: "FP_PBKK", exact: true }).click();
-  await page.getByRole("button", { name: "Pilih folder “FP_PBKK”" }).click();
-  await page
-    .getByRole("button", {
-      name: "Hubungkan dan izinkan baca untuk FP_PBKK",
-    })
-    .click();
-
-  await expect(
-    page.getByText("FP_PBKK sudah didaftarkan. Akses baca belum aktif.", {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    page
-      .getByRole("alert")
-      .filter({ hasText: "Izin baca sementara belum tersedia." }),
-  ).toContainText("Izin baca sementara belum tersedia.");
-  expect(fixture.registrationWrites).toEqual([
-    { selectionToken: "selection-token" },
-  ]);
-  expect(fixture.grantWrites).toEqual([
-    { approval: "read_only_project_root", rootId: firstRootId },
-  ]);
-
-  const retry = page.getByRole("button", {
-    name: "Hubungkan dan izinkan baca untuk FP_PBKK",
-  });
-  await expect(retry).toBeEnabled();
-  await retry.click();
-  await expect(
-    page.getByRole("search", { name: "Cari di folder lokal" }),
-  ).toBeVisible();
-  expect(fixture.grantWrites).toEqual([
-    { approval: "read_only_project_root", rootId: firstRootId },
-    { approval: "read_only_project_root", rootId: firstRootId },
-  ]);
-  expect(fixture.registrationWrites).toHaveLength(1);
-  expect(fixture.unexpectedRequests).toEqual([]);
-});
-
-test("remote or untrusted deployments show folder chooser as unavailable", async ({
-  page,
-}) => {
-  const fixture = await installWorkspaceFixtures(page, {
-    directoryPickerAvailable: false,
-  });
-  await page.goto("/settings");
-
-  await expect(
-    page.getByText(
-      /Pemilih folder hanya tersedia dari aplikasi lokal loopback dengan koneksi same-origin/,
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Hubungkan folder", exact: true }),
-  ).toBeDisabled();
-  expect(fixture.registrationWrites).toEqual([]);
-  expect(fixture.unexpectedRequests).toEqual([]);
-});
-
 test("chat shows live tools, recovery and interrupted updates on a narrow screen", async ({
   page,
 }, testInfo) => {

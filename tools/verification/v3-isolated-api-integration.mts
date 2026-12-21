@@ -723,7 +723,7 @@ let server: ChildProcess | null = null;
 let serverLog = "";
 let dockerAvailable = false;
 let dbUrl = "";
-let fixtureRoot = "";
+
 let durableCursorCreatedAtType = "not observed";
 const runtimeIssues: string[] = [];
 
@@ -751,74 +751,6 @@ try {
   );
   symlinkSync(privateDist, join(appRoot, distName), "dir");
   checks.push("isolated Next config has no workspace .env parent");
-
-  const fixtureProjectRoot = join(tempRoot, "fixture-project");
-  fixtureRoot = fixtureProjectRoot;
-  mkdirSync(join(fixtureProjectRoot, "notes"), {
-    recursive: true,
-    mode: 0o700,
-  });
-  writeFileSync(
-    join(fixtureProjectRoot, "notes", "readme.txt"),
-    "workspace searchneedle fixture\n",
-    { mode: 0o600 },
-  );
-  writeFileSync(
-    join(fixtureProjectRoot, "notes", "approved.txt"),
-    "before approval\n",
-    {
-      mode: 0o600,
-    },
-  );
-  writeFileSync(
-    join(fixtureProjectRoot, "notes", "rejected.txt"),
-    "keep unchanged\n",
-    {
-      mode: 0o600,
-    },
-  );
-  writeFileSync(
-    join(fixtureProjectRoot, "notes", "rollback.txt"),
-    "rollback before\n",
-    {
-      mode: 0o600,
-    },
-  );
-  writeFileSync(
-    join(fixtureProjectRoot, "notes", "conflict.txt"),
-    "before conflict\n",
-    {
-      mode: 0o600,
-    },
-  );
-  writeFileSync(join(fixtureProjectRoot, ".env"), "fixture-secret-value\n", {
-    mode: 0o600,
-  });
-  writeFileSync(
-    join(fixtureProjectRoot, "notes", "credentials.txt"),
-    "fixture-secret-value\n",
-    { mode: 0o600 },
-  );
-  const outsideFixturePath = join(tempRoot, "outside-secret.txt");
-  writeFileSync(outsideFixturePath, "R5_OUTSIDE_WORKSPACE_SECRET_MARKER\n", {
-    mode: 0o600,
-  });
-  symlinkSync(
-    outsideFixturePath,
-    join(fixtureProjectRoot, "notes", "outside-link.txt"),
-    "file",
-  );
-
-  const otherFixtureProjectRoot = join(tempRoot, "other-fixture-project");
-  mkdirSync(join(otherFixtureProjectRoot, "notes"), {
-    recursive: true,
-    mode: 0o700,
-  });
-  writeFileSync(
-    join(otherFixtureProjectRoot, "notes", "other-project.txt"),
-    "second project fixture\n",
-    { mode: 0o600 },
-  );
 
   const imageEnv = executableEnv(tempRoot);
   run(
@@ -925,12 +857,6 @@ try {
     PORT: String(appPort),
     HOSTNAME: "127.0.0.1",
     PROMPTLAB_DATABASE_URL: dbUrl,
-    PROMPTLAB_LOCAL_WORKSPACE_ROOTS: JSON.stringify([
-      { projectId: PROJECT_ID, rootPath: fixtureProjectRoot },
-      { projectId: OTHER_PROJECT_ID, rootPath: otherFixtureProjectRoot },
-    ]),
-    PROMPTLAB_LOCAL_WORKSPACE_WRITE_ENABLED: "1",
-    PROMPTLAB_LOCAL_WORKSPACE_WRITE_PROJECTS: JSON.stringify([PROJECT_ID]),
     PROMPTLAB_CAMPUS_API_KEY: "",
     PROMPTLAB_CAMPUS_MODEL: "",
     OPENAI_API_KEY: "",
@@ -952,7 +878,7 @@ try {
     appPort,
   );
   const baseUrl = `http://127.0.0.1:${appPort}`;
-  await waitForServer(server, baseUrl, serverLog, [dbUrl, fixtureProjectRoot]);
+  await waitForServer(server, baseUrl, serverLog, [dbUrl]);
   checks.push(
     "isolated production Next server started from the private artifact copy",
   );
@@ -1105,313 +1031,19 @@ try {
     );
   }
 
-  const statusResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace`,
-  );
-  assertStatus(statusResult, 200);
-  assert.equal(statusResult.payload.projectConfigured, true);
-  assert.equal(statusResult.payload.writeAvailable, true);
-  assert.equal(statusResult.payload.databaseConfigured, true);
-  const otherStatusResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${OTHER_PROJECT_ID}/workspace`,
-  );
-  assertStatus(otherStatusResult, 200);
-  assert.equal(otherStatusResult.payload.projectConfigured, true);
-  assert.equal(otherStatusResult.payload.writeAvailable, false);
-
-  const crossOriginGrant = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants`,
-    {
-      method: "POST",
-      body: { approval: "read_only_project_root" },
-      origin: "https://cross-origin.invalid",
-      fetchSite: "cross-site",
-    },
-  );
-  assertStatus(crossOriginGrant, 403, "ORIGIN_NOT_ALLOWED");
-
-  const readGrantResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants`,
-    { method: "POST", body: { approval: "read_only_project_root" } },
-  );
-  assertStatus(readGrantResult, 201);
-  assert.equal(readGrantResult.payload.access, "read_only");
-  assert.equal(readGrantResult.payload.scope, "project_root");
-  const readGrantId = String(readGrantResult.payload.grantId);
-
-  const listResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/list?path=notes`,
-  );
-  assertStatus(listResult, 200);
-  const listedEntries = listResult.payload.entries as Array<JsonRecord>;
-  assert.ok(listedEntries.some((entry) => entry.name === "readme.txt"));
-  assert.equal(
-    JSON.stringify(listResult.payload).includes(fixtureProjectRoot),
-    false,
-  );
-  assert.equal(
-    listedEntries.some(
-      (entry) => entry.name === ".env" || entry.name === "credentials.txt",
-    ),
-    false,
-  );
-  assert.equal(
-    listedEntries.some((entry) => entry.name === "outside-link.txt"),
-    false,
-  );
-
-  const readResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/read?path=notes/readme.txt`,
-  );
-  assertStatus(readResult, 200);
-  assert.equal(readResult.payload.content, "workspace searchneedle fixture\n");
-
-  const traversalRead = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/read?path=${encodeURIComponent("../outside-secret.txt")}`,
-  );
-  assertStatus(traversalRead, 400, "INVALID_PATH");
-  assert.equal(JSON.stringify(traversalRead.payload).includes(tempRoot), false);
-
-  const absoluteRead = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/read?path=${encodeURIComponent(outsideFixturePath)}`,
-  );
-  assertStatus(absoluteRead, 400, "INVALID_PATH");
-  assert.equal(JSON.stringify(absoluteRead.payload).includes(tempRoot), false);
-
-  const secretRead = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/read?path=.env`,
-  );
-  assertStatus(secretRead, 404, "SECRET_PATH_DENIED");
-
-  const symlinkRead = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/read?path=notes/outside-link.txt`,
-  );
-  assertStatus(symlinkRead, 404, "PATH_NOT_ALLOWED");
-
-  const searchResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/search?q=searchneedle`,
-  );
-  assertStatus(searchResult, 200);
-  const matches = searchResult.payload.matches as Array<JsonRecord>;
-  assert.equal(matches.length, 1);
-  assert.equal(matches[0]?.path, "notes/readme.txt");
-
-  const outsideSearch = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/search?q=R5_OUTSIDE_WORKSPACE_SECRET_MARKER`,
-  );
-  assertStatus(outsideSearch, 200);
-  assert.deepEqual(outsideSearch.payload.matches, []);
-
-  const crossProjectFile = await apiRequest(
-    baseUrl,
-    `/api/projects/${OTHER_PROJECT_ID}/workspace/grants/${readGrantId}/list?path=notes`,
-  );
-  assertStatus(crossProjectFile, 404, "GRANT_NOT_FOUND");
-
-  const otherGrantResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${OTHER_PROJECT_ID}/workspace/grants`,
-    { method: "POST", body: { approval: "read_only_project_root" } },
-  );
-  assertStatus(otherGrantResult, 201);
-  const otherGrantId = String(otherGrantResult.payload.grantId);
-  const reverseCrossProjectFile = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${otherGrantId}/list?path=notes`,
-  );
-  assertStatus(reverseCrossProjectFile, 404, "GRANT_NOT_FOUND");
-  const otherProjectRead = await apiRequest(
-    baseUrl,
-    `/api/projects/${OTHER_PROJECT_ID}/workspace/grants/${otherGrantId}/read?path=notes/other-project.txt`,
-  );
-  assertStatus(otherProjectRead, 200);
-  assert.equal(otherProjectRead.payload.content, "second project fixture\n");
-
-  const readGrantWriteAttempt = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/patches`,
-    {
-      method: "POST",
-      body: {
-        path: "notes/approved.txt",
-        content: "read grant cannot write\n",
-        source: "user_editor",
-      },
-    },
-  );
-  assertStatus(readGrantWriteAttempt, 503, "WRITE_NOT_CONFIGURED");
-  checks.push(
-    "HTTP workspace list/read/search enforce traversal, absolute-path, symlink, secret-file, and project-bound grant protections",
-  );
-
-  const missingWriteApproval = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/write`,
-    { method: "POST", body: {} },
-  );
-  assertStatus(missingWriteApproval, 400, "WRITE_APPROVAL_REQUIRED");
-
-  const writeGrantResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/write`,
-    {
-      method: "POST",
-      body: { approval: "workspace_write_project_root" },
-    },
-  );
-  assertStatus(writeGrantResult, 201);
-  assert.equal(writeGrantResult.payload.access, "workspace_write");
-  assert.equal(writeGrantResult.payload.scope, "project_root");
-  const writeGrantId = String(writeGrantResult.payload.grantId);
-  const writeBase = `/api/projects/${PROJECT_ID}/workspace/grants/${writeGrantId}`;
-
-  const approvedProposalResult = await apiRequest(
-    baseUrl,
-    `${writeBase}/patches`,
-    {
-      method: "POST",
-      body: {
-        path: "notes/approved.txt",
-        content: "after approval\n",
-        source: "user_editor",
-      },
-    },
-  );
-  assertStatus(approvedProposalResult, 201);
-  const approvedProposal = approvedProposalResult.payload;
-  const approvedPatchId = String(approvedProposal.patchId);
-  assert.equal(approvedProposal.status, "proposed");
-  assert.equal(approvedProposal.beforeContent, "before approval\n");
-  assert.equal(approvedProposal.proposedContent, "after approval\n");
-
-  const diffResult = await apiRequest(
-    baseUrl,
-    `${writeBase}/patches/${approvedPatchId}`,
-  );
-  assertStatus(diffResult, 200);
-  assert.equal(diffResult.payload.patchId, approvedPatchId);
-  assert.equal(typeof diffResult.payload.diff, "string");
-  assert.match(String(diffResult.payload.diff), /before approval/u);
-  assert.match(String(diffResult.payload.diff), /after approval/u);
-  assert.equal(
-    JSON.stringify(diffResult.payload).includes(fixtureProjectRoot),
-    false,
-  );
-
-  const approveResult = await apiRequest(
-    baseUrl,
-    `${writeBase}/patches/${approvedPatchId}/approve`,
-    { method: "POST", body: { approval: "apply_exact_patch" } },
-  );
-  assertStatus(approveResult, 200);
-  const applied = approveResult.payload.patch as JsonRecord;
-  assert.equal(applied.status, "approved");
-  assert.equal(
-    readFileSync(join(fixtureProjectRoot, "notes", "approved.txt"), "utf8"),
-    "after approval\n",
-  );
-
-  const rejectedProposal = await apiRequest(baseUrl, `${writeBase}/patches`, {
-    method: "POST",
-    body: {
-      path: "notes/rejected.txt",
-      content: "must not be applied\n",
-      source: "user_editor",
-    },
-  });
-  assertStatus(rejectedProposal, 201);
-  const rejectedPatchId = String(rejectedProposal.payload.patchId);
-  const rejectResult = await apiRequest(
-    baseUrl,
-    `${writeBase}/patches/${rejectedPatchId}/reject`,
-    { method: "POST", body: { decision: "reject_patch" } },
-  );
-  assertStatus(rejectResult, 200);
-  assert.equal(rejectResult.payload.status, "rejected");
-  assert.equal(
-    readFileSync(join(fixtureProjectRoot, "notes", "rejected.txt"), "utf8"),
-    "keep unchanged\n",
-  );
-
-  const rollbackProposal = await apiRequest(baseUrl, `${writeBase}/patches`, {
-    method: "POST",
-    body: {
-      path: "notes/rollback.txt",
-      content: "temporary approved content\n",
-      source: "user_editor",
-    },
-  });
-  assertStatus(rollbackProposal, 201);
-  const rollbackPatchId = String(rollbackProposal.payload.patchId);
-  const rollbackApprove = await apiRequest(
-    baseUrl,
-    `${writeBase}/patches/${rollbackPatchId}/approve`,
-    { method: "POST", body: { approval: "apply_exact_patch" } },
-  );
-  assertStatus(rollbackApprove, 200);
-  const rollbackResult = await apiRequest(
-    baseUrl,
-    `${writeBase}/patches/${rollbackPatchId}/rollback`,
-    { method: "POST", body: { approval: "restore_exact_before_bytes" } },
-  );
-  assertStatus(rollbackResult, 200);
-  const rolledBack = rollbackResult.payload.patch as JsonRecord;
-  assert.equal(rolledBack.status, "rolled_back");
-  assert.equal(
-    readFileSync(join(fixtureProjectRoot, "notes", "rollback.txt"), "utf8"),
-    "rollback before\n",
-  );
-
-  const conflictProposal = await apiRequest(baseUrl, `${writeBase}/patches`, {
-    method: "POST",
-    body: {
-      path: "notes/conflict.txt",
-      content: "proposed content\n",
-      source: "user_editor",
-    },
-  });
-  assertStatus(conflictProposal, 201);
-  const conflictPatchId = String(conflictProposal.payload.patchId);
-  writeFileSync(
-    join(fixtureProjectRoot, "notes", "conflict.txt"),
-    "concurrent fixture edit\n",
-    { mode: 0o600 },
-  );
-  const conflictResult = await apiRequest(
-    baseUrl,
-    `${writeBase}/patches/${conflictPatchId}/approve`,
-    { method: "POST", body: { approval: "apply_exact_patch" } },
-  );
-  assertStatus(conflictResult, 409, "PATCH_CONFLICT");
-  assert.equal(
-    readFileSync(join(fixtureProjectRoot, "notes", "conflict.txt"), "utf8"),
-    "concurrent fixture edit\n",
-  );
-  checks.push(
-    "HTTP workspace proposal diff, explicit approval, rejection, conflict protection, and rollback verified",
-  );
-
-  writeFileSync(markerFile, "900001\n", { mode: 0o600 });
-  const expiredGrantResult = await apiRequest(
-    baseUrl,
-    `/api/projects/${PROJECT_ID}/workspace/grants/${readGrantId}/read?path=notes/readme.txt`,
-  );
-  assertStatus(expiredGrantResult, 410, "GRANT_EXPIRED");
-  checks.push(
-    "HTTP workspace expired grant rejected after isolated server clock advance",
-  );
+  for (const [method, path] of [
+    ["GET", ""],
+    ["GET", "/roots"],
+    ["POST", "/grants"],
+    ["POST", "/grants/write"],
+  ] as const) {
+    const response = await fetch(
+      `${baseUrl}/api/projects/${PROJECT_ID}/workspace${path}`,
+      { method },
+    );
+    assert.equal(response.status, 404);
+  }
+  checks.push("Local folder access routes are absent");
 
   assert.equal(serverEnv.PROMPTLAB_CAMPUS_API_KEY, "");
   assert.equal(serverEnv.OPENAI_API_KEY, "");
@@ -1455,7 +1087,7 @@ try {
     )}\n`,
   );
   if (serverLog) {
-    const replacementPaths = [dbUrl, fixtureRoot, tempRoot ?? ""];
+    const replacementPaths = [dbUrl, tempRoot ?? ""];
     const tail = serverLogTail(serverLog, replacementPaths);
     if (tail) process.stderr.write(`Isolated Next server log tail:\n${tail}\n`);
   }

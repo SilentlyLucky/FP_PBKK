@@ -1,11 +1,11 @@
 import { PilotComparison } from "@/components/pilot-comparison";
-import { ExperimentsWorkspace } from "@/components/experiments-workspace";
+import { AgentComparison } from "@/components/agent-comparison";
 
 export default function ExperimentsPage() {
   return (
     <>
       <PilotComparison />
-      <ExperimentsWorkspace />
+      <AgentComparison />
     </>
   );
 }

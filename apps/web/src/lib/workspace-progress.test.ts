@@ -75,4 +75,10 @@ describe("workspace progress", () => {
       }),
     ).toMatchObject({ state: "failed", tool: "get_source" });
   });
+
+  it("langkah jejak tidak muncul sebagai kegiatan percakapan", () => {
+    expect(
+      progressStep("agent.action", { phase: "step", step: {} }),
+    ).toBeNull();
+  });
 });

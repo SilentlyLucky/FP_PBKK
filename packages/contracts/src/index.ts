@@ -750,6 +750,10 @@ export const PromptOptimizationRequestSchema = z
 export const WorkspaceChatRequestSchema = z
   .strictObject({
     format: z.literal("promptlab-workspace-chat-v1"),
+    // "baseline" sends the message to Qwen alone, with the benchmark direct or
+    // thinking parameters and no router, sandbox or evidence. Used by the
+    // Pengujian comparison. Omission means the v4 agent.
+    engine: z.enum(["agent", "baseline"]).optional(),
     target: z
       .strictObject({
         // Omission keeps historical runs on Codex.

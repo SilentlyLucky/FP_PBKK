@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ExternalLink,
   FileText,
-  GitBranch,
   MoreHorizontal,
   RefreshCw,
   Search,
@@ -16,7 +15,6 @@ import {
 
 import { useProjectScope } from "@/components/project-scope";
 import { KnowledgeGraphExplorer } from "@/components/knowledge-graph-explorer";
-import { LocalSourceBrowser } from "@/components/local-source-browser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { createBrowserUuid } from "@/lib/browser-uuid";
@@ -31,6 +29,17 @@ import styles from "./knowledge-workspace.module.css";
 
 type Permission = "local_only" | "campus_indexer_allowed";
 type Strategy = "lexical" | "graph" | "full_context";
+
+function sourceFormat(source: SourceSummary) {
+  const ext = source.displayName
+    .match(/\.([a-z0-9]{1,8})$/i)?.[1]
+    ?.toLowerCase();
+  if (ext === "docx") return "Word (.docx)";
+  if (ext === "md" || ext === "markdown") return "Markdown";
+  if (ext) return ext.toUpperCase();
+  if (source.contentType === "application/pdf") return "PDF";
+  return source.contentType === "text/markdown" ? "Markdown" : "Teks";
+}
 
 interface SourceSummary {
   id: string;
@@ -291,124 +300,6 @@ const CONVERTED_DOCUMENT_PATTERN =
 const SOURCE_FILE_ACCEPT =
   ".pdf,.txt,.md,.markdown,.tex,.py,.js,.ts,.tsx,.jsx,.css,.sql,.sh,.java,.cpp,.csv,.tsv,.xlsx,.xlsm,.ods,.docx,.docm,.pptx,.odt,.odp,.epub,.rtf,.html,.htm,.json,.xml,.yaml,.yml,.log,text/*,application/pdf";
 const KNOWLEDGE_SOURCE_PAGE_SIZE = 25;
-const RELATION_MAP_LIMIT = 16;
-
-interface RelationMapNode {
-  key: string;
-  label: string;
-  type: string;
-  x: number;
-  y: number;
-}
-
-interface RelationMapEdge {
-  assertion: AssertionSummary;
-  source: RelationMapNode;
-  target: RelationMapNode;
-  path: string;
-}
-
-function createRelationMap(assertions: AssertionSummary[]) {
-  const displayedAssertions = assertions.slice(0, RELATION_MAP_LIMIT);
-  const rawNodes = new Map<
-    string,
-    { key: string; label: string; type: string }
-  >();
-  const keyFor = (label: string, type: string) => JSON.stringify([type, label]);
-
-  for (const assertion of displayedAssertions) {
-    const subjectKey = keyFor(assertion.subject, assertion.subjectType);
-    const objectKey = keyFor(assertion.object, assertion.objectType);
-    rawNodes.set(subjectKey, {
-      key: subjectKey,
-      label: assertion.subject,
-      type: assertion.subjectType,
-    });
-    rawNodes.set(objectKey, {
-      key: objectKey,
-      label: assertion.object,
-      type: assertion.objectType,
-    });
-  }
-
-  const nodes = Array.from(rawNodes.values()).map((node, index, allNodes) => {
-    const angle = -Math.PI / 2 + (2 * Math.PI * index) / allNodes.length;
-    return {
-      ...node,
-      x: 500 + Math.cos(angle) * 290,
-      y: 300 + Math.sin(angle) * 180,
-    };
-  });
-  for (let iteration = 0; iteration < 90; iteration += 1) {
-    for (let leftIndex = 0; leftIndex < nodes.length; leftIndex += 1) {
-      for (
-        let rightIndex = leftIndex + 1;
-        rightIndex < nodes.length;
-        rightIndex += 1
-      ) {
-        const left = nodes[leftIndex];
-        const right = nodes[rightIndex];
-        if (!left || !right) continue;
-        const dx = right.x - left.x;
-        const dy = right.y - left.y;
-        const distance = Math.max(Math.hypot(dx, dy), 0.1);
-        const minimumDistance = 100;
-        if (distance >= minimumDistance) continue;
-        const separation = ((minimumDistance - distance) / distance) * 0.22;
-        left.x -= dx * separation;
-        left.y -= dy * separation;
-        right.x += dx * separation;
-        right.y += dy * separation;
-      }
-    }
-    for (const node of nodes) {
-      node.x = Math.min(950, Math.max(50, node.x));
-      node.y = Math.min(550, Math.max(50, node.y));
-    }
-  }
-  const nodeByKey = new Map(nodes.map((node) => [node.key, node]));
-  const edges = displayedAssertions
-    .map((assertion, index) => {
-      const source = nodeByKey.get(
-        keyFor(assertion.subject, assertion.subjectType),
-      );
-      const target = nodeByKey.get(
-        keyFor(assertion.object, assertion.objectType),
-      );
-      if (!source || !target) return null;
-
-      if (source.key === target.key) {
-        return {
-          assertion,
-          source,
-          target,
-          path: `M ${source.x - 16} ${source.y - 32} C ${source.x - 90} ${source.y - 130}, ${source.x + 90} ${source.y - 130}, ${source.x + 16} ${source.y - 32}`,
-        };
-      }
-
-      const dx = target.x - source.x;
-      const dy = target.y - source.y;
-      const length = Math.hypot(dx, dy);
-      const unitX = dx / length;
-      const unitY = dy / length;
-      const startX = source.x + unitX * 42;
-      const startY = source.y + unitY * 42;
-      const endX = target.x - unitX * 48;
-      const endY = target.y - unitY * 48;
-      const offset = ((index % 5) - 2) * 13;
-      const controlX = (startX + endX) / 2 - unitY * offset;
-      const controlY = (startY + endY) / 2 + unitX * offset;
-      return {
-        assertion,
-        source,
-        target,
-        path: `M ${startX} ${startY} Q ${controlX} ${controlY} ${endX} ${endY}`,
-      };
-    })
-    .filter((edge): edge is RelationMapEdge => edge !== null);
-
-  return { nodes, edges, displayedCount: displayedAssertions.length };
-}
 
 interface GraphSnapshotOption {
   id: string;
@@ -494,7 +385,7 @@ function referencePackData(payload: ReferencePackPayload) {
 }
 
 export function KnowledgeWorkspace() {
-  const { activeProjectId, activeProject } = useProjectScope();
+  const { activeProjectId } = useProjectScope();
   const [snapshot, setSnapshot] = useState<{
     projectId: string;
     data: KnowledgePayload;
@@ -535,14 +426,9 @@ export function KnowledgeWorkspace() {
   const sourceDialogRef = useRef<HTMLDialogElement>(null);
   const sourceReturnFocusRef = useRef<HTMLElement | null>(null);
   const [advancedToolsOpen, setAdvancedToolsOpen] = useState(false);
-  const [localImportOpen, setLocalImportOpen] = useState(false);
   const [workspaceView, setWorkspaceView] = useState<"files" | "relations">(
     "files",
   );
-  const [selectedRelationId, setSelectedRelationId] = useState<string | null>(
-    null,
-  );
-  const [relationPage, setRelationPage] = useState(0);
   const [sourceSearch, setSourceSearch] = useState("");
   const [debouncedSourceSearch, setDebouncedSourceSearch] = useState("");
   const [sourcePage, setSourcePage] = useState(1);
@@ -628,9 +514,6 @@ export function KnowledgeWorkspace() {
   const normalizedSourceSearch = sourceSearch.trim().toLowerCase();
   const visibleSources = listedSources;
   const currentSources = listedSources.filter((source) => source.eligible);
-  const sourcesNeedingReview = listedSources.filter(
-    (source) => !source.eligible,
-  );
   const activeAssertions = useMemo(
     () =>
       (data?.assertions ?? []).filter(
@@ -641,27 +524,6 @@ export function KnowledgeWorkspace() {
       ),
     [data?.assertions],
   );
-  const relationPageCount = Math.max(
-    1,
-    Math.ceil(activeAssertions.length / RELATION_MAP_LIMIT),
-  );
-  const currentRelationPage = Math.min(relationPage, relationPageCount - 1);
-  const relationMap = useMemo(() => {
-    const start = currentRelationPage * RELATION_MAP_LIMIT;
-    return createRelationMap(
-      activeAssertions.slice(start, start + RELATION_MAP_LIMIT),
-    );
-  }, [activeAssertions, currentRelationPage]);
-  const displayedAssertions = relationMap.edges.map((edge) => edge.assertion);
-  const relationRangeStart = currentRelationPage * RELATION_MAP_LIMIT + 1;
-  const relationRangeEnd =
-    currentRelationPage * RELATION_MAP_LIMIT + displayedAssertions.length;
-  const selectedRelation =
-    displayedAssertions.find(
-      (assertion) => assertion.id === selectedRelationId,
-    ) ??
-    displayedAssertions[0] ??
-    null;
   const activeGraphSnapshot = availableGraphSnapshots.find(
     (item) => item.active,
   );
@@ -670,22 +532,6 @@ export function KnowledgeWorkspace() {
     (data.readiness.snapshot.status === "stale" ||
       (activeGraphSnapshot && !activeGraphSnapshot.current)),
   );
-
-  useEffect(() => {
-    setRelationPage(0);
-    setSelectedRelationId(null);
-  }, [activeProjectId]);
-
-  function navigateRelationPage(offset: number) {
-    const nextPage = Math.min(
-      relationPageCount - 1,
-      Math.max(0, currentRelationPage + offset),
-    );
-    setRelationPage(nextPage);
-    setSelectedRelationId(
-      activeAssertions[nextPage * RELATION_MAP_LIMIT]?.id ?? null,
-    );
-  }
 
   const buildSourceIds = buildSelections[activeProjectId ?? ""] ?? [];
   const retrievalSourceIds = retrievalSelections[activeProjectId ?? ""] ?? [];
@@ -1201,7 +1047,7 @@ export function KnowledgeWorkspace() {
       setSourcePreview((current) =>
         current?.source.id === source.id ? null : current,
       );
-      setPermissionMessage("Sumber dihapus dan readiness proyek diperbarui.");
+      setPermissionMessage("Sumber dihapus.");
       setBuildPreview(null);
       setBuildIdempotencyKey(null);
       setBuildSelections((current) => ({
@@ -1458,32 +1304,8 @@ export function KnowledgeWorkspace() {
         : error
           ? "Tidak dapat dimuat"
           : "Status belum tersedia";
-  const snapshotStatusLabel =
-    knowledgeStatus ??
-    (data?.readiness.snapshot.status === "active"
-      ? "Aktif"
-      : data?.readiness.snapshot.status === "stale"
-        ? "Perlu build ulang"
-        : data?.readiness.snapshot.status === "none"
-          ? "Belum dibuat"
-          : (data?.readiness.snapshot.status ?? "Belum tersedia"));
-  const graphReadinessLabel =
-    knowledgeStatus ??
-    (data?.readiness.documents.eligible === 0
-      ? "Belum ada sumber"
-      : data?.readiness.retrieval.graphAvailable
-        ? "Snapshot tersedia"
-        : "Belum tersedia");
   const indexerStatusLabel =
-    knowledgeStatus ??
-    (data?.readiness.indexer.ready
-      ? `Siap · ${data.readiness.indexer.requestedModel}`
-      : "Belum siap");
-  const graphSnapshotLabel =
-    knowledgeStatus ??
-    (data?.snapshotId
-      ? `Snapshot ${data.snapshotId.slice(0, 8)}`
-      : "Belum ada snapshot");
+    knowledgeStatus ?? (data?.readiness.indexer.ready ? "Siap" : "Belum siap");
   const indexedSourceCount = listedSources.filter(
     (source) => source.extractStatus === "ready" && source.chunkCount > 0,
   ).length;
@@ -1508,22 +1330,10 @@ export function KnowledgeWorkspace() {
           data?.readiness.build.state === "running"
         ? "Sedang diindeks"
         : data?.readiness.snapshot.status === "stale"
-          ? "Graph perlu diperbarui"
+          ? "Perlu diperbarui"
           : data?.readiness.snapshot.status === "active"
             ? "Siap"
-            : "Belum dibangun");
-  const sourceSummaryNotice = !data
-    ? (knowledgeStatus ?? "Status sumber belum tersedia.")
-    : sourcesNeedingReview.length
-      ? `${sourcesNeedingReview.length} sumber pada halaman ini perlu ditinjau sebelum aktif.`
-      : currentSources.length
-        ? null
-        : sourceListData?.projectTotal === 0
-          ? "Belum ada sumber. Tambahkan file atau tempel teks."
-          : sourceListData?.total === 0
-            ? "Tidak ada sumber yang cocok dengan filter ini."
-            : "Halaman ini tidak memiliki sumber yang siap. Ubah filter atau buka halaman lain.";
-
+            : "Belum dibuat");
   function openSourceForm(
     trigger: HTMLElement,
     mode: "paste" | "upload",
@@ -1565,9 +1375,7 @@ export function KnowledgeWorkspace() {
           const files = event.dataTransfer.files;
           if (files.length !== 1) {
             setSourceMessage(null);
-            setError(
-              "Tarik satu file setiap kali agar kamu bisa meninjau izin dokumen.",
-            );
+            setError("Tarik satu file setiap kali.");
             return;
           }
           openSourceForm(
@@ -1579,10 +1387,7 @@ export function KnowledgeWorkspace() {
       >
         <Upload size={25} aria-hidden />
         <h2>Tarik file ke sini</h2>
-        <p>
-          PDF, DOCX, TXT, Markdown, CSV, JSON, dan kode. Tinjau izin sebelum
-          menyimpan.
-        </p>
+        <p>PDF, DOCX, TXT, Markdown, CSV, JSON, dan kode.</p>
         <div>
           <Button
             type="button"
@@ -1611,12 +1416,12 @@ export function KnowledgeWorkspace() {
                 ? "success"
                 : graphHealthLabel === "Gagal"
                   ? "danger"
-                  : graphHealthLabel === "Belum dibangun"
+                  : graphHealthLabel === "Belum dibuat"
                     ? "muted"
                     : "warning"
             }
           >
-            {graphHealthLabel}
+            Peta {graphHealthLabel.toLowerCase()}
           </Badge>
         </div>
         <div className={styles.overviewMetrics}>
@@ -1627,8 +1432,8 @@ export function KnowledgeWorkspace() {
           <div>
             <strong>{sourceListData ? indexedSourceCount : "—"}</strong>
             <span>
-              Terindeks di halaman, {sourceListData ? semanticReadyCount : "—"}{" "}
-              semantik siap
+              Terindeks di halaman ini,{" "}
+              {sourceListData ? semanticReadyCount : "—"} siap digunakan AI
             </span>
           </div>
           <div>
@@ -1637,7 +1442,7 @@ export function KnowledgeWorkspace() {
                 ? graphEntityCount
                 : "—"}
             </strong>
-            <span>Entitas graph</span>
+            <span>Entitas</span>
           </div>
           <div>
             <strong>
@@ -1831,9 +1636,8 @@ export function KnowledgeWorkspace() {
                   <details className={styles.sourceLimits}>
                     <summary>Batas dan dukungan file</summary>
                     <p className="helper">
-                      Ekstensi bebas. File selain PDF harus berupa teks UTF-8;
-                      CSV dan JSON dibaca sebagai teks biasa. PDF perlu lapisan
-                      teks, OCR tidak dilakukan, maksimal 50 halaman dan{" "}
+                      Gunakan UTF-8 untuk file teks. PDF perlu teks yang dapat
+                      dipilih, maksimal 50 halaman dan{" "}
                       {MAX_PDF_FILE_BYTES.toLocaleString("id-ID")} byte. Teks
                       dibatasi {MAX_SOURCE_BYTES.toLocaleString("id-ID")} byte.
                     </p>
@@ -1917,7 +1721,7 @@ export function KnowledgeWorkspace() {
                       setSourceSearch(event.target.value);
                       setSourcePage(1);
                     }}
-                    placeholder="Cari file…"
+                    placeholder="Cari file"
                   />
                 </div>
                 <label className="sr-only" htmlFor="knowledge-source-status">
@@ -1936,7 +1740,6 @@ export function KnowledgeWorkspace() {
                   <option value="indexed">Terindeks</option>
                   <option value="pending">Belum terindeks</option>
                   <option value="review">Perlu ditinjau</option>
-                  <option value="local">Hanya perangkat</option>
                 </select>
                 <label className="sr-only" htmlFor="knowledge-source-type">
                   Filter jenis sumber
@@ -1951,20 +1754,12 @@ export function KnowledgeWorkspace() {
                   }}
                 >
                   <option value="all">Semua jenis</option>
-                  {[
-                    "application/pdf",
-                    "paste",
-                    "reference_pack",
-                    "text/markdown",
-                    "text/plain",
-                    "upload",
-                  ]
-                    .sort()
-                    .map((kind) => (
-                      <option key={kind} value={kind}>
-                        {kind}
-                      </option>
-                    ))}
+                  <option value="upload">Unggahan</option>
+                  <option value="paste">Catatan</option>
+                  <option value="reference_pack">Referensi umum</option>
+                  <option value="application/pdf">PDF</option>
+                  <option value="text/markdown">Markdown</option>
+                  <option value="text/plain">Teks</option>
                 </select>
                 <Button
                   type="button"
@@ -2018,7 +1813,7 @@ export function KnowledgeWorkspace() {
                             <div className="knowledge-source-title">
                               <strong>{source.displayName}</strong>
                               <span className="helper">
-                                v{source.version} · diperbarui{" "}
+                                v{source.version}, diperbarui{" "}
                                 {new Date(source.updatedAt).toLocaleDateString(
                                   "id-ID",
                                 )}
@@ -2085,9 +1880,7 @@ export function KnowledgeWorkspace() {
                           </div>
                         </div>
                         <div className={styles.sourceMetaLine}>
-                          <Badge variant="muted">
-                            {source.contentType ?? source.sourceKind}
-                          </Badge>
+                          <Badge variant="muted">{sourceFormat(source)}</Badge>
                           <Badge
                             variant={
                               source.extractStatus === "ready" &&
@@ -2111,19 +1904,8 @@ export function KnowledgeWorkspace() {
                             }
                           >
                             {source.semanticReadiness?.status === "ready"
-                              ? "Semantik siap"
-                              : "Semantik belum siap"}
-                          </Badge>
-                          <Badge
-                            variant={
-                              source.permission === "local_only"
-                                ? "warning"
-                                : "muted"
-                            }
-                          >
-                            {source.permission === "local_only"
-                              ? "Hanya PromptLab"
-                              : "Izin indeks kampus"}
+                              ? "Siap digunakan AI"
+                              : "Belum siap"}
                           </Badge>
                           {!source.eligible ? (
                             <Badge variant="warning">Perlu ditinjau</Badge>
@@ -2133,25 +1915,18 @@ export function KnowledgeWorkspace() {
                           <details className={styles.sourceIndexDetails}>
                             <summary>Detail indeks</summary>
                             <div>
-                              <strong>Lengkap pada profil tersimpan</strong>
                               {source.semanticReadiness.profiles.map(
                                 (profile, index) => (
                                   <p key={`${profile.requestedModel}-${index}`}>
-                                    {profile.requestedModel} →{" "}
-                                    {profile.observedModel} ·{" "}
                                     {profile.embeddedChunkCount}/
-                                    {profile.chunkCount} chunk ·{" "}
+                                    {profile.chunkCount} chunk (
                                     {profile.status === "ready"
                                       ? "lengkap"
-                                      : "sebagian"}
+                                      : "belum lengkap"}
+                                    )
                                   </p>
                                 ),
                               )}
-                              <small>
-                                Coverage ini menggambarkan indeks tersimpan;
-                                kecocokan dengan profil query saat retrieval
-                                belum diverifikasi.
-                              </small>
                             </div>
                           </details>
                         ) : null}
@@ -2183,16 +1958,16 @@ export function KnowledgeWorkspace() {
                         {!activeProjectId
                           ? "Pilih proyek di bagian atas untuk melihat atau menambahkan sumber."
                           : sourceListData?.projectTotal === 0
-                            ? "Gunakan Tambah sumber di atas untuk mengunggah file atau menempel teks. File dari folder kerja lokal dapat diimpor dari bagian lanjutan."
+                            ? "Pilih file atau tambahkan catatan."
                             : sourceListData?.total === 0 ||
                                 normalizedSourceSearch
                               ? "Coba nama atau jenis sumber yang berbeda."
-                              : "Gunakan Tambah sumber di atas untuk mengunggah file atau menempel teks. File dari folder kerja lokal dapat diimpor dari bagian lanjutan."}
+                              : "Pilih file atau tambahkan catatan."}
                       </p>
                     </div>
                   </div>
                 )}
-                {sourceListData && sourceListData.total > 0 ? (
+                {sourceListData && sourceListData.totalPages > 1 ? (
                   <nav
                     className={styles.relationPagination}
                     aria-label="Halaman sumber"
@@ -2240,19 +2015,9 @@ export function KnowledgeWorkspace() {
                     <div>
                       <h3>{sourcePreview.source.displayName}</h3>
                       <p className="helper">
-                        v{sourcePreview.source.version} · {previewChunkCount}{" "}
-                        chunk · SHA-256{" "}
-                        {sourcePreview.source.checksum.slice(0, 12)}…
+                        Versi {sourcePreview.source.version},{" "}
+                        {previewChunkCount} chunk
                       </p>
-                      {sourcePreview.source.sourceMetadata.origin ===
-                        "local_workspace" &&
-                      typeof sourcePreview.source.sourceMetadata
-                        .relativePath === "string" ? (
-                        <p className="helper">
-                          Asal lokal:{" "}
-                          {sourcePreview.source.sourceMetadata.relativePath}
-                        </p>
-                      ) : null}
                     </div>
                     <Button
                       type="button"
@@ -2306,12 +2071,12 @@ export function KnowledgeWorkspace() {
       ) : (
         <section
           className={styles.graphExplorerSection}
-          aria-label="Knowledge Graph"
+          aria-label="Peta relasi"
         >
           <div className={styles.graphExplorerHeading}>
             <div>
-              <h2>Knowledge Graph</h2>
-              <p>Jelajahi hubungan yang didukung bukti dari sumber proyek.</p>
+              <h2>Peta relasi</h2>
+              <p>Pilih relasi untuk melihat kutipan sumber.</p>
             </div>
             <Badge
               variant={
@@ -2348,60 +2113,27 @@ export function KnowledgeWorkspace() {
         open={advancedToolsOpen}
         onToggle={(event) => setAdvancedToolsOpen(event.currentTarget.open)}
       >
-        <summary>
-          Alat lanjutan · indeks, build GraphRAG, retrieval, referensi, impor
-          lokal
-        </summary>
+        <summary>Alat lanjutan</summary>
         <div className={styles.advancedFacts}>
-          <span>Snapshot: {snapshotStatusLabel}</span>
-          <span>GraphRAG: {graphReadinessLabel}</span>
-          <span>Indexer: {indexerStatusLabel}</span>
-          <span>Snapshot graph: {graphSnapshotLabel}</span>
           {activeProjectId ? (
             <div className={styles.memoryExport}>
               <Button asChild variant="ghost">
                 <a
                   href={`/api/projects/${activeProjectId}/memory?format=markdown&audience=evaluator`}
-                  aria-label="Unduh wiki verified memory evaluator, termasuk kasus dan kriteria holdout"
+                  aria-label="Unduh wiki evaluasi (Markdown)"
                 >
-                  <FileText aria-hidden="true" size={15} /> Wiki evaluator
+                  <FileText aria-hidden="true" size={15} /> Unduh wiki evaluasi
                 </a>
               </Button>
-              <span className="helper">
-                Ekspor Markdown untuk evaluator, bukan retrieval runtime.
-              </span>
             </div>
           ) : null}
         </div>
         <div className={styles.advancedGrid}>
           <details className={styles.secondaryDisclosure}>
-            <summary>Referensi umum · sumber publik dan preview</summary>
+            <summary>Referensi umum</summary>
             <Card
               className={`knowledge-reference-pack ${styles.referenceCard}`}
             >
-              <CardHeader>
-                <div className="card-heading-row">
-                  <div>
-                    <CardTitle>Referensi umum</CardTitle>
-                    <CardDescription>
-                      Kumpulan ringkas dari sumber publik untuk prompt,
-                      evaluasi, retrieval, keamanan, dan provenance. Preview
-                      hanya membaca metadata dan kutipan; belum mengimpor atau
-                      mengindeks sumber.
-                    </CardDescription>
-                  </div>
-                  <Badge variant="muted">
-                    {referenceData?.metadata.status ===
-                    "researched_only_not_ingested"
-                      ? "Belum ditambahkan"
-                      : referenceData
-                        ? "Siap ditinjau"
-                        : referenceLoading
-                          ? "Memuat referensi"
-                          : "Status belum tersedia"}
-                  </Badge>
-                </div>
-              </CardHeader>
               <CardContent className="reference-pack-content">
                 {activeProjectId && referenceError ? (
                   <div className="knowledge-reference-error" role="alert">
@@ -2423,34 +2155,14 @@ export function KnowledgeWorkspace() {
                   <>
                     <div className="reference-pack-summary">
                       <div>
-                        <span className="panel-label">Kumpulan sumber</span>
-                        <strong>
-                          {referenceData.metadata.corpus_id ?? "Referensi umum"}
-                        </strong>
                         <span className="helper">
                           {referenceData.metadata.scope?.bounds?.source_count ??
                             referenceData.sources.length}{" "}
-                          sumber ·{" "}
+                          sumber,{" "}
                           {referenceData.metadata.scope?.bounds?.chunk_count ??
                             referenceData.previews.length}{" "}
-                          ringkasan · versi riset{" "}
-                          {referenceData.metadata.schema_version ??
-                            "tidak tersedia"}
+                          ringkasan
                         </span>
-                        {referenceData.metadata.scope?.purpose ? (
-                          <p className="helper">
-                            {referenceData.metadata.scope.purpose}
-                          </p>
-                        ) : null}
-                        {referenceData.metadata.source_snapshot_at_utc ? (
-                          <span className="helper">
-                            Ditinjau{" "}
-                            {new Date(
-                              referenceData.metadata.source_snapshot_at_utc,
-                            ).toLocaleString("id-ID", { timeZone: "UTC" })}{" "}
-                            UTC
-                          </span>
-                        ) : null}
                       </div>
                       <div className="reference-pack-actions">
                         <Button
@@ -2480,10 +2192,6 @@ export function KnowledgeWorkspace() {
                         </Button>
                       </div>
                     </div>
-                    <p className="helper" role="note">
-                      Sumber yang diimpor masuk ke indexing otomatis. Provider
-                      yang dikonfigurasi memprosesnya saat worker berjalan.
-                    </p>
                     {activeProjectId && referenceImportMessage ? (
                       <p className="success-message" role="status">
                         {referenceImportMessage}
@@ -2554,7 +2262,7 @@ export function KnowledgeWorkspace() {
                       </ul>
                     </section>
                     <section aria-labelledby="reference-preview-list-title">
-                      <h3 id="reference-preview-list-title">Preview bukti</h3>
+                      <h3 id="reference-preview-list-title">Kutipan</h3>
                       <ul className="reference-preview-list">
                         {referenceData.previews.map((preview) => {
                           const sourceIndex = referenceData.sources.findIndex(
@@ -2619,7 +2327,7 @@ export function KnowledgeWorkspace() {
                 ) : !referenceError ? (
                   <p className="helper" role="status">
                     {referenceLoading
-                      ? "Memuat metadata, sumber publik, dan preview…"
+                      ? "Memuat referensi"
                       : !activeProjectId
                         ? "Pilih proyek untuk meninjau referensi umum."
                         : "Referensi umum belum tersedia."}
@@ -2628,33 +2336,10 @@ export function KnowledgeWorkspace() {
               </CardContent>
             </Card>
           </details>
-          <details
-            className={styles.secondaryDisclosure}
-            onToggle={(event) => setLocalImportOpen(event.currentTarget.open)}
-          >
-            <summary>Impor file dari folder kerja lokal</summary>
-            {advancedToolsOpen && localImportOpen ? (
-              <LocalSourceBrowser
-                key={activeProjectId ?? "no-project"}
-                onImported={() => {
-                  reloadSourceList(true);
-                  return refresh(false);
-                }}
-              />
-            ) : null}
-          </details>
-
           <Card className={styles.buildCard} id="knowledge-graph-build">
             <CardHeader>
               <div className="card-heading-row">
-                <div>
-                  <CardTitle>Graph build</CardTitle>
-                  <CardDescription>
-                    Preview tidak memanggil model. Setelah Anda memilih sumber
-                    dan meninjau budget, build dapat langsung diantrekan saat
-                    provider indexer siap.
-                  </CardDescription>
-                </div>
+                <CardTitle>Buat peta relasi</CardTitle>
                 <Badge
                   variant={
                     data?.readiness.indexer.ready
@@ -2669,18 +2354,8 @@ export function KnowledgeWorkspace() {
               </div>
             </CardHeader>
             <CardContent className="knowledge-build-content">
-              <p className="helper" role="status">
-                {data?.snapshotId
-                  ? `Preview retrieval memakai snapshot aktif ${data.snapshotId}.`
-                  : "Belum ada snapshot aktif; snapshot terbaru akan diaktifkan oleh backend setelah build selesai."}{" "}
-                API saat ini menampilkan snapshot aktif. Pilih sumber di bawah
-                untuk membangun snapshot berikutnya.
-              </p>
               <fieldset className="source-selection build-source-selection">
-                <legend>
-                  Pilih sumber untuk build · {selectedBuildSources.length}{" "}
-                  dipilih
-                </legend>
+                <legend>Pilih sumber ({selectedBuildSources.length})</legend>
                 <div className="source-selection-list">
                   {currentSources.length ? (
                     currentSources.map((source) => (
@@ -2697,8 +2372,7 @@ export function KnowledgeWorkspace() {
                             {source.displayName}
                           </span>
                           <span className="helper">
-                            v{source.version} · {source.chunkCount} chunk · siap
-                            dipilih untuk build
+                            Versi {source.version}, {source.chunkCount} chunk
                           </span>
                         </span>
                       </label>
@@ -2716,8 +2390,8 @@ export function KnowledgeWorkspace() {
                   )}
                 </div>
               </fieldset>
-              {data?.readiness.indexer.reason ? (
-                <p className="helper">{data.readiness.indexer.reason}</p>
+              {data && !data.readiness.indexer.ready ? (
+                <p className="helper">Layanan pembuat peta belum tersedia.</p>
               ) : null}
               {buildError ? (
                 <p className="error-message" role="alert">
@@ -2732,12 +2406,12 @@ export function KnowledgeWorkspace() {
                   disabled={buildBusy || !selectedBuildSources.length}
                 >
                   <Search aria-hidden="true" size={15} />{" "}
-                  {buildBusy ? "Memeriksa…" : "Pratinjau build"}
+                  {buildBusy ? "Memeriksa…" : "Periksa pilihan"}
                 </Button>
               </div>
               {currentSources.length && !selectedBuildSources.length ? (
                 <p className="helper" role="status">
-                  Pilih minimal satu sumber. Pilihan kosong tidak memulai build.
+                  Pilih minimal satu sumber.
                 </p>
               ) : null}
               {buildPreview?.projectId === activeProjectId ? (
@@ -2745,7 +2419,7 @@ export function KnowledgeWorkspace() {
                   className="build-preview"
                   aria-label="Pratinjau graph build"
                 >
-                  <h3>Pratinjau sumber dan budget</h3>
+                  <h3>Perkiraan penggunaan</h3>
                   <dl className="build-preview-facts">
                     <div>
                       <dt>Model</dt>
@@ -2801,10 +2475,6 @@ export function KnowledgeWorkspace() {
                       {buildPreview.providerReason}
                     </p>
                   ) : null}
-                  <p className="helper">
-                    Percobaan ulang dari preview dan budget yang sama memakai
-                    kunci idempoten yang sama agar tidak membuat build duplikat.
-                  </p>
                   <Button
                     type="button"
                     onClick={() => void enqueueBuild()}
@@ -2815,12 +2485,12 @@ export function KnowledgeWorkspace() {
                       maxModelCalls > buildPreview.maxModelCalls
                     }
                   >
-                    {buildBusy ? "Mengantrekan…" : "Enqueue build"}
+                    {buildBusy ? "Mengantrekan…" : "Buat peta"}
                   </Button>
                 </section>
               ) : null}
               <div className="knowledge-builds">
-                <h3>Build terakhir</h3>
+                <h3>Riwayat pembuatan</h3>
                 {data?.builds.length ? (
                   data.builds.slice(0, 8).map((build) => {
                     const failed = build.failedChunks;
@@ -2829,7 +2499,7 @@ export function KnowledgeWorkspace() {
                         <div className="build-row-heading">
                           <div>
                             <strong>
-                              {build.extractorModel ?? "Campus model"}
+                              {build.extractorModel ?? "Model proyek"}
                             </strong>
                             <span className="helper">
                               {new Date(build.requestedAt).toLocaleString(
@@ -2884,43 +2554,24 @@ export function KnowledgeWorkspace() {
                 ) : (
                   <p className="helper">
                     {!activeProjectId
-                      ? "Pilih proyek untuk melihat status build."
+                      ? "Pilih proyek untuk melihat riwayat."
                       : loading
-                        ? "Memuat status build…"
+                        ? "Memuat riwayat"
                         : data
-                          ? "Belum ada build. Indexing semantik berjalan otomatis setelah sumber disimpan; graph build diantrekan dari panel ini."
-                          : "Status build belum dapat dimuat."}
+                          ? "Belum ada riwayat."
+                          : "Riwayat belum tersedia."}
                   </p>
                 )}
               </div>
             </CardContent>
           </Card>
 
-          <Card className={styles.graphCard}>
-            <CardHeader>
-              <div className="card-heading-row">
-                <div>
-                  <CardTitle>Graph dan evidence</CardTitle>
-                  <CardDescription>
-                    extracted_supported berarti kutipan dan relasi lolos
-                    validasi struktural; bukan verifikasi kebenaran semantik.
-                  </CardDescription>
-                </div>
-                <Badge
-                  variant={
-                    data?.readiness.snapshot.status === "active"
-                      ? "success"
-                      : data?.readiness.snapshot.status === "stale"
-                        ? "warning"
-                        : "muted"
-                  }
-                >
-                  {graphSnapshotLabel}
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent>
-              {data?.assertions.length ? (
+          {data?.assertions.length ? (
+            <Card className={styles.graphCard}>
+              <CardHeader>
+                <CardTitle>Relasi dan bukti</CardTitle>
+              </CardHeader>
+              <CardContent>
                 <ul className="assertion-list">
                   {data.assertions.map((assertion) => (
                     <li className="assertion-card" key={assertion.id}>
@@ -2942,13 +2593,6 @@ export function KnowledgeWorkspace() {
                           {assertionStatusLabel(assertion.status)}
                         </Badge>
                       </div>
-                      <p className="helper">
-                        Versi assertion {assertion.version} ·{" "}
-                        {assertion.eligible
-                          ? "eligible"
-                          : "review atau evidence tidak aktif"}{" "}
-                        · kutipan cocok tidak membuktikan interpretasi semantik.
-                      </p>
                       {Object.keys(assertion.qualifiers).some(
                         (key) => assertion.qualifiers[key] !== null,
                       ) ? (
@@ -3019,7 +2663,7 @@ export function KnowledgeWorkspace() {
                                 void reviewAssertion(assertion, "accept")
                               }
                             >
-                              Terima assertion
+                              Terima relasi
                             </Button>
                             <Button
                               type="button"
@@ -3030,7 +2674,7 @@ export function KnowledgeWorkspace() {
                                 void reviewAssertion(assertion, "reject")
                               }
                             >
-                              Tolak assertion
+                              Tolak relasi
                             </Button>
                           </div>
                         </div>
@@ -3038,38 +2682,12 @@ export function KnowledgeWorkspace() {
                     </li>
                   ))}
                 </ul>
-              ) : (
-                <div className="empty-state">
-                  <div>
-                    <GitBranch aria-hidden="true" size={22} />
-                    <p>
-                      {!activeProjectId
-                        ? "Pilih proyek untuk melihat graph."
-                        : loading
-                          ? "Memuat graph evidence…"
-                          : data?.snapshotId
-                            ? "Belum ada assertion pada snapshot aktif."
-                            : data
-                              ? "Belum ada snapshot aktif."
-                              : "Status graph belum dapat dimuat."}
-                    </p>
-                    <p className="helper">
-                      Bangun graph dari sumber yang Anda pilih. Relasi tanpa
-                      kutipan persis tidak akan diaktifkan.
-                    </p>
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
+              </CardContent>
+            </Card>
+          ) : null}
           <Card className={styles.retrievalCard}>
             <CardHeader>
-              <CardTitle>Pratinjau retrieval</CardTitle>
-              <CardDescription>
-                Query ini hanya mencari dan menyimpan trace; tidak memanggil
-                model generation.
-              </CardDescription>
+              <CardTitle>Uji pencarian</CardTitle>
             </CardHeader>
             <CardContent className="knowledge-retrieval-content">
               <div className="knowledge-retrieval-controls">
@@ -3103,7 +2721,7 @@ export function KnowledgeWorkspace() {
                 </div>
                 <div className="field">
                   <label htmlFor="knowledge-snapshot-selection">
-                    Snapshot untuk preview
+                    Versi peta
                   </label>
                   <select
                     id="knowledge-snapshot-selection"
@@ -3119,41 +2737,31 @@ export function KnowledgeWorkspace() {
                       setRetrievalPreview(null);
                     }}
                   >
-                    <option value="">Snapshot aktif</option>
+                    <option value="">Peta aktif</option>
                     {availableGraphSnapshots
                       .filter((item) => !item.active)
                       .map((item) => (
                         <option key={item.id} value={item.id}>
-                          {item.revision
-                            ? `Revision ${item.revision}`
-                            : "Snapshot"}{" "}
-                          · {item.state} ·{" "}
+                          {item.revision ? `Versi ${item.revision}` : "Peta"}{" "}
                           {item.current ? "sumber cocok" : "sumber berubah"}
                         </option>
                       ))}
                   </select>
-                  <p className="helper">
-                    {graphSnapshotLoading
-                      ? "Memuat daftar snapshot…"
-                      : graphSnapshotError
-                        ? graphSnapshotError
-                        : retrievalSnapshotSelection
-                          ? availableGraphSnapshots.find(
-                              (item) => item.id === retrievalSnapshotSelection,
-                            )?.current
-                            ? "Snapshot dipilih masih cocok dengan versi sumber saat ini."
-                            : "Snapshot dipilih mungkin sudah usang; preview akan menampilkan alasan fallback dari backend."
-                          : data?.readiness.snapshot.id
-                            ? `Menggunakan snapshot aktif ${data.readiness.snapshot.id}.`
-                            : "Belum ada snapshot aktif; preview tetap dapat memakai lexical search."}
-                  </p>
+                  {graphSnapshotLoading || graphSnapshotError ? (
+                    <p className="helper">
+                      {graphSnapshotError ?? "Memuat versi peta"}
+                    </p>
+                  ) : retrievalSnapshotSelection &&
+                    !availableGraphSnapshots.find(
+                      (item) => item.id === retrievalSnapshotSelection,
+                    )?.current ? (
+                    <p className="helper">Versi ini mungkin sudah usang.</p>
+                  ) : null}
                 </div>
               </div>
               {currentSources.length ? (
                 <fieldset className="source-selection retrieval-source-selection">
-                  <legend>
-                    Sumber untuk query · {retrievalSourceIds.length} dipilih
-                  </legend>
+                  <legend>Pilih sumber ({retrievalSourceIds.length})</legend>
                   <div className="source-selection-list">
                     {currentSources.map((source) => (
                       <label className="source-choice" key={source.id}>
@@ -3172,15 +2780,14 @@ export function KnowledgeWorkspace() {
                             {source.displayName}
                           </span>
                           <span className="helper">
-                            v{source.version} · {source.chunkCount} chunk
+                            Versi {source.version}, {source.chunkCount} chunk
                           </span>
                         </span>
                       </label>
                     ))}
                     {!retrievalSourceIds.length ? (
                       <p className="helper">
-                        Tidak ada sumber dipilih; preview ini menghasilkan nol
-                        evidence.
+                        Pilih sumber untuk mencari kutipan.
                       </p>
                     ) : null}
                   </div>
@@ -3192,7 +2799,7 @@ export function KnowledgeWorkspace() {
                     : loading
                       ? "Memuat sumber…"
                       : data
-                        ? "Belum ada sumber aktif; preview dengan pilihan kosong menghasilkan nol evidence."
+                        ? "Belum ada sumber aktif."
                         : "Daftar sumber belum dapat dimuat."}
                 </p>
               )}
@@ -3203,7 +2810,7 @@ export function KnowledgeWorkspace() {
                 disabled={retrievalBusy || !retrievalQuery.trim()}
               >
                 <Search aria-hidden="true" size={15} />{" "}
-                {retrievalBusy ? "Mencari…" : "Jalankan preview"}
+                {retrievalBusy ? "Mencari…" : "Uji pencarian"}
               </Button>
               {retrievalError ? (
                 <p className="error-message" role="alert">
@@ -3219,7 +2826,7 @@ export function KnowledgeWorkspace() {
                   <div className="retrieval-result-heading">
                     <strong>
                       {activePreview.strategyUsed === "graph"
-                        ? "Graph evidence"
+                        ? "Bukti dari peta"
                         : `${activePreview.strategyUsed} fallback`}
                     </strong>
                     <span className="helper">
@@ -3229,7 +2836,7 @@ export function KnowledgeWorkspace() {
                   </div>
                   <dl className="retrieval-facts">
                     <div>
-                      <dt>Snapshot</dt>
+                      <dt>Versi peta</dt>
                       <dd className="mono">
                         {activePreview.snapshotId ?? "Tidak digunakan"}
                       </dd>
@@ -3270,9 +2877,7 @@ export function KnowledgeWorkspace() {
                       ))}
                     </ul>
                   ) : (
-                    <p className="helper">
-                      Tidak ada evidence eligible untuk query ini.
-                    </p>
+                    <p className="helper">Tidak ada kutipan yang cocok.</p>
                   )}
                 </section>
               ) : null}

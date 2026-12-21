@@ -6,7 +6,6 @@ import {
   MAX_KNOWLEDGE_SOURCE_PAGE_SIZE,
   MAX_KNOWLEDGE_SOURCE_BYTES,
 } from "@promptlab/db";
-import { knowledgeSnapshotStoreFromEnvironment } from "@promptlab/tools";
 
 import { databaseOrUnavailable, parseRouteId } from "@/lib/api";
 import {
@@ -154,19 +153,10 @@ export async function POST(
   if ("response" in database) return database.response;
 
   try {
-    const { rawBytes, ...form } = await parseKnowledgeSourceForm(request);
-    const snapshot = rawBytes
-      ? await knowledgeSnapshotStoreFromEnvironment().put(projectId, rawBytes)
-      : null;
+    const form = await parseKnowledgeSourceForm(request);
     const source = await createKnowledgeSource(database.db, {
       ...form,
       projectId,
-      ...(snapshot
-        ? {
-            rawByteSha256: snapshot.sha256,
-            rawByteSize: snapshot.size,
-          }
-        : {}),
     });
     return Response.json({ source }, { status: 201 });
   } catch (error) {

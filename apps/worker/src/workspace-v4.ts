@@ -597,7 +597,7 @@ export type WorkspaceV4Result =
   | {
       outcome: "clarification_required";
       spec: PahamiSpec;
-      specSource: "model" | "fallback";
+      specSource: "model" | "fallback" | "baseline";
       clarification: {
         question: string;
         choices: string[];
@@ -609,7 +609,7 @@ export type WorkspaceV4Result =
   | {
       outcome: "answered";
       spec: PahamiSpec;
-      specSource: "model" | "fallback";
+      specSource: "model" | "fallback" | "baseline";
       policy: AnswerPolicy;
       evidence: V4Evidence | null;
       answer: string;
@@ -673,6 +673,12 @@ export async function runWorkspaceV4(
     searchQueryCount: spec.search_queries.length,
     difficulty: spec.difficulty,
     confidence: spec.confidence,
+    request: parts.current.slice(0, 300),
+    requestLength: parts.current.length,
+    language: spec.language,
+    programLanguage: spec.program_language,
+    answerFormat: spec.answer_format,
+    testCount: spec.test_io.length + spec.test_asserts.length,
   });
 
   if (
@@ -899,6 +905,7 @@ async function solveWithBenchmarkFlow(
         ? "Senopati menulis kode lalu mengujinya dengan contoh dari pesan."
         : "Senopati menulis kode. Bahasa ini tidak dijalankan di sandbox.",
       route: "code",
+      executable: isExecutableLanguage(spec.program_language),
       testCount: spec.test_io.length + spec.test_asserts.length,
       programLanguage: spec.program_language,
     });
