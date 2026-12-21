@@ -277,6 +277,9 @@ async function native(
           attempt: name,
           ok: run.ok,
           execs,
+          // Preview for the activity trace only, never sent back to the model.
+          code: toolCode(call.function.arguments).slice(0, 800),
+          output: String(run.output ?? "").slice(0, 400),
         });
         messages.push({
           role: "tool",
@@ -398,6 +401,11 @@ export async function solveMathV4(
       source: outcome.source,
       answer: outcome.answer?.slice(0, 200) ?? null,
       attempts: outcome.attempts.length,
+      votes: outcome.attempts.map((item) => ({
+        name: item.name,
+        answer: item.answer?.slice(0, 60) ?? null,
+        cut: isCut(item),
+      })),
     });
     return outcome;
   };

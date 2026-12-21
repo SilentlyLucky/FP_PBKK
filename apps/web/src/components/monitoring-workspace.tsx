@@ -13,7 +13,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { MonitoringLiveActivity } from "@/components/monitoring-live-activity";
 import { MonitoringRequestLogs } from "@/components/monitoring-request-logs";
-import { RunsPanel } from "@/components/runs-panel";
 import { useProjectScope } from "@/components/project-scope";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -190,11 +189,6 @@ function formatMilliseconds(value: number | null): string {
   return `${Math.round(value).toLocaleString("id-ID")} ms`;
 }
 
-function formatRate(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "Tidak tersedia";
-  return `${value.toLocaleString("id-ID", { maximumFractionDigits: 2 })} token/dtk`;
-}
-
 function MetricCard({
   label,
   value,
@@ -336,8 +330,6 @@ export function MonitoringWorkspace() {
 
   const inputTokens = summary?.tokens.input;
   const outputTokens = summary?.tokens.output;
-  const cacheRead = summary?.tokens.cacheRead;
-  const cacheWrite = summary?.tokens.cacheWrite;
   const errorRate = summary?.requests.errorRate ?? null;
   const errorDenominator = summary?.requests.errorRateDenominator ?? 0;
 
@@ -522,125 +514,6 @@ export function MonitoringWorkspace() {
                 Untuk memeriksa koneksi baru, buka Pengaturan.
               </p>
             </section>
-
-            <section className={styles.panel} aria-labelledby="runtime-title">
-              <header className={styles.panelHeader}>
-                <span className={styles.panelIcon} aria-hidden="true">
-                  <Database size={17} />
-                </span>
-                <div>
-                  <h2 id="runtime-title">Aktivitas layanan</h2>
-                  <p>
-                    Metrik hanya muncul saat data yang diperlukan tersimpan.
-                  </p>
-                </div>
-              </header>
-              {summary ? (
-                <dl className={styles.runtimeFacts}>
-                  <div>
-                    <dt>Aktivitas agen pada rentang ini</dt>
-                    <dd>
-                      {summary.agentActivity.status === "observed"
-                        ? `${summary.agentActivity.eventsInRange.toLocaleString("id-ID")} langkah tercatat`
-                        : "Tidak tersedia"}
-                    </dd>
-                    <small>
-                      Langkah terakhir{" "}
-                      {formatTime(summary.agentActivity.lastObservedAt)}
-                    </small>
-                  </div>
-                  <div>
-                    <dt>Pemroses tugas</dt>
-                    <dd>
-                      {summary.worker.status === "observed"
-                        ? `Terakhir aktif ${formatTime(summary.worker.lastHeartbeatAt)}`
-                        : "Tidak tersedia"}
-                    </dd>
-                    <small>
-                      {summary.worker.reason ?? "Layanan melaporkan statusnya."}
-                    </small>
-                  </div>
-                  <div>
-                    <dt>Cache input dilaporkan</dt>
-                    <dd>{formatPercent(summary.tokens.cacheReadShare)}</dd>
-                    <small>
-                      {summary.tokens.cacheReadShareRecords > 0
-                        ? `${summary.tokens.cacheReadShareRecords} record dengan input dan cache read dilaporkan bersama`
-                        : "Tidak ada pasangan metrik provider yang kompatibel"}
-                    </small>
-                  </div>
-                </dl>
-              ) : (
-                <p className={styles.emptyCopy}>
-                  Aktivitas layanan tidak tersedia pada rentang ini.
-                </p>
-              )}
-              <details className={styles.diagnosticDetails}>
-                <summary>Lihat coverage dan durasi</summary>
-                {summary ? (
-                  <div className={styles.diagnosticContent}>
-                    <dl className={styles.usageFacts}>
-                      <div>
-                        <dt>Input estimasi</dt>
-                        <dd>{formatNumber(inputTokens?.estimated ?? null)}</dd>
-                      </div>
-                      <div>
-                        <dt>Output estimasi</dt>
-                        <dd>{formatNumber(outputTokens?.estimated ?? null)}</dd>
-                      </div>
-                      <div>
-                        <dt>Cache read dilaporkan</dt>
-                        <dd>{formatNumber(cacheRead?.reported ?? null)}</dd>
-                      </div>
-                      <div>
-                        <dt>Cache write dilaporkan</dt>
-                        <dd>{formatNumber(cacheWrite?.reported ?? null)}</dd>
-                      </div>
-                    </dl>
-                    <p className={styles.panelFootnote}>
-                      {summary.tokens.usageRecords.toLocaleString("id-ID")}{" "}
-                      catatan penggunaan dari{" "}
-                      {summary.requests.total.toLocaleString("id-ID")}{" "}
-                      permintaan. Data yang belum tersedia tidak dihitung
-                      sebagai nol.
-                    </p>
-                    <h3>Kecepatan jawaban</h3>
-                    <ul className={styles.distributionList}>
-                      <li>
-                        <strong>Waktu hingga token pertama</strong>
-                        <span>
-                          {summary.timeToFirstToken.length
-                            ? summary.timeToFirstToken
-                                .map(
-                                  (item) =>
-                                    `${distributionName(item)}: ${formatMilliseconds(item.median)} median`,
-                                )
-                                .join(" / ")
-                            : "Tidak tersedia; event first token belum tersimpan."}
-                        </span>
-                      </li>
-                      <li>
-                        <strong>Token per detik</strong>
-                        <span>
-                          {summary.tokensPerSecond.length
-                            ? summary.tokensPerSecond
-                                .map(
-                                  (item) =>
-                                    `${distributionName(item)}: ${formatRate(item.median)} median`,
-                                )
-                                .join(" / ")
-                            : "Tidak tersedia; event streaming dan output token terlapor diperlukan."}
-                        </span>
-                      </li>
-                    </ul>
-                  </div>
-                ) : (
-                  <p className={styles.emptyCopy}>
-                    Data diagnostik tidak tersedia.
-                  </p>
-                )}
-              </details>
-            </section>
           </section>
 
           <MonitoringLiveActivity
@@ -655,23 +528,6 @@ export function MonitoringWorkspace() {
             range={range}
             refreshSignal={refreshSignal}
           />
-
-          <section
-            className={styles.liveSection}
-            aria-labelledby="live-runs-title"
-          >
-            <header className={styles.liveHeading}>
-              <div>
-                <h2 id="live-runs-title">Proses aktif dan urutan langkah</h2>
-                <p>
-                  Filter run, buka langkah tercatat, dan ikuti replay per
-                  sequence.
-                </p>
-              </div>
-              <Badge variant="muted">SSE dengan replay</Badge>
-            </header>
-            <RunsPanel mode="monitoring" />
-          </section>
         </>
       )}
     </div>

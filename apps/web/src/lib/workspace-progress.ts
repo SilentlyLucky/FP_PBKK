@@ -197,6 +197,8 @@ export function progressStep(
     case "answering":
       return info("Menyusun jawaban");
     case "senopati_provider_telemetry":
+    case "step":
+      // Langkah jejak kegiatan, ditampilkan di halaman Pengujian saja.
       return null;
     default:
       return info("Memproses permintaan");

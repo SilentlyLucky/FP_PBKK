@@ -301,6 +301,10 @@ export async function solveCodeV4(
       cut: trial.stop !== "done",
       outTokens: trial.outTokens,
       seconds: Math.round(trial.seconds),
+      // Preview for the activity trace only, never sent back to the model.
+      language,
+      code: trial.code.slice(0, 600),
+      feedback: trial.feedback ? String(trial.feedback).slice(0, 400) : null,
     });
     if (trial.ok) break;
   }
