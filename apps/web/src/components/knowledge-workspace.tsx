@@ -1721,56 +1721,58 @@ export function KnowledgeWorkspace() {
                     placeholder="Cari file"
                   />
                 </div>
-                <label className="sr-only" htmlFor="knowledge-source-status">
-                  Filter status sumber
-                </label>
-                <select
-                  id="knowledge-source-status"
-                  className="select"
-                  value={sourceStatusFilter}
-                  onChange={(event) => {
-                    setSourceStatusFilter(event.target.value);
-                    setSourcePage(1);
-                  }}
-                >
-                  <option value="all">Semua status</option>
-                  <option value="indexed">Terindeks</option>
-                  <option value="pending">Belum terindeks</option>
-                  <option value="review">Perlu ditinjau</option>
-                </select>
-                <label className="sr-only" htmlFor="knowledge-source-type">
-                  Filter jenis sumber
-                </label>
-                <select
-                  id="knowledge-source-type"
-                  className="select"
-                  value={sourceTypeFilter}
-                  onChange={(event) => {
-                    setSourceTypeFilter(event.target.value);
-                    setSourcePage(1);
-                  }}
-                >
-                  <option value="all">Semua jenis</option>
-                  <option value="upload">Unggahan</option>
-                  <option value="paste">Catatan</option>
-                  <option value="reference_pack">Referensi umum</option>
-                  <option value="application/pdf">PDF</option>
-                  <option value="text/markdown">Markdown</option>
-                  <option value="text/plain">Teks</option>
-                </select>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Muat ulang sumber"
-                  onClick={() => {
-                    reloadSourceList();
-                    void refresh(true);
-                  }}
-                  disabled={loading}
-                >
-                  <RefreshCw aria-hidden="true" size={15} />
-                </Button>
+                <div className={styles.sourceFilters}>
+                  <label className="sr-only" htmlFor="knowledge-source-status">
+                    Filter status sumber
+                  </label>
+                  <select
+                    id="knowledge-source-status"
+                    className="select"
+                    value={sourceStatusFilter}
+                    onChange={(event) => {
+                      setSourceStatusFilter(event.target.value);
+                      setSourcePage(1);
+                    }}
+                  >
+                    <option value="all">Semua status</option>
+                    <option value="indexed">Terindeks</option>
+                    <option value="pending">Belum terindeks</option>
+                    <option value="review">Perlu ditinjau</option>
+                  </select>
+                  <label className="sr-only" htmlFor="knowledge-source-type">
+                    Filter jenis sumber
+                  </label>
+                  <select
+                    id="knowledge-source-type"
+                    className="select"
+                    value={sourceTypeFilter}
+                    onChange={(event) => {
+                      setSourceTypeFilter(event.target.value);
+                      setSourcePage(1);
+                    }}
+                  >
+                    <option value="all">Semua jenis</option>
+                    <option value="upload">Unggahan</option>
+                    <option value="paste">Catatan</option>
+                    <option value="reference_pack">Referensi umum</option>
+                    <option value="application/pdf">PDF</option>
+                    <option value="text/markdown">Markdown</option>
+                    <option value="text/plain">Teks</option>
+                  </select>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Muat ulang sumber"
+                    onClick={() => {
+                      reloadSourceList();
+                      void refresh(true);
+                    }}
+                    disabled={loading}
+                  >
+                    <RefreshCw aria-hidden="true" size={15} />
+                  </Button>
+                </div>
               </div>
             </div>
           </CardHeader>
@@ -1790,9 +1792,7 @@ export function KnowledgeWorkspace() {
                 {sourceListError}
               </p>
             ) : null}
-            <div
-              className={styles.sourceListAndPreview}
-            >
+            <div className={styles.sourceListAndPreview}>
               <div className={styles.sourceListPane}>
                 {visibleSources.length ? (
                   <ul className="knowledge-source-list">

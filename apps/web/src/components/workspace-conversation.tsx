@@ -2106,15 +2106,18 @@ export function WorkspaceConversation() {
                 <MenuIcon size={20} />
               </button>
               <span className={styles.targetName}>{MAIN_TARGET_NAME}</span>
-              <span className={styles.readyBadge}>
-                {!activeProjectId
-                  ? "Pilih proyek"
-                  : providerLoading
-                    ? "Memuat"
-                    : codexTargetReady && optimizerReady
-                      ? "Siap"
+              {/* Status hanya tampil bila ada yang perlu diperhatikan. Saat siap tidak ada tulisan. */}
+              {!activeProjectId ||
+              providerLoading ||
+              !(codexTargetReady && optimizerReady) ? (
+                <span className={styles.readyBadge}>
+                  {!activeProjectId
+                    ? "Pilih proyek"
+                    : providerLoading
+                      ? "Memuat"
                       : "Perlu pengaturan"}
-              </span>
+                </span>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
