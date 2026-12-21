@@ -213,8 +213,14 @@ services:
       target: sandbox
     init: true
     read_only: true
+    # Docker memasang tmpfs dengan noexec. C dan C++ dikompilasi lalu binary-nya
+    # dijalankan dari folder kerja, jadi folder itu butuh exec (kalau tidak:
+    # Permission denied pada ./main dan semua tes C dan C++ gagal). /tmp tetap noexec.
     tmpfs:
-      - /tmp:size=256m,mode=1777
+      - /tmp:size=64m,mode=1777
+      - /work:size=256m,mode=1777,exec,nosuid,nodev
+    environment:
+      SANDBOX_WORK_DIR: /work
     cap_drop:
       - ALL
     security_opt:
