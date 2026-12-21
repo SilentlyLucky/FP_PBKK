@@ -37,7 +37,7 @@ function safeHref(value: string): string | null {
 }
 
 const inlinePattern =
-  /(`[^`]+`|\\\([\s\S]+?\\\)|\$\$[^$\n]+\$\$|\$[^$\n]+\$|\[[^\]]+\]\([^\s)]+\)|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|(?<!\*)\*[^*]+\*(?!\*)|(?<!_)_[^_]+_(?!_))/gu;
+  /(`[^`]+`|\\\([\s\S]+?\\\)|\$\$[^$\n]+\$\$|\$[^$\n]+\$|\\boxed\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\[[^\]]+\]\([^\s)]+\)|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|(?<!\*)\*[^*]+\*(?!\*)|(?<!_)_[^_]+_(?!_))/gu;
 
 function renderInline(value: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
@@ -57,6 +57,9 @@ function renderInline(value: string, keyPrefix: string): ReactNode[] {
           {token.slice(1, -1)}
         </code>,
       );
+    } else if (token.startsWith("\\boxed{")) {
+      // Model sering menulis \boxed{...} tanpa tanda dolar.
+      nodes.push(<MathExpression key={key} expression={token} />);
     } else if (token.startsWith("\\(") && token.endsWith("\\)")) {
       nodes.push(<MathExpression key={key} expression={token.slice(2, -2)} />);
     } else if (token.startsWith("$$") && token.endsWith("$$")) {
@@ -398,6 +401,19 @@ export function WorkspaceMessage({
           key={`block-${blockKey++}`}
           display
           expression={inlineBlockMath[1] ?? ""}
+        />,
+      );
+      index += 1;
+      continue;
+    }
+    // Baris yang hanya berisi jawaban akhir \boxed{...} tampil sebagai kotak tengah.
+    const boxedLine = /^\s*(\\boxed\{[^\n]*\})\s*[.。]?\s*$/u.exec(line);
+    if (boxedLine) {
+      blocks.push(
+        <MathExpression
+          key={`block-${blockKey++}`}
+          display
+          expression={boxedLine[1] ?? ""}
         />,
       );
       index += 1;
