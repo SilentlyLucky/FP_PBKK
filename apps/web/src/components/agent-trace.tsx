@@ -10,19 +10,39 @@ import {
 } from "@/lib/comparison-metrics";
 import styles from "./agent-trace.module.css";
 
-const KIND_LABEL: Record<TraceKind, string> = {
-  router: "ROUTER",
-  policy: "POLICY",
-  llm: "LLM",
-  tool: "TOOL",
-  sandbox: "SANDBOX",
-  verify: "VERIFY",
-  retrieve: "RETRIEVE",
-  decision: "DECISION",
-  final: "FINAL",
+// Nama peran hanya tampilan. Semua peran berjalan dalam satu alur worker
+// dan model yang sama, jejak tidak menambah panggilan LLM.
+const AGENT: Record<TraceKind, { name: string; role: string }> = {
+  router: {
+    name: "Navigator",
+    role: "Router: memahami tugas dan memilih jalur",
+  },
+  policy: { name: "Strategist", role: "Policy: memilih strategi solver" },
+  llm: {
+    name: "Solver",
+    role: "Solver: model Qwen menghasilkan kandidat jawaban",
+  },
+  tool: {
+    name: "Executor",
+    role: "Tool: menjalankan kode Python untuk menghitung",
+  },
+  sandbox: {
+    name: "Sandbox Runner",
+    role: "Sandbox: menguji kode di lingkungan terisolasi",
+  },
+  retrieve: { name: "Scout", role: "Retriever: mencari bukti di dokumen" },
+  verify: { name: "Verifier", role: "Verifier: memeriksa dan memilih jawaban" },
+  decision: { name: "Arbiter", role: "Arbiter: memutuskan hasil akhir" },
+  final: { name: "Composer", role: "Composer: menyusun jawaban akhir" },
 };
 
-const STAGES = ["Router", "Policy", "Solver", "Verify", "Final"] as const;
+const STAGES = [
+  AGENT.router.name,
+  AGENT.policy.name,
+  AGENT.llm.name,
+  AGENT.verify.name,
+  AGENT.final.name,
+] as const;
 const STAGE_OF: Record<TraceKind, number> = {
   router: 0,
   policy: 1,
@@ -63,18 +83,23 @@ function FlowBar({ steps, running }: { steps: TraceStep[]; running: boolean }) {
 function Metrics({ step }: { step: TraceStep }) {
   const metrics = step.metrics;
   if (!metrics) return null;
-  const parts = [
-    metrics.seconds > 0 ? formatDuration(metrics.seconds * 1_000) : null,
+  const cells = [
+    metrics.seconds > 0 ? formatDuration(metrics.seconds * 1_000) : "",
     metrics.inputTokens !== null
       ? `${formatCount(metrics.inputTokens)} masuk`
-      : null,
+      : "",
     metrics.outputTokens !== null
       ? `${formatCount(metrics.outputTokens)} keluar`
-      : null,
-  ].filter(Boolean);
-  return parts.length ? (
-    <span className={styles.metrics}>{parts.join(" / ")}</span>
-  ) : null;
+      : "",
+  ];
+  if (!cells.some(Boolean)) return null;
+  return (
+    <span className={styles.metrics}>
+      {cells.map((cell, index) => (
+        <span key={index}>{cell}</span>
+      ))}
+    </span>
+  );
 }
 
 function Row({ label, value }: { label: string; value: string | null }) {
@@ -90,49 +115,62 @@ function Row({ label, value }: { label: string; value: string | null }) {
 function StepCard({
   step,
   technical,
+  last,
 }: {
   step: TraceStep;
   technical: boolean;
+  last: boolean;
 }) {
   return (
-    <li className={styles.step} data-kind={step.kind}>
-      <details open={technical}>
+    <li
+      className={styles.step}
+      data-kind={step.kind}
+      data-final={step.kind === "final" ? "true" : undefined}
+      data-last={last ? "true" : undefined}
+    >
+      <span className={styles.node} aria-hidden="true">
+        {step.n}
+      </span>
+      <details open={technical} className={styles.detail}>
         <summary>
-          <span className={styles.num}>{step.n}</span>
-          <span className={styles.kind}>{KIND_LABEL[step.kind]}</span>
           <span className={styles.title}>{step.title}</span>
+          <span className={styles.agent} title={AGENT[step.kind].role}>
+            {AGENT[step.kind].name}
+          </span>
           <Metrics step={step} />
         </summary>
-        <dl className={styles.body}>
-          <Row label="Input" value={step.input} />
-          <Row label="Proses" value={step.process} />
-          <Row label="Output" value={step.output} />
-        </dl>
-        {step.tool ? (
-          <div className={styles.tool}>
-            <span className={styles.toolName}>{step.tool.name}</span>
-            {step.tool.code ? <pre>{step.tool.code}</pre> : null}
-            {step.tool.result ? (
-              <pre className={styles.result}>{step.tool.result}</pre>
-            ) : null}
-          </div>
-        ) : null}
-        {step.metrics?.stop && step.metrics.stop !== "done" ? (
-          <p className={styles.warn}>
-            Berhenti karena{" "}
-            {step.metrics.stop === "length"
-              ? "batas token tercapai"
-              : step.metrics.stop === "repeat"
-                ? "keluaran berulang"
-                : "melewati batas waktu"}
-          </p>
-        ) : null}
-        {step.decision ? (
-          <p className={styles.decision}>
-            <b>{step.decision.choice}</b>
-            <span>{step.decision.reason}</span>
-          </p>
-        ) : null}
+        <div className={styles.content}>
+          <dl className={styles.body}>
+            <Row label="Input" value={step.input} />
+            <Row label="Proses" value={step.process} />
+            <Row label="Output" value={step.output} />
+          </dl>
+          {step.tool ? (
+            <div className={styles.tool}>
+              <span className={styles.toolName}>{step.tool.name}</span>
+              {step.tool.code ? <pre>{step.tool.code}</pre> : null}
+              {step.tool.result ? (
+                <pre className={styles.result}>{step.tool.result}</pre>
+              ) : null}
+            </div>
+          ) : null}
+          {step.metrics?.stop && step.metrics.stop !== "done" ? (
+            <p className={styles.warn}>
+              Berhenti karena{" "}
+              {step.metrics.stop === "length"
+                ? "batas token tercapai"
+                : step.metrics.stop === "repeat"
+                  ? "keluaran berulang"
+                  : "melewati batas waktu"}
+            </p>
+          ) : null}
+          {step.decision ? (
+            <p className={styles.decision}>
+              <b>{step.decision.choice}</b>
+              <span>{step.decision.reason}</span>
+            </p>
+          ) : null}
+        </div>
       </details>
     </li>
   );
@@ -175,16 +213,21 @@ export function AgentTrace({
       ) : null}
       {steps.length ? (
         <ol className={styles.list} key={technical ? "t" : "r"}>
-          {steps.map((step) => (
-            <StepCard key={step.n} step={step} technical={technical} />
+          {steps.map((step, index) => (
+            <StepCard
+              key={step.n}
+              step={step}
+              technical={technical}
+              last={index === steps.length - 1}
+            />
           ))}
         </ol>
       ) : (
         <p className={styles.empty}>Menunggu langkah pertama</p>
       )}
       <p className={styles.foot}>
-        Jejak dicatat dari hasil yang sudah ada. Overhead jejak: 0 token LLM
-        tambahan, dan tidak masuk ke konteks model.
+        Jejak dicatat dari hasil yang sudah ada dan tidak menambah panggilan
+        model.
       </p>
     </section>
   );

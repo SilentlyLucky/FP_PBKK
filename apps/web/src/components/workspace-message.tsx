@@ -1,6 +1,7 @@
 "use client";
 
 import { Check, Copy } from "lucide-react";
+import { copyText } from "@/lib/copy-text";
 import { createElement, useId, useState, type ReactNode } from "react";
 
 import {
@@ -114,11 +115,10 @@ export function CodeBlock({
     language.toLowerCase() === "mermaid" ? parseMermaidFlowchart(code) : null;
 
   async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(code);
+    if (await copyText(code)) {
       setCopyState("copied");
       window.setTimeout(() => setCopyState("idle"), 1600);
-    } catch {
+    } else {
       setCopyState("failed");
       window.setTimeout(() => setCopyState("idle"), 2200);
     }

@@ -12,9 +12,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { AgentTrace } from "@/components/agent-trace";
 import { RunActivityList } from "@/components/run-activity";
 import { RunTokenBreakdown } from "@/components/run-token-breakdown";
 import { WorkspaceMessage } from "@/components/workspace-message";
+import { copyText } from "@/lib/copy-text";
+import type { TraceStep } from "@/lib/comparison-metrics";
+import { mergeTraceStep, traceStepFromEvent } from "@/lib/run-trace-steps";
 import type { RunActivityEvent } from "@/lib/run-activity";
 import {
   parseWorkspaceTrace,
@@ -61,11 +65,10 @@ function CopyAnswerButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyText(text)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
-    } catch {
+    } else {
       setCopied(false);
     }
   }
@@ -83,7 +86,7 @@ function CopyAnswerButton({ text }: { text: string }) {
       ) : (
         <Copy aria-hidden="true" size={15} />
       )}
-      {copied ? <span role="status">Tersalin</span> : null}
+      <span role="status">{copied ? "Tersalin" : "Salin jawaban"}</span>
     </button>
   );
 }
@@ -126,6 +129,7 @@ interface RunResultSnapshot {
   retrievalTraceIds: string[];
   graphSnapshotId: string | null;
   workspaceTrace: WorkspaceTraceStep[];
+  traceSteps: TraceStep[];
 }
 
 interface WorkspaceChatRecommendation {
@@ -343,6 +347,7 @@ export function WorkspaceRunResult({
     retrievalTraceIds: [],
     graphSnapshotId: null,
     workspaceTrace: [],
+    traceSteps: [],
   });
   const runSnapshot =
     snapshot.key === runKey
@@ -370,6 +375,7 @@ export function WorkspaceRunResult({
           retrievalTraceIds: [],
           graphSnapshotId: null,
           workspaceTrace: [],
+          traceSteps: [],
         };
   const current =
     initialStatus === "canceled" && !runSnapshot.completed
@@ -553,6 +559,7 @@ export function WorkspaceRunResult({
             };
           }
         }
+        const traceStep = traceStepFromEvent(event);
         setSnapshot((previous) => {
           const base = previous.key === runKey ? previous : current;
           return {
@@ -593,6 +600,9 @@ export function WorkspaceRunResult({
             workspaceTrace: workspaceTrace.length
               ? workspaceTrace
               : base.workspaceTrace,
+            traceSteps: traceStep
+              ? mergeTraceStep(base.traceSteps, traceStep)
+              : base.traceSteps,
           };
         });
         const nextStatus =
@@ -1000,36 +1010,41 @@ export function WorkspaceRunResult({
           </div>
         )}
 
-        <RunTokenBreakdown
-          projectId={projectId}
-          runId={runId}
-          ready={terminal}
-          mode="workspace_chat"
-        />
-        {current.activityEvents.length || current.errorCode ? (
-          <details className={styles.chatActivity}>
-            <summary>Detail kegiatan</summary>
-            <div className={styles.activityContent}>
-              {current.errorCode ? (
-                <section className={styles.failureDetails}>
-                  <h3>Kode untuk bantuan</h3>
-                  <code>{current.errorCode}</code>
-                </section>
-              ) : null}
-              {current.activityEvents.length ? (
-                <RunActivityList
-                  events={current.activityEvents}
-                  context={{ providerLabel }}
-                  label="Aktivitas percakapan"
-                />
-              ) : null}
-            </div>
-          </details>
-        ) : null}
-
-        <div className={styles.chatAnswerActions}>
+        <div className={styles.chatToolbar}>
           {current.completed && displayAnswer && current.text ? (
             <CopyAnswerButton text={current.text} />
+          ) : null}
+          <RunTokenBreakdown
+            projectId={projectId}
+            runId={runId}
+            ready={terminal}
+            mode="workspace_chat"
+          />
+          {current.activityEvents.length || current.errorCode ? (
+            <details className={styles.chatActivity}>
+              <summary>Detail kegiatan</summary>
+              <div className={styles.activityContent}>
+                {current.errorCode ? (
+                  <section className={styles.failureDetails}>
+                    <h3>Kode untuk bantuan</h3>
+                    <code>{current.errorCode}</code>
+                  </section>
+                ) : null}
+                {current.traceSteps.length ? (
+                  <AgentTrace
+                    steps={current.traceSteps}
+                    running={!terminal}
+                    showFlow
+                  />
+                ) : current.activityEvents.length ? (
+                  <RunActivityList
+                    events={current.activityEvents}
+                    context={{ providerLabel }}
+                    label="Aktivitas percakapan"
+                  />
+                ) : null}
+              </div>
+            </details>
           ) : null}
           <Link
             className="workspace-result-link"
