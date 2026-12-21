@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { IdSchema } from "@promptlab/contracts";
 import Link from "next/link";
 
 import { useProjectScope } from "@/components/project-scope";
+import { AgentTrace } from "@/components/agent-trace";
 import { RunActivityList } from "@/components/run-activity";
+import { traceStepsFromEvents } from "@/lib/run-trace-steps";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,7 +17,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type { RunActivityEvent } from "@/lib/run-activity";
+import type {
+  RunActivityContext,
+  RunActivityEvent,
+} from "@/lib/run-activity";
 
 interface RunRow {
   id: string;
@@ -132,6 +137,36 @@ const eventNames = [
 ];
 
 type RunsPanelMode = "runs" | "monitoring";
+
+/** Jejak agen bila run memuat langkahnya, dan semua event mentah dilipat di bawahnya. */
+function RunTimeline({
+  events,
+  running,
+  context,
+}: {
+  events: TimelineEvent[];
+  running: boolean;
+  context?: RunActivityContext;
+}) {
+  const steps = useMemo(() => traceStepsFromEvents(events), [events]);
+  const list = (
+    <RunActivityList
+      events={events}
+      {...(context ? { context } : {})}
+      label="Urutan aktivitas run"
+    />
+  );
+  if (!steps.length) return list;
+  return (
+    <div className="run-timeline">
+      <AgentTrace steps={steps} running={running} showFlow />
+      <details className="run-timeline-events">
+        <summary>Semua event ({events.length})</summary>
+        {list}
+      </details>
+    </div>
+  );
+}
 
 export function RunsPanel({ mode = "runs" }: { mode?: RunsPanelMode }) {
   const {
@@ -783,8 +818,15 @@ function RunsPanelContent({
           ) : events.length === 0 ? (
             <div className="compact-empty">Menunggu event tersimpan…</div>
           ) : (
-            <RunActivityList
+            <RunTimeline
               events={events}
+              running={
+                selectedRun
+                  ? ["queued", "running", "cancel_requested"].includes(
+                      selectedRun.status,
+                    )
+                  : false
+              }
               {...(selectedRun
                 ? {
                     context: {
@@ -795,7 +837,6 @@ function RunsPanelContent({
                     },
                   }
                 : {})}
-              label="Urutan aktivitas run"
             />
           )}
           {error ? (

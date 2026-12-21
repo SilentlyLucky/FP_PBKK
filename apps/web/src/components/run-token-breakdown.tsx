@@ -74,7 +74,7 @@ export function RunTokenBreakdown({
   return (
     <details className={styles.breakdown}>
       <summary>
-        Token: {tokens(totals.inputTokens)} masuk, {tokens(totals.outputTokens)}{" "}
+        Token {tokens(totals.inputTokens)} masuk, {tokens(totals.outputTokens)}{" "}
         keluar
       </summary>
       <div className={styles.body}>

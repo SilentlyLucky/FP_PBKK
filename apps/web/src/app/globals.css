@@ -3538,3 +3538,32 @@ body {
 .source-drop:has(button:enabled):hover {
   border-color: var(--accent-text);
 }
+
+/* Halaman Run: jejak agen di atas, semua event mentah dilipat di bawahnya. */
+.run-timeline {
+  display: grid;
+  gap: 20px;
+}
+
+.run-timeline-events > summary {
+  display: inline-flex;
+  height: 32px;
+  align-items: center;
+  padding: 0 10px;
+  margin-left: -10px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.run-timeline-events > summary:hover,
+.run-timeline-events[open] > summary {
+  background: var(--hover);
+  color: var(--foreground);
+}
+
+.run-timeline-events[open] > summary {
+  margin-bottom: 8px;
+}

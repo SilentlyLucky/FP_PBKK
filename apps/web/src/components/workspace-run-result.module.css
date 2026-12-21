@@ -415,6 +415,103 @@
   white-space: pre-wrap;
 }
 
+/* Satu baris: Salin jawaban, Token, Detail kegiatan, lalu tautan di kanan.
+   Semua 13px/500 setinggi 32px. Panel yang dibuka turun ke baris sendiri. */
+.chatToolbar {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.chatToolbar > details {
+  min-width: 0;
+  border-top: 0;
+  padding-top: 0;
+}
+
+.chatToolbar > details[open] {
+  order: 10;
+  flex: 1 1 100%;
+}
+
+.chatToolbar > details > summary {
+  display: inline-flex;
+  height: 32px;
+  min-height: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chatToolbar > details > summary::before {
+  display: none;
+}
+
+.chatToolbar > details > summary::after {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background: currentColor;
+  content: "";
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  transition: transform 140ms ease;
+}
+
+.chatToolbar > details[open] > summary {
+  background: var(--hover);
+  color: var(--foreground);
+}
+
+.chatToolbar > details[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.chatToolbar > details > summary:hover {
+  background: var(--hover);
+  color: var(--foreground);
+}
+
+.chatToolbar > details .activityContent {
+  padding: 12px 0 4px;
+}
+
+.chatToolbar > :global(.workspace-result-link) {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  margin: 0 -10px 0 auto;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.chatToolbar .copyButton {
+  height: 32px;
+  min-width: 0;
+  min-height: 0;
+  margin-left: -10px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .chatAnswerActions {
   display: flex;
   min-width: 0;
