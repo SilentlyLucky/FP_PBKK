@@ -20,7 +20,8 @@ describe("pilot results", () => {
     expect(accuracy(oursOf(math), math)).toBeCloseTo(85.71, 2);
     expect(accuracy(baselineOf(math), math)).toBeCloseTo(81.32, 2);
     expect(accuracy(oursOf(code), code)).toBeCloseTo(58.29, 2);
-    expect(baselineOf(code).name).toBe("Senopati thinking 32K");
+    expect(accuracy(baselineOf(code), code)).toBeCloseTo(56.0, 2);
+    expect(baselineOf(code).name).toBe("Senopati thinking 60K");
   });
 
   it("keeps group counts consistent with the totals", () => {
@@ -46,6 +47,7 @@ describe("pilot results", () => {
     expect(paretoFront(code.modes, 0).map((m) => m.id)).toEqual([
       "direct",
       "think32",
+      "think60",
       "v4",
     ]);
   });
@@ -75,7 +77,7 @@ describe("pilot results", () => {
 
   it("exports a BOM CSV with one row per mode", () => {
     const rows = reportRows();
-    expect(rows).toHaveLength(8);
+    expect(rows).toHaveLength(9);
     const csv = reportCsv();
     expect(csv.startsWith("\ufeff" + REPORT_HEAD.join(","))).toBe(true);
     expect(csv).toContain("Matematika,Agen v4,234,273,85.71,78,92.3");
@@ -84,9 +86,10 @@ describe("pilot results", () => {
 
   it("marks the best method per group in the heatmap", () => {
     const { columns, rows, heat } = groupMatrix(code);
-    expect(columns.map((m) => m.id)).toEqual(["direct", "think32", "v4"]);
+    expect(columns.map((m) => m.id)).toEqual(["direct", "think60", "v4"]);
     expect(rows[2]!.cells.map((c) => c.best)).toEqual([false, false, true]);
-    expect(rows[0]!.cells.filter((c) => c.best)).toHaveLength(1);
+    // Mudah: thinking 60K dan agen v4 seri di 40 dari 43.
+    expect(rows[0]!.cells.filter((c) => c.best)).toHaveLength(2);
     const shares = rows.flatMap((r) => r.cells.map((c) => heat(c.share)));
     expect(Math.min(...shares)).toBe(8);
     expect(Math.max(...shares)).toBe(58);

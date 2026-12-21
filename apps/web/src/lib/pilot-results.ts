@@ -162,7 +162,7 @@ export const PILOT_DOMAINS: readonly PilotDomain[] = [
       ["Sedang", 52],
       ["Sulit", 80],
     ],
-    baseline: "think32",
+    baseline: "think60",
     modes: [
       {
         id: "direct",
@@ -188,9 +188,24 @@ export const PILOT_DOMAINS: readonly PilotDomain[] = [
         tokens: [16900, 32768],
         groups: [39, 33, 16],
         tone: "blue",
+        faded: true,
         how: "Senopati berpikir panjang sebelum menulis kode. Batas 32.768 token.",
         pro: "Kuat di soal sedang",
-        con: "Tidak memeriksa kodenya sendiri",
+        con: "65 dari 175 terpotong atau berulang",
+      },
+      {
+        id: "think60",
+        name: "Senopati thinking 60K",
+        short: "Thinking 60K",
+        correct: 98,
+        ci: [48.6, 63.1],
+        seconds: [126.2, 287.7],
+        tokens: [16800, 37712],
+        groups: [40, 35, 23],
+        tone: "blue",
+        how: "Senopati berpikir panjang dengan batas 60.000 token. Soal yang selesai di 32K memakai hasil yang sama, 65 soal sisanya dijalankan ulang.",
+        pro: "Pembanding paling adil, +10 benar dari 32K",
+        con: "Tanpa pemeriksaan, 29 soal berputar berulang",
       },
       {
         id: "v4",
@@ -204,8 +219,8 @@ export const PILOT_DOMAINS: readonly PilotDomain[] = [
         tone: "accent",
         ours: true,
         how: "Thinking, uji contoh publik, lalu solusi langsung dan satu revisi bila gagal.",
-        pro: "+14 jawaban benar, terbanyak di soal sulit",
-        con: "Median 13 detik lebih lama",
+        pro: "+4 jawaban benar dari thinking 60K, terbanyak di soal sulit",
+        con: "Median 12,5 detik lebih lama",
       },
     ],
     flow: [
@@ -215,10 +230,10 @@ export const PILOT_DOMAINS: readonly PilotDomain[] = [
       ["Revisi", "Kode dan pesan gagal dikirim balik untuk diperbaiki sekali."],
     ],
     verdict:
-      "Agen v4 menambah 14 jawaban benar dibanding Senopati thinking 32K, terutama di soal sulit, dengan median waktu 13 detik lebih lama. Keunggulannya signifikan.",
-    delta: "+8,0",
-    deltaCi: "IK 95% dari 4,6 sampai 12,0",
-    stat: "Interval bootstrap berpasangan, uji McNemar eksak p 0,0001.",
+      "Agen v4 unggul 4 jawaban benar dari Senopati thinking 60K, dengan median waktu 12,5 detik lebih lama. Selisih itu belum pasti secara statistik. Hampir seluruh keunggulan atas thinking 32K berasal dari jatah token, bukan dari agennya.",
+    delta: "+2,3",
+    deltaCi: "IK 95% dari -1,7 sampai 6,3",
+    stat: "Interval bootstrap berpasangan, uji McNemar eksak p 0,42. Dibanding thinking 32K selisihnya +8,0 poin (IK 4,6 sampai 12,0, p 0,0001), dan thinking 60K sendiri menambah 10 jawaban benar dari 32K (p 0,002).",
   },
 ];
 
@@ -388,6 +403,13 @@ export function scatterLayout(
       [-9, 9, "end"],
       [-w / 2, -h - 13, "middle"],
       [-w / 2, 13, "middle"],
+      // Titik berdekatan: geser label ke atas atau bawah satu sampai tiga baris.
+      ...[1, 2, 3].flatMap((k): [number, number, "start" | "end"][] => [
+        [13, -h / 2 - 1 - k * (h + 4), "start"],
+        [13, -h / 2 - 1 + k * (h + 4), "start"],
+        [-13, -h / 2 - 1 - k * (h + 4), "end"],
+        [-13, -h / 2 - 1 + k * (h + 4), "end"],
+      ]),
     ];
     let best: Box | undefined;
     let bestScore = Infinity;
