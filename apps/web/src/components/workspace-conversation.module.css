@@ -171,75 +171,40 @@
 
 .historyActions {
   position: absolute;
-  z-index: 4;
   top: 50%;
-  right: 4px;
+  right: 2px;
   transform: translateY(-50%);
-}
-
-.historyActions > summary {
   display: grid;
-  width: 32px;
-  height: 32px;
   place-items: center;
+  width: 40px;
+  min-height: 40px;
   border-radius: 8px;
   color: var(--muted-foreground);
-  cursor: pointer;
-  list-style: none;
 }
-
-.historyActions > summary::-webkit-details-marker {
-  display: none;
-}
-
-.historyActions > summary:hover,
-.historyActions[open] > summary {
-  background: var(--active);
+.historyActions:is(:hover, [data-state="open"]) {
   color: var(--foreground);
+  background: var(--active);
 }
-
-@media (hover: hover) {
-  .historyActions:not([open]) > summary {
+@media (hover: hover) and (pointer: fine) {
+  .historyItemRow:not(:hover, :focus-within)
+    .historyActions[data-state="closed"] {
     opacity: 0;
   }
-
-  .historyItemRow:hover .historyActions > summary,
-  .historyItemRow:focus-within .historyActions > summary {
-    opacity: 1;
-  }
 }
-
-.historyActions > div {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  width: 180px;
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  background: var(--surface);
-  padding: 4px;
-  box-shadow: var(--shadow-float);
+.historyMenu {
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
 }
-
-.historyActions button {
-  display: flex;
-  width: 100%;
+.historyMenu [role="menuitem"] {
   min-height: 44px;
   align-items: center;
-  gap: 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  padding: 0 8px;
-  color: var(--danger-text);
-  font-size: 13px;
-  text-align: left;
 }
-
-.historyActions button:hover {
+.historyMenu .deleteItem {
+  color: var(--danger-text);
+}
+.historyMenu .deleteItem[data-highlighted] {
   background: var(--danger-soft);
 }
-
 .historyEmpty,
 .historyError,
 .historyLoading {
@@ -313,6 +278,11 @@
 }
 .chatHeaderActions a {
   display: flex;
+}
+.chatHeaderActions .settingsLink {
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 14px;
 }
 .readyBadge {
   margin-left: auto;
@@ -1082,44 +1052,6 @@
   line-height: 1.5;
 }
 
-.folderPicker {
-  display: grid;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  padding: 0 12px;
-}
-
-.folderPicker > summary {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  gap: 8px;
-  color: var(--foreground);
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.folderPicker > summary:focus-visible {
-  border-radius: 4px;
-}
-
-.folderPickerBody {
-  display: grid;
-  min-width: 0;
-  gap: 8px;
-  padding: 0 0 12px;
-}
-
-.folderPickerBody > p {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
 .modelSummary {
   display: grid;
   min-width: 0;
@@ -1297,16 +1229,6 @@
     grid-column: 1 / -1;
     justify-content: center;
   }
-}
-
-.historyActions[open] {
-  z-index: 10;
-}
-.historyActions button.pin {
-  color: var(--foreground);
-}
-.historyActions button.pin:hover {
-  background: var(--hover);
 }
 
 .targetName {

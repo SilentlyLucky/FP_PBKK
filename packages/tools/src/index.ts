@@ -10,36 +10,6 @@ export {
   type ToolHandlers,
 } from "./executor.js";
 export {
-  LocalWorkspaceError,
-  createLocalWorkspaceService,
-  type LocalWorkspaceEntry,
-  type LocalWorkspaceErrorCode,
-  type LocalWorkspaceGrant,
-  type LocalWorkspaceLimits,
-  type LocalWorkspaceEvaluationCommandConfiguration,
-  type LocalWorkspaceEvaluationStatus,
-  type LocalWorkspaceEvaluationTest,
-  type LocalWorkspaceListResult,
-  type LocalWorkspacePatch,
-  type LocalWorkspacePatchAction,
-  type LocalWorkspacePatchStatus,
-  type LocalWorkspaceProjectRoot,
-  type LocalWorkspaceReadResult,
-  type LocalWorkspaceSafeError,
-  type LocalWorkspaceSearchLimitReason,
-  type LocalWorkspaceSearchMatch,
-  type LocalWorkspaceSearchResult,
-  type LocalWorkspaceService,
-  type LocalWorkspaceServiceOptions,
-  type LocalWorkspaceWriteGrant,
-} from "./local-workspace.js";
-export {
-  LocalWorkspaceDirectoryPicker,
-  type LocalWorkspacePickerEntry,
-  type LocalWorkspacePickerListing,
-  type LocalWorkspacePickerSelection,
-} from "./local-workspace-picker.js";
-export {
   createWorkspaceEvaluationSnapshots,
   WorkspaceSnapshotError,
   type WorkspaceEvaluationSnapshotPair,

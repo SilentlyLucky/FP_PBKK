@@ -36,7 +36,10 @@ export async function GET(
       const docs = schema.documents;
       const versions = schema.documentVersions;
       const [active] = await database.db
-        .select({ digest: versions.rawByteSha256 })
+        .select({
+          digest: versions.rawByteSha256,
+          original: schema.documentOriginals.content,
+        })
         .from(docs)
         .innerJoin(
           schema.projects,
@@ -51,6 +54,13 @@ export async function GET(
             eq(versions.projectId, docs.projectId),
             eq(versions.documentId, docs.id),
             eq(versions.id, docs.activeVersionId),
+          ),
+        )
+        .leftJoin(
+          schema.documentOriginals,
+          and(
+            eq(schema.documentOriginals.projectId, docs.projectId),
+            eq(schema.documentOriginals.sha256, versions.rawByteSha256),
           ),
         )
         .where(
@@ -68,10 +78,13 @@ export async function GET(
           { error: "ORIGINAL_UNAVAILABLE" },
           { status: 404 },
         );
-      const bytes = await knowledgeSnapshotStoreFromEnvironment().read(
-        projectId,
-        active.digest,
-      );
+      // Older versions only have a project-scoped snapshot on disk.
+      const bytes =
+        active.original ??
+        (await knowledgeSnapshotStoreFromEnvironment().read(
+          projectId,
+          active.digest,
+        ));
       return new Response(new Uint8Array(bytes), {
         headers: {
           "Cache-Control": "private, no-store",
@@ -104,20 +117,11 @@ export async function PUT(
   if ("response" in database) return database.response;
 
   try {
-    const { rawBytes, ...form } = await parseKnowledgeSourceForm(request);
-    const snapshot = rawBytes
-      ? await knowledgeSnapshotStoreFromEnvironment().put(projectId, rawBytes)
-      : null;
+    const form = await parseKnowledgeSourceForm(request);
     const source = await replaceKnowledgeSource(database.db, {
       ...form,
       projectId,
       sourceId,
-      ...(snapshot
-        ? {
-            rawByteSha256: snapshot.sha256,
-            rawByteSize: snapshot.size,
-          }
-        : {}),
     });
     return Response.json({ source });
   } catch (error) {

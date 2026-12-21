@@ -2973,6 +2973,26 @@ body.is-resizing {
     display: inline-flex;
   }
 
+  .mobile-bar {
+    gap: 4px;
+  }
+
+  .mobile-bar .mobile-settings {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    margin-left: auto;
+    border-radius: 9px;
+    color: var(--foreground);
+  }
+
+  .mobile-bar .mobile-settings[aria-current="page"] {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+  }
+
   .sidebar-collapse,
   .sidebar-header,
   .topbar {
@@ -3372,6 +3392,20 @@ body {
 .topbar a {
   padding: 11px;
   border-radius: 9px;
+}
+.topbar .topbar-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  font-size: 14px;
+}
+.topbar .topbar-settings[aria-current="page"] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.mobile-settings {
+  display: none;
 }
 .shell-main:not(.workspace-main) {
   max-width: 1110px;

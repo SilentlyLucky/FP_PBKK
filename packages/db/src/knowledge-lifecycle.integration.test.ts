@@ -32,6 +32,7 @@ const requiredTables = [
   "projects",
   "documents",
   "document_versions",
+  "document_originals",
   "chunks",
   "graph_builds",
   "graph_snapshots",
@@ -93,6 +94,51 @@ describe.skipIf(!integrationRequested)(
           .where(inArray(schema.projects.id, projectIds));
       }
       await connected.pool.end();
+    });
+
+    it("stores original files per project and reuses identical uploads", async () => {
+      const { db } = requireClient(client);
+      const projectId = await createProject(requireClient(client));
+      const otherProject = await createProject(requireClient(client));
+      const input = {
+        projectId,
+        displayName: "report.docx",
+        sourceKind: "upload",
+        contentType: "text/plain",
+        content: "Extracted text",
+        permission: "campus_indexer_allowed",
+        rawBytes: Uint8Array.from([80, 75, 0, 255]),
+      } as const;
+      const original = await createKnowledgeSource(db, input);
+      const files = (id: string) =>
+        db
+          .select()
+          .from(schema.documentOriginals)
+          .where(eq(schema.documentOriginals.projectId, id));
+      expect(await files(projectId)).toEqual([
+        {
+          projectId,
+          sha256: original.rawByteSha256,
+          content: Buffer.from(input.rawBytes),
+        },
+      ]);
+      expect(await files(otherProject)).toHaveLength(0);
+      const repeated = await replaceKnowledgeSource(db, {
+        ...input,
+        sourceId: original.sourceId,
+      });
+      expect(repeated.versionId).toBe(original.versionId);
+      expect(await files(projectId)).toHaveLength(1);
+      const replacement = await replaceKnowledgeSource(db, {
+        ...input,
+        sourceId: original.sourceId,
+        rawBytes: Uint8Array.from([80, 75, 1, 254]),
+      });
+      expect(replacement.versionId).not.toBe(original.versionId);
+      expect(replacement.rawByteSha256).not.toBe(original.rawByteSha256);
+      expect(await files(projectId)).toHaveLength(2);
+      await createKnowledgeSource(db, { ...input, projectId: otherProject });
+      expect(await files(otherProject)).toHaveLength(1);
     });
 
     it("preserves quote evidence when accepting an assertion", async () => {
@@ -362,7 +408,10 @@ describe.skipIf(!integrationRequested)(
       });
       expect(retrieval.packedContext).toContain(prompting.sourceRef);
 
-      const second = await importKnowledgeReferencePack(connected.db, projectId);
+      const second = await importKnowledgeReferencePack(
+        connected.db,
+        projectId,
+      );
       expect(second).toMatchObject({
         imported: 0,
         skipped: 9,
@@ -424,6 +473,19 @@ describe.skipIf(!integrationRequested)(
         sources.find((item) => item.id === source.sourceId)?.sourceRef,
       ).toBe(detail.sourceRef);
 
+      const restricted = await retrieveKnowledgeContext(connected.db, {
+        projectId,
+        query: "Second PDF page source",
+        strategy: "lexical",
+        sourceIds: [source.sourceId],
+      });
+      expect(restricted.evidence).toHaveLength(0);
+      await setKnowledgeSourcePermission(
+        connected.db,
+        projectId,
+        source.sourceId,
+        "campus_indexer_allowed",
+      );
       const retrieval = await retrieveKnowledgeContext(connected.db, {
         projectId,
         query: "Second PDF page source",

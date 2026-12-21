@@ -6,10 +6,7 @@ import { expectActiveProjectId } from "./helpers/project-picker";
 
 const projectId = "4fd7a8a8-1875-4a83-9c01-4d33b607779c";
 const sourceId = "8c6cecca-6a08-4738-93ac-6102b62bcf8d";
-const importedSourceId = "c9de9bd6-644b-4cd7-adfb-823872559a01";
 const pastedSourceId = "9a3c67bb-472d-48c7-bf3b-dca8318336fd";
-const grantId = "r2-fixture-read-grant";
-const grantExpiry = new Date(Date.now() + 900_000).toISOString();
 const screenshots = resolve(process.cwd(), "test-results");
 
 function sourceFixture(overrides: Record<string, unknown> = {}) {
@@ -78,13 +75,6 @@ function contrastRatio(foreground: string, background: string) {
       throw new Error("Expected a rendered CSS color, received " + color);
     }
     const alpha = channels[3] ?? 1;
-    const toLinear = (normalized: number) => {
-      const bounded = Math.min(1, Math.max(0, normalized));
-      return bounded <= 0.04045
-        ? bounded / 12.92
-        : ((bounded + 0.055) / 1.055) ** 2.4;
-    };
-
     if (color.startsWith("oklab(")) {
       const [lightness = 0, a = 0, b = 0] = channels;
       const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
@@ -160,6 +150,13 @@ async function installProjectFixture(page: import("@playwright/test").Page) {
       },
     });
   });
+  await page.route(
+    "**/api/projects/" + projectId + "/workspace/conversations",
+    (route) => route.fulfill({ json: { conversations: [] } }),
+  );
+  await page.route("**/api/projects/" + projectId + "/optimizer", (route) =>
+    route.fulfill({ json: {} }),
+  );
   await page.route("**/api/providers**", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     return route.fulfill({
@@ -168,7 +165,7 @@ async function installProjectFixture(page: import("@playwright/test").Page) {
   });
 }
 
-test("Sumber searches, previews, removes, reads, selects, and imports through APIs", async ({
+test("Sumber searches, previews, selects, deletes and saves notes without folder access", async ({
   page,
 }) => {
   await mkdir(screenshots, { recursive: true });
@@ -205,11 +202,11 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
       },
     }),
   ];
-  let approved = false;
   let retrievalSourceIds: string[] = [];
 
-  await page.route("**/api/projects/" + projectId + "/knowledge", (route) =>
-    route.fulfill({ json: knowledgeFixture(sources) }),
+  await page.route(
+    "**/api/projects/" + projectId + "/knowledge?includeSources=false",
+    (route) => route.fulfill({ json: knowledgeFixture(sources) }),
   );
   await page.route(
     "**/api/projects/" + projectId + "/knowledge/reference-pack",
@@ -256,137 +253,25 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
       return route.fulfill({ json: { sourceId, deleted: true } });
     },
   );
-  await page.route("**/api/projects/" + projectId + "/workspace", (route) =>
-    route.fulfill({
-      json: {
-        projectConfigured: true,
-        databaseConfigured: true,
-        reason: null,
-        access: "read_only",
-        grantDurationSeconds: 900,
-      },
-    }),
-  );
   await page.route(
-    "**/api/projects/" + projectId + "/workspace/roots",
-    (route) =>
-      route.fulfill({
-        json: {
-          roots: [
-            {
-              rootId: "r2-fixture-root",
-              displayName: "FP_PBKK",
-              source: "environment",
-              available: true,
-            },
-          ],
-        },
-      }),
-  );
-  await page.route(
-    "**/api/projects/" + projectId + "/workspace/grants",
-    async (route) => {
-      if (route.request().method() === "POST") {
-        const body = route.request().postDataJSON() as Record<string, unknown>;
-        expect(body).toEqual({
-          approval: "read_only_project_root",
-          rootId: "r2-fixture-root",
-        });
-        approved = true;
-        return route.fulfill({
-          status: 201,
-          json: {
-            grantId,
-            expiresAt: grantExpiry,
-            access: "read_only",
-            scope: "project_root",
-            rootId: "r2-fixture-root",
-          },
-        });
-      }
-      return route.fulfill({ status: 405 });
-    },
-  );
-  await page.route(
-    "**/api/projects/" + projectId + "/workspace/grants/**",
-    async (route) => {
-      const url = new URL(route.request().url());
-      const method = route.request().method();
-      if (method === "DELETE") {
-        return route.fulfill({ json: { revoked: true } });
-      }
-      if (url.pathname.endsWith("/list")) {
-        const path = url.searchParams.get("path") ?? "";
-        return route.fulfill({
-          json: {
-            path,
-            entries: path
-              ? [{ name: "notes.md", path: "docs/notes.md", kind: "file" }]
-              : [{ name: "docs", path: "docs", kind: "directory" }],
-            truncated: false,
-          },
-        });
-      }
-      if (url.pathname.endsWith("/read")) {
-        return route.fulfill({
-          json: {
-            path: url.searchParams.get("path"),
-            encoding: "utf-8",
-            bytes: 73,
-            content:
-              "This local note explains the project policy and source provenance.",
-          },
-        });
-      }
-      if (url.pathname.endsWith("/search")) {
-        return route.fulfill({
-          json: {
-            matches: [
-              {
-                path: "docs/notes.md",
-                line: 1,
-                snippet: "project policy and source provenance",
-              },
-            ],
-            filesScanned: 2,
-            filesSkipped: 0,
-            bytesScanned: 120,
-            truncated: false,
-          },
-        });
-      }
-      if (url.pathname.endsWith("/import")) {
-        const body = route.request().postDataJSON() as { path: string };
-        expect(body.path).toBe("docs/notes.md");
-        sources = [
-          sourceFixture({
-            id: importedSourceId,
-            displayName: "notes.md",
-            sourceKind: "text_upload",
-            permission: "campus_indexer_allowed",
-            checksum: "b".repeat(64),
-            sourceMetadata: {
-              origin: "local_workspace",
-              relativePath: "docs/notes.md",
-            },
-          }),
-        ];
-        return route.fulfill({
-          status: 201,
-          json: {
-            sourceId: importedSourceId,
-            version: 1,
-            checksum: "b".repeat(64),
-            chunkCount: 1,
-            updated: false,
-            permission: "campus_indexer_allowed",
-          },
-        });
-      }
-      unexpectedRequests.push(`${method} ${url.pathname}`);
+    "**/api/projects/" + projectId + "/knowledge/sources?*",
+    (route) => {
+      const query =
+        new URL(route.request().url()).searchParams
+          .get("search")
+          ?.toLowerCase() ?? "";
+      const rows = sources.filter((s) =>
+        s.displayName.toLowerCase().includes(query),
+      );
       return route.fulfill({
-        status: 501,
-        json: { error: "Unexpected grant request" },
+        json: {
+          sources: rows,
+          page: 1,
+          pageSize: 20,
+          total: rows.length,
+          totalPages: 1,
+          projectTotal: sources.length,
+        },
       });
     },
   );
@@ -454,6 +339,7 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
   ];
   for (const [viewportIndex, viewport] of sourceViewports.entries()) {
     await page.setViewportSize(viewport);
+    await page.locator(".knowledge-source-card").first().waitFor();
     const size = String(viewport.width) + "x" + String(viewport.height);
     const pageLayout = await page.evaluate(() => ({
       viewportWidth: window.innerWidth,
@@ -469,12 +355,13 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
     expect(pageLayout.sourceWidth).toBeGreaterThan(240);
     await page.screenshot({
       path: resolve(screenshots, "r2-sources-" + size + "-default.png"),
+      animations: "disabled",
       fullPage: false,
       style: "nextjs-portal { display: none !important; }",
     });
 
     const addSource = page.getByRole("button", {
-      name: "Tambah sumber",
+      name: "Pilih file",
       exact: true,
     });
     await addSource.click();
@@ -504,6 +391,7 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
     );
     await page.screenshot({
       path: resolve(screenshots, "r2-sources-" + size + "-add-dialog.png"),
+      animations: "disabled",
       fullPage: false,
       style: "nextjs-portal { display: none !important; }",
     });
@@ -549,10 +437,10 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
       ".knowledge-source-card .knowledge-source-title .helper",
     );
     const addSource = document.querySelector(
-      '[aria-label="Ringkasan sumber"] button[aria-expanded]',
+      '[aria-label="Tambah sumber"] button[aria-expanded]',
     ) as HTMLButtonElement | null;
     const sourceSummary = document.querySelector(
-      '[aria-label="Ringkasan sumber"]',
+      '[aria-label="Tambah sumber"]',
     );
     if (
       !heading ||
@@ -608,40 +496,42 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
 
   await page.locator("#knowledge-advanced-tools > summary").click();
   const evaluatorWikiLink = page.getByRole("link", {
-    name: "Unduh wiki verified memory evaluator, termasuk kasus dan kriteria holdout",
+    name: "Unduh wiki evaluasi (Markdown)",
   });
   await expect(evaluatorWikiLink).toHaveAttribute(
     "href",
     `/api/projects/${projectId}/memory?format=markdown&audience=evaluator`,
   );
   await expect(
-    page.getByText("Ekspor Markdown untuk evaluator, bukan retrieval runtime."),
-  ).toBeVisible();
+    page.getByText(
+      /Impor file dari folder kerja lokal|Izin indeks kampus|Hubungkan folder/,
+    ),
+  ).toHaveCount(0);
+  await expect(sourceCard.getByText("Markdown", { exact: true })).toBeVisible();
   const indexDisclosure = sourceCard
     .locator("details")
     .filter({ hasText: "Detail indeks" });
-  await expect(
-    indexDisclosure.getByText("Lengkap pada profil tersimpan"),
-  ).toBeHidden();
+  const chunks = indexDisclosure.getByText("1/1 chunk (lengkap)", {
+    exact: true,
+  });
+  await expect(chunks).toBeHidden();
   await indexDisclosure.locator("summary").click();
-  await expect(
-    indexDisclosure.getByText("Lengkap pada profil tersimpan"),
-  ).toBeVisible();
-  await expect(
-    indexDisclosure.getByText(
-      /embeddinggemma:latest → embeddinggemma:latest · 1\/1 chunk · lengkap/,
-    ),
-  ).toBeVisible();
-  await expect(
-    indexDisclosure.getByText(/Coverage ini menggambarkan indeks tersimpan/),
-  ).toBeVisible();
-  await expect(
-    indexDisclosure.getByText(
-      /kecocokan dengan profil query saat retrieval belum diverifikasi\./,
-    ),
-  ).toBeVisible();
+  await expect(chunks).toBeVisible();
+  for (const width of [390, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await sourceCard.scrollIntoViewIfNeeded();
+    await expect(chunks).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await page.screenshot({
+      path: resolve(screenshots, `source-detail-${width}.png`),
+      animations: "disabled",
+    });
+  }
+  await expect(indexDisclosure).not.toContainText("embeddinggemma");
   const addSourceLink = page.getByRole("button", {
-    name: "Tambah sumber",
+    name: "Pilih file",
     exact: true,
   });
   const saveSourceAction = page.locator(
@@ -656,12 +546,12 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
     ),
   ]);
   // Warna aksen terang (--primary) pada tema Warm Slate.
-  expect(addSourceBackground).toBe("rgb(180, 83, 47)");
+  expect(addSourceBackground).toBe("rgb(171, 57, 19)");
   expect(saveSourceBackground).toBe(addSourceBackground);
 
   await page.locator("#knowledge-source-search").fill("missing");
   await expect(
-    page.getByText("Tidak ada sumber yang cocok dengan pencarian."),
+    page.getByText("Tidak ada sumber yang cocok dengan filter ini.").first(),
   ).toBeVisible();
   await page.locator("#knowledge-source-search").fill("onboarding");
   await sourceCard.getByRole("button", { name: "Pratinjau" }).click();
@@ -689,45 +579,6 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
   await replaceDialog.getByRole("button", { name: "Batal" }).click();
   await expect(replaceDialog).toBeHidden();
 
-  page.once("dialog", (dialog) => dialog.accept());
-  await sourceCard.locator("details").first().locator("summary").click();
-  await sourceCard.getByRole("button", { name: "Hapus" }).click();
-  await expect(page.locator("#knowledge-source-" + sourceId)).toHaveCount(0);
-  await page.locator("#knowledge-source-search").fill("");
-
-  await page
-    .locator("#knowledge-advanced-tools details")
-    .filter({ hasText: "Impor file dari folder kerja lokal" })
-    .locator("summary")
-    .click();
-  await expect(
-    page.getByRole("heading", { name: "Folder di komputer ini" }),
-  ).toBeVisible();
-  const connectFolder = page.getByRole("button", {
-    name: "Hubungkan dan izinkan baca untuk FP_PBKK",
-  });
-  await connectFolder.click();
-  await expect(connectFolder).toHaveText("Terhubung");
-  expect(approved).toBe(true);
-
-  await page.getByRole("button", { name: "docs" }).click();
-  await expect(page.getByRole("button", { name: "notes.md" })).toBeVisible();
-  await page.getByLabel("Cari teks di folder lokal").fill("project policy");
-  await page.getByRole("button", { name: "Cari" }).click();
-  await page.getByRole("button", { name: /docs\/notes\.md · baris 1/ }).click();
-  await expect(
-    page.getByText(
-      "This local note explains the project policy and source provenance.",
-    ),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Impor file terpilih" }).click();
-  await expect(
-    page.getByText("Sumber lokal diimpor sebagai v1."),
-  ).toBeVisible();
-  await expect(
-    page.locator("#knowledge-source-" + importedSourceId),
-  ).toBeVisible();
-
   await page.screenshot({
     path: resolve(screenshots, "r2-sources-default-fixture.png"),
     fullPage: true,
@@ -736,19 +587,22 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
 
   await page.locator(".retrieval-source-selection input").check();
   await page.locator("#knowledge-query").fill("What is the project policy?");
-  await page.getByRole("button", { name: "Jalankan preview" }).click();
+  await page.getByRole("button", { name: "Uji pencarian" }).click();
   await expect(page.getByText("r2-fixture-trace")).toBeVisible();
-  expect(retrievalSourceIds).toEqual([importedSourceId]);
+  expect(retrievalSourceIds).toEqual([sourceId]);
 
   await page.screenshot({
     path: resolve(screenshots, "r2-sources-advanced-fixture.png"),
     fullPage: true,
     style: "nextjs-portal { display: none !important; }",
   });
+  page.once("dialog", (dialog) => dialog.accept());
+  await sourceCard.locator("details").first().locator("summary").click();
+  await sourceCard.getByRole("button", { name: "Hapus" }).click();
+  await expect(page.locator("#knowledge-source-" + sourceId)).toHaveCount(0);
+  await page.locator("#knowledge-source-search").fill("");
 
-  await page
-    .getByRole("button", { name: "Tambah sumber", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Pilih file", exact: true }).click();
   const sourceDialog = page.getByRole("dialog", { name: "Tambah sumber" });
   await expect(sourceDialog).toBeVisible();
   await sourceDialog.getByRole("button", { name: "Tempel teks" }).click();
@@ -765,35 +619,27 @@ test("Sumber searches, previews, removes, reads, selects, and imports through AP
   expect(unexpectedRequests).toEqual([]);
 });
 
-test("Sumber and Pengaturan explain disconnected local folders and database", async ({
+test("Sumber and Pengaturan hide folder access when disconnected", async ({
   page,
 }) => {
   await mkdir(screenshots, { recursive: true });
   const unexpectedRequests = await installStrictApiFallback(page);
   await installProjectFixture(page);
-  await page.route("**/api/projects/" + projectId + "/workspace", (route) =>
-    route.fulfill({
-      json: {
-        projectConfigured: false,
-        databaseConfigured: false,
-        reason: "not_configured",
-        access: null,
-        grantDurationSeconds: null,
-      },
-    }),
+  await page.route(
+    "**/api/projects/" + projectId + "/knowledge/sources?*",
+    (route) =>
+      route.fulfill({ status: 503, json: { error: "DATABASE_UNAVAILABLE" } }),
   );
   await page.route(
-    "**/api/projects/" + projectId + "/workspace/roots",
-    (route) => route.fulfill({ json: { roots: [] } }),
-  );
-  await page.route("**/api/projects/" + projectId + "/knowledge", (route) =>
-    route.fulfill({
-      status: 503,
-      json: {
-        error: "DATABASE_UNAVAILABLE",
-        message: "Database lokal belum dikonfigurasi.",
-      },
-    }),
+    "**/api/projects/" + projectId + "/knowledge?includeSources=false",
+    (route) =>
+      route.fulfill({
+        status: 503,
+        json: {
+          error: "DATABASE_UNAVAILABLE",
+          message: "Database lokal belum dikonfigurasi.",
+        },
+      }),
   );
   await page.route(
     "**/api/projects/" + projectId + "/knowledge/reference-pack",
@@ -814,26 +660,17 @@ test("Sumber and Pengaturan explain disconnected local folders and database", as
   await page.goto("/sources");
   await expectActiveProjectId(page, projectId);
   await page.locator("#knowledge-advanced-tools > summary").click();
-  await page
-    .locator("#knowledge-advanced-tools details")
-    .filter({ hasText: "Impor file dari folder kerja lokal" })
-    .locator("summary")
-    .click();
   await expect(
-    page.getByRole("heading", { name: "Folder di komputer ini" }),
-  ).toBeVisible();
-  await expect(page.getByText(/Belum ada folder yang terhubung/)).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: /Hubungkan dan izinkan baca/ }),
+    page.getByText(/Impor file dari folder kerja lokal|Folder di komputer ini/),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Tambah sumber" }).click();
+  await page.getByRole("button", { name: "Pilih file" }).click();
   await expect(
     page.getByRole("button", { name: "Simpan sumber" }),
   ).toBeDisabled();
   await page.keyboard.press("Escape");
   await page
     .locator("#knowledge-advanced-tools details")
-    .filter({ hasText: "Referensi umum · sumber publik dan preview" })
+    .filter({ hasText: "Referensi umum" })
     .locator("summary")
     .click();
   await expect(page.getByText("Database belum tersedia.")).toBeVisible();
@@ -851,14 +688,11 @@ test("Sumber and Pengaturan explain disconnected local folders and database", as
 
   await page.goto("/settings");
   await expect(
-    page.getByRole("heading", { name: "Folder di komputer ini" }),
+    page.getByRole("heading", { name: "Pengaturan", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText(/Hubungkan folder untuk memberi akses baca selama/),
-  ).toBeVisible();
-  await expect(
-    page.getByText(/PromptLab tidak mengubah file atau menjalankan perintah/),
-  ).toBeVisible();
+    page.getByText(/Folder di komputer ini|Hubungkan folder|Folder kerja/),
+  ).toHaveCount(0);
   await page.screenshot({
     path: resolve(screenshots, "r2-settings-disconnected.png"),
     fullPage: true,

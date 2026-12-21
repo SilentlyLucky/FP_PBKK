@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   db: null as unknown,
   replaceKnowledgeSource: vi.fn(),
-  putSnapshot: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -22,20 +21,11 @@ vi.mock("@promptlab/db", async (importOriginal) => {
   };
 });
 
-vi.mock("@promptlab/tools", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@promptlab/tools")>();
-  return {
-    ...actual,
-    knowledgeSnapshotStoreFromEnvironment: () => ({ put: mocks.putSnapshot }),
-  };
-});
-
 import { PUT } from "./route.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const sourceId = "22222222-2222-4222-8222-222222222222";
 const rawBytes = new TextEncoder().encode("updated raw source content");
-const sha256 = "a".repeat(64);
 
 describe("knowledge source replacement upload", () => {
   beforeEach(() => {
@@ -44,13 +34,9 @@ describe("knowledge source replacement upload", () => {
       id: sourceId,
       version: 2,
     });
-    mocks.putSnapshot.mockReset().mockResolvedValue({
-      sha256,
-      size: rawBytes.byteLength,
-    });
   });
 
-  it("stores the uploaded raw bytes and binds the snapshot digest to the replacement", async () => {
+  it("passes the original bytes to the database transaction", async () => {
     const form = new FormData();
     const fileBytes = new ArrayBuffer(rawBytes.byteLength);
     new Uint8Array(fileBytes).set(rawBytes);
@@ -70,7 +56,6 @@ describe("knowledge source replacement upload", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.putSnapshot).toHaveBeenCalledWith(projectId, rawBytes);
     expect(mocks.replaceKnowledgeSource).toHaveBeenCalledWith(
       mocks.db,
       expect.objectContaining({
@@ -79,12 +64,8 @@ describe("knowledge source replacement upload", () => {
         displayName: "updated.md",
         content: "updated raw source content",
         permission: "local_only",
-        rawByteSha256: sha256,
-        rawByteSize: rawBytes.byteLength,
+        rawBytes,
       }),
-    );
-    expect(mocks.replaceKnowledgeSource.mock.calls[0]?.[1]).not.toHaveProperty(
-      "rawBytes",
     );
     expect(await response.json()).toEqual({
       source: { id: sourceId, version: 2 },

@@ -50,7 +50,6 @@ const navigation = [
   { href: "/sources", label: "Sumber", icon: BookOpenText },
   { href: "/experiments", label: "Pengujian", icon: FlaskConical },
   { href: "/monitoring", label: "Monitoring", icon: Activity },
-  { href: "/settings", label: "Pengaturan", icon: Settings2 },
 ] as const;
 
 const SIDEBAR_STORAGE_KEY = "promptlab.sidebar";
@@ -256,12 +255,18 @@ function ShellContent({ children }: { children: React.ReactNode }) {
     max: 420,
     edge: "right",
   });
+  const settingsActive =
+    pathname === "/settings" || pathname.startsWith("/settings/");
   const activeNavigation = navigation.find(
     ({ href }) => pathname === href || pathname.startsWith(`${href}/`),
   );
   const pageTitle =
     activeNavigation?.label ??
-    (pathname.startsWith("/runs") ? "Monitoring" : "PromptLab");
+    (pathname.startsWith("/runs")
+      ? "Monitoring"
+      : settingsActive
+        ? "Pengaturan"
+        : "PromptLab");
 
   useEffect(() => {
     try {
@@ -277,7 +282,7 @@ function ShellContent({ children }: { children: React.ReactNode }) {
     if (!mobileMenuOpen) return;
 
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       setMobileMenuOpen(false);
       mobileMenuTriggerRef.current?.focus();
     }
@@ -329,9 +334,16 @@ function ShellContent({ children }: { children: React.ReactNode }) {
             onClick={() => setMobileMenuOpen(false)}
           >
             <PromptLabMark />
-            <span className="brand-name">
-              PromptLab <small>V4</small>
-            </span>
+            <span className="brand-name">PromptLab</span>
+          </Link>
+          <Link
+            href="/settings"
+            className="mobile-settings"
+            aria-label="Pengaturan"
+            aria-current={settingsActive ? "page" : undefined}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <Settings2 aria-hidden="true" size={18} />
           </Link>
           <Button
             ref={mobileMenuTriggerRef}
@@ -371,9 +383,7 @@ function ShellContent({ children }: { children: React.ReactNode }) {
               onClick={() => setMobileMenuOpen(false)}
             >
               <PromptLabMark />
-              <span className="brand-name">
-                PromptLab <small>V4</small>
-              </span>
+              <span className="brand-name">PromptLab</span>
             </Link>
             <Button
               type="button"
@@ -453,8 +463,13 @@ function ShellContent({ children }: { children: React.ReactNode }) {
               <span className="breadcrumb">
                 {activeProject?.name ?? "PromptLab"}
               </span>
-              <Link href="/settings" aria-label="Pengaturan proyek">
-                <Settings2 size={18} />
+              <Link
+                href="/settings"
+                className="topbar-settings"
+                aria-current={settingsActive ? "page" : undefined}
+              >
+                <Settings2 aria-hidden="true" size={18} />
+                <span>Pengaturan</span>
               </Link>
             </div>
           ) : null}

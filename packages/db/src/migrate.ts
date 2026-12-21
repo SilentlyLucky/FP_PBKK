@@ -1,8 +1,10 @@
 import { fileURLToPath } from "node:url";
 
-import { migrate } from "drizzle-orm/node-postgres/migrator";
-
 import { createDatabaseClient } from "./index.js";
+import {
+  applyMigrationsOneByOne,
+  type MigratableDatabase,
+} from "./migrate-each.ts";
 
 const connectionString = process.env.PROMPTLAB_DATABASE_URL;
 if (!connectionString) {
@@ -14,9 +16,10 @@ if (!connectionString) {
 const { db, pool } = createDatabaseClient(connectionString);
 
 try {
-  await migrate(db, {
-    migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
-  });
+  await applyMigrationsOneByOne(
+    db as unknown as MigratableDatabase,
+    fileURLToPath(new URL("../drizzle", import.meta.url)),
+  );
   process.stdout.write("PromptLab migrations applied.\n");
 } finally {
   await pool.end();

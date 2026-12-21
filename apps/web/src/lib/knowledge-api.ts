@@ -14,9 +14,7 @@ import { extractPdfKnowledgePages } from "./pdf-knowledge.ts";
 
 const MAX_MULTIPART_BYTES = MAX_KNOWLEDGE_PDF_FILE_BYTES + 32_768;
 
-export type ParsedKnowledgeForm = Omit<KnowledgeSourceInput, "projectId"> & {
-  rawBytes?: Uint8Array;
-};
+export type ParsedKnowledgeForm = Omit<KnowledgeSourceInput, "projectId">;
 
 export async function parseKnowledgeSourceForm(
   request: Request,

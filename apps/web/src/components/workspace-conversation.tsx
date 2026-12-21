@@ -17,7 +17,6 @@ import {
   Eye,
   Pin,
   Ellipsis,
-  FolderOpen,
   LoaderCircle,
   CodeXml,
   BookOpen,
@@ -62,7 +61,6 @@ import {
   type KnowledgeSourceSummary,
   useKnowledgeSourcePage,
 } from "@/components/knowledge-source-page";
-import { LocalSourceBrowser } from "@/components/local-source-browser";
 import { ResizeHandle } from "@/components/resize-handle";
 import { useOptimizerSettings } from "@/components/optimizer-model-picker";
 import { useSidebar } from "@/components/sidebar-slot";
@@ -73,6 +71,7 @@ import {
 } from "@/components/workspace-composer-controls";
 import { WorkspaceRunResult } from "@/components/workspace-run-result";
 import { Button } from "@/components/ui/button";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { createBrowserUuid } from "@/lib/browser-uuid";
 import { withWorkspaceSendLock } from "@/lib/workspace-send-lock";
 import {
@@ -373,7 +372,6 @@ export function WorkspaceConversation() {
     max: 560,
     edge: "left",
   });
-  const [workspaceAccessOpen, setWorkspaceAccessOpen] = useState(false);
   const [conversationSearch, setConversationSearch] = useState("");
   const composerRef = useRef<HTMLFormElement>(null);
   const conversationWriteQueueRef = useRef(new Map<string, Promise<void>>());
@@ -1870,44 +1868,6 @@ export function WorkspaceConversation() {
     !codexTargetReady ||
     selectedSourceValidation.issues.length > 0;
 
-  async function onLocalSourceImported(sourceId?: string) {
-    if (!activeProjectId) return;
-    if (!sourceId) {
-      await refreshSourcesForSend(activeProjectId, selectedSourceIds);
-      return;
-    }
-    const nextIds = [...new Set([...selectedSourceIds, sourceId])];
-    const latestSources = await refreshSourcesForSend(activeProjectId, nextIds);
-    const validation = validateConversationSourceSelection(
-      nextIds,
-      latestSources,
-      "ready",
-    );
-    if (validation.issues.length) {
-      setSendError(
-        "File sudah diimpor, tetapi status sumber belum siap. Pilih sumber secara manual setelah daftar dimuat ulang.",
-      );
-      return;
-    }
-    const now = new Date().toISOString();
-    if (activeConversation) {
-      commitConversation({
-        ...activeConversation,
-        sourceIds: validation.allowedSourceIds,
-        updatedAt: now,
-      });
-    } else {
-      setNewConversationSettings({
-        projectId: activeProjectId,
-        preference,
-        reasoningEffort: pendingSettings.reasoningEffort,
-        reasoningEffortMode: pendingSettings.reasoningEffortMode,
-        retrievalStrategy: selectedRetrievalStrategy,
-        sourceIds: validation.allowedSourceIds,
-      });
-    }
-  }
-
   return (
     <section className={styles.page} aria-label="Workspace">
       <div
@@ -2062,33 +2022,34 @@ export function WorkspaceConversation() {
                                     {conversationTime(conversation.updatedAt)}
                                   </time>
                                 </button>
-                                <details className={styles.historyActions}>
-                                  <summary
+                                <Menu>
+                                  <MenuTrigger
+                                    className={styles.historyActions}
                                     aria-label={`Tindakan untuk ${conversation.title}`}
                                     title="Tindakan percakapan"
                                   >
-                                    <Ellipsis aria-hidden="true" size={17} />
-                                  </summary>
-                                  <div>
-                                    <button
-                                      type="button"
-                                      className={styles.pin}
-                                      onClick={(e) => {
-                                        e.currentTarget
-                                          .closest("details")
-                                          ?.removeAttribute("open");
-                                        togglePin(conversation.id);
-                                      }}
+                                    <Ellipsis aria-hidden="true" size={18} />
+                                  </MenuTrigger>
+                                  <MenuContent
+                                    side="bottom"
+                                    align="end"
+                                    className={styles.historyMenu}
+                                    aria-label="Tindakan percakapan"
+                                  >
+                                    <MenuItem
+                                      onSelect={() =>
+                                        togglePin(conversation.id)
+                                      }
                                     >
                                       <Pin size={16} aria-hidden />
                                       {pinned.has(conversation.id)
                                         ? "Lepas sematan"
                                         : "Sematkan"}
-                                    </button>
-                                    <button
-                                      type="button"
+                                    </MenuItem>
+                                    <MenuItem
+                                      className={styles.deleteItem}
                                       disabled={deletingConversationId !== null}
-                                      onClick={() =>
+                                      onSelect={() =>
                                         void deleteConversation(conversation)
                                       }
                                     >
@@ -2096,16 +2057,16 @@ export function WorkspaceConversation() {
                                       conversation.id ? (
                                         <LoaderCircle
                                           className={styles.spin}
-                                          aria-hidden="true"
-                                          size={15}
+                                          aria-hidden
+                                          size={16}
                                         />
                                       ) : (
-                                        <Trash2 aria-hidden="true" size={15} />
+                                        <Trash2 aria-hidden size={16} />
                                       )}
                                       Hapus percakapan
-                                    </button>
-                                  </div>
-                                </details>
+                                    </MenuItem>
+                                  </MenuContent>
+                                </Menu>
                               </div>
                             ))}
                           </section>
@@ -2166,8 +2127,9 @@ export function WorkspaceConversation() {
               >
                 <PanelRight aria-hidden="true" size={16} />
               </Button>
-              <Link href="/settings" aria-label="Pengaturan proyek">
-                <Settings2 size={18} />
+              <Link href="/settings" className={styles.settingsLink}>
+                <Settings2 aria-hidden="true" size={18} />
+                <span>Pengaturan</span>
               </Link>
             </div>
           </header>
@@ -2745,11 +2707,6 @@ export function WorkspaceConversation() {
                             Versi {source.version ?? "tidak tersedia"} · siap
                             dipilih
                           </small>
-                          <small>
-                            {source.permission === "campus_indexer_allowed"
-                              ? "Akses layanan kampus diizinkan."
-                              : "Hanya di PromptLab. Isi dokumen tidak dikirim ke layanan kampus."}
-                          </small>
                         </span>
                       </label>
                     );
@@ -2801,13 +2758,6 @@ export function WorkspaceConversation() {
                           {source.deleted
                             ? "Sumber tidak tersedia."
                             : `Versi ${source.version ?? "tidak tersedia"} · dipilih dari halaman lain`}
-                        </small>
-                        <small>
-                          {source.deleted
-                            ? "Izin penggunaan tidak dapat diperiksa."
-                            : source.permission === "campus_indexer_allowed"
-                              ? "Akses layanan kampus diizinkan."
-                              : "Hanya di PromptLab. Isi dokumen tidak dikirim ke layanan kampus."}
                         </small>
                       </span>
                     </label>
@@ -2930,30 +2880,6 @@ export function WorkspaceConversation() {
                   Sumber sebelum memakai pilihan ini.
                 </p>
               ) : null}
-            </section>
-
-            <section className={styles.contextSection}>
-              <h3>File di komputer</h3>
-              <details
-                className={styles.folderPicker}
-                onToggle={(event) =>
-                  setWorkspaceAccessOpen(event.currentTarget.open)
-                }
-              >
-                <summary>
-                  <FolderOpen aria-hidden="true" size={15} />
-                  Baca file workspace
-                </summary>
-                <div className={styles.folderPickerBody}>
-                  <p>
-                    Folder hanya dapat dibaca setelah akses proyek diberikan.
-                    File tidak diimpor otomatis.
-                  </p>
-                  {workspaceAccessOpen ? (
-                    <LocalSourceBrowser onImported={onLocalSourceImported} />
-                  ) : null}
-                </div>
-              </details>
             </section>
 
             <section className={styles.contextSection}>

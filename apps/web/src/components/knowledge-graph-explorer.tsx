@@ -378,18 +378,15 @@ function GraphCanvas({
     return (
       <div className={styles.graphEmpty} role="status">
         <div className={styles.graphEmptyIcon}>G</div>
-        <h3>Knowledge Graph belum tersedia</h3>
-        <p>
-          {!hasSnapshot
-            ? "Belum ada snapshot graph aktif untuk proyek ini. Tambahkan sumber lalu bangun graph untuk melihat relasinya."
-            : "Snapshot aktif belum memiliki relasi terverifikasi dengan bukti sumber."}
-        </p>
+        <h3>
+          {hasSnapshot ? "Belum ada relasi dengan bukti" : "Peta belum dibuat"}
+        </h3>
         <button
           type="button"
           className={styles.emptyAction}
           onClick={onBuildGraph}
         >
-          Lihat kesiapan pembuatan graph
+          Pilih sumber untuk peta
         </button>
       </div>
     );
@@ -399,7 +396,7 @@ function GraphCanvas({
     <div className={styles.graphShell}>
       {isStale ? (
         <div className={styles.staleNotice} role="status">
-          Snapshot graph belum mencakup perubahan sumber terbaru.
+          Perbarui peta untuk menyertakan perubahan terbaru.
         </div>
       ) : null}
       <div className={styles.graphToolbar}>
@@ -449,8 +446,8 @@ function GraphCanvas({
           </div>
         </details>
         <span className={styles.graphCount}>
-          {nodes.length} node · {edges.length} relasi · {graph.clusterCount}{" "}
-          kelompok terhubung
+          {nodes.length} entitas, {edges.length} relasi, {graph.clusterCount}{" "}
+          kelompok
         </span>
         <button
           type="button"
@@ -593,28 +590,19 @@ function GraphCanvas({
               </>
             ) : (
               <div className={styles.inspectorEmpty}>
-                <strong>Pilih node atau relasi</strong>
-                <p>
-                  Detail dan kutipan sumber yang mendukung relasi akan tampil di
-                  sini.
-                </p>
+                <strong>Pilih entitas atau relasi</strong>
               </div>
             )}
-            <p className={styles.clusterNote}>
-              Kelompok diturunkan dari konektivitas pada snapshot ini; ini bukan
-              folder proyek.
-            </p>
           </aside>
         ) : null}
       </div>
       <div className={styles.legend} aria-label="Legenda graph">
         <span>
-          <i /> Node adalah entitas tersimpan
+          <i /> Entitas
         </span>
         <span>
-          <b /> Panah adalah relasi dengan bukti aktif
+          <b /> Relasi dengan bukti
         </span>
-        <span>Kelompok: komponen yang saling terhubung</span>
       </div>
     </div>
   );

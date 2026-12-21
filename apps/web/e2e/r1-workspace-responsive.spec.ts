@@ -11,11 +11,15 @@ const viewportSizes = [
   [768, 1024],
   [390, 844],
 ] as const;
-const primaryRoutes = [
+// Pengaturan tidak ada di sidebar, tautannya ada di kanan atas halaman.
+const sidebarRoutes = [
   { href: "/workspace", name: "Workspace" },
   { href: "/sources", name: "Sumber" },
   { href: "/experiments", name: "Pengujian" },
   { href: "/monitoring", name: "Monitoring" },
+] as const;
+const primaryRoutes = [
+  ...sidebarRoutes,
   { href: "/settings", name: "Pengaturan" },
 ] as const;
 
@@ -161,14 +165,14 @@ test("Workspace shell reflows without horizontal overflow", async ({
         page
           .getByRole("navigation", { name: "Navigasi utama" })
           .getByRole("link"),
-      ).toHaveCount(5);
+      ).toHaveCount(4);
       await page.getByRole("button", { name: "Tutup navigasi" }).click();
     } else {
       await expect(
         page
           .getByRole("navigation", { name: "Navigasi utama" })
           .getByRole("link"),
-      ).toHaveCount(5);
+      ).toHaveCount(4);
     }
 
     const dimensions = await page.evaluate(() => ({
@@ -295,16 +299,16 @@ test("Workspace shell reflows without horizontal overflow", async ({
   expect(fixture.unexpectedRequests).toEqual([]);
 });
 
-test("all five primary navigation entries open their product routes", async ({
+test("sidebar navigation entries and the settings link open their routes", async ({
   page,
 }) => {
   const fixture = await installEmptyShellFixtures(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/workspace");
   const navigation = page.getByRole("navigation", { name: "Navigasi utama" });
-  await expect(navigation.getByRole("link")).toHaveCount(5);
+  await expect(navigation.getByRole("link")).toHaveCount(4);
 
-  for (const route of primaryRoutes) {
+  for (const route of sidebarRoutes) {
     const link = navigation.getByRole("link", { name: route.name });
     await expect(link).toHaveAttribute("href", route.href);
     await link.click();
@@ -314,6 +318,14 @@ test("all five primary navigation entries open their product routes", async ({
     ).toBeVisible();
     await expect(link).toHaveAttribute("aria-current", "page");
   }
+  await page
+    .getByRole("link", { name: "Pengaturan", exact: true })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Pengaturan" }),
+  ).toBeVisible();
   expect(fixture.unexpectedRequests).toEqual([]);
 });
 
@@ -336,10 +348,10 @@ test("five primary pages render at desktop and narrow widths", async ({
       });
       if (width <= 640) {
         await page.getByRole("button", { name: "Buka navigasi" }).click();
-        await expect(navigation.getByRole("link")).toHaveCount(5);
+        await expect(navigation.getByRole("link")).toHaveCount(4);
         await page.getByRole("button", { name: "Tutup navigasi" }).click();
       } else {
-        await expect(navigation.getByRole("link")).toHaveCount(5);
+        await expect(navigation.getByRole("link")).toHaveCount(4);
       }
       await expect(page).toHaveURL(new RegExp(`${route.href}$`));
       await expect(
