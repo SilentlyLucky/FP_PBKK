@@ -10,9 +10,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ENV_FILE=.env.container
 COMPOSE=(docker compose --env-file "$ENV_FILE" -f compose.yaml)
-for extra in compose.workspace.yaml; do
-  [ -f "$extra" ] && COMPOSE+=(-f "$extra")
-done
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker tidak ditemukan. Pasang Docker Desktop atau Docker Engine dulu." >&2

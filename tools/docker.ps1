@@ -10,7 +10,6 @@ $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 $EnvFile = ".env.container"
 $ComposeArgs = @("compose", "--env-file", $EnvFile, "-f", "compose.yaml")
-if (Test-Path "compose.workspace.yaml") { $ComposeArgs += @("-f", "compose.workspace.yaml") }
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
   Write-Error "Docker tidak ditemukan. Pasang Docker Desktop dulu."

@@ -19,8 +19,6 @@ bisa dijalankan dengan Docker atau tanpa Docker, lalu dibuka melalui browser.
 - [Pilih cara menjalankan](#pilih-cara-menjalankan)
 - [Instalasi dengan Docker](#instalasi-dengan-docker)
 - [Instalasi tanpa Docker](#instalasi-tanpa-docker)
-- [Menambahkan folder sumber](#menambahkan-folder-sumber)
-- [Workspace tulis opsional](#workspace-tulis-opsional)
 - [Menjalankan dan mengelola aplikasi](#menjalankan-dan-mengelola-aplikasi)
 - [Batas penggunaan](#batas-penggunaan)
 
@@ -285,49 +283,6 @@ Perintah ini menyalakan PostgreSQL dan Redis di Docker (port `55432` dan
 `56379`), menjalankan migrasi, lalu menjalankan web dan worker dari source.
 `corepack pnpm dev:apps` hanya menjalankan web dan worker bila database sudah
 menyala.
-
-## Menambahkan folder sumber
-
-Mount sumber ini opsional dan bersifat read-only. Tambahkan konfigurasi ke
-`.env.container`:
-
-```dotenv
-PROMPTLAB_COLLECTIONS_PATH=/absolute/path/to/selected/sources
-PROMPTLAB_LOCAL_WORKSPACE_ROOTS=[{"projectId":"<project-uuid>","rootPath":"/collections"}]
-```
-
-Ganti path dan UUID dengan nilai di komputer Anda. Jalankan Compose dengan
-overlay sumber:
-
-```sh
-docker compose --env-file .env.container -f compose.yaml -f compose.sources.yaml up -d --build --wait
-```
-
-Folder hanya terlihat melalui mount yang dipilih. Sebelum membaca file, aplikasi
-tetap memerlukan grant baca yang terkait dengan proyek. Mount ini tidak
-mengunggah atau membuat backup file asli.
-
-## Workspace tulis opsional
-
-Untuk fitur review patch file, salin template yang dapat dibagikan ke konfigurasi
-lokal:
-
-```sh
-cp compose.workspace.example.yaml compose.workspace.yaml
-```
-
-Atur `PROMPTLAB_WORKSPACE_PATH`, `PROMPTLAB_WORKSPACE_PROJECT_ID`, dan
-`PROMPTLAB_WORKSPACE_GROUP_ID` di `.env.container`. Path harus menunjuk ke folder
-khusus yang memang Anda izinkan untuk diedit. Setelah menaruh checkout/copy
-proyek di folder tersebut, mulai dengan:
-
-```sh
-docker compose --env-file .env.container -f compose.yaml -f compose.workspace.yaml up -d --build --wait
-```
-
-`compose.workspace.yaml` adalah konfigurasi per mesin dan diabaikan Git.
-Workspace ini memberi akses tulis terbatas untuk flow review yang meminta
-persetujuan patch; ini bukan akses shell umum atau edit otomatis tanpa izin.
 
 ## Menjalankan dan mengelola aplikasi
 
