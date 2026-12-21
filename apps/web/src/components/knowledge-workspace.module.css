@@ -1536,3 +1536,42 @@
     overflow-wrap: normal;
   }
 }
+
+/* Alat sumber: pencarian di satu baris, filter dan muat ulang di baris berikutnya bila sempit.
+   Dua kelas dobel agar menang atas aturan media query lama di atas. */
+.sourceTools.sourceTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: stretch;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.sourceTools.sourceTools .searchField {
+  flex: 2 1 220px;
+  width: auto;
+  min-width: 0;
+  height: 44px;
+}
+
+.sourceFilters {
+  display: flex;
+  flex: 1 1 320px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.sourceTools.sourceTools .sourceFilters :global(.select) {
+  order: 0;
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.sourceTools.sourceTools .sourceFilters :global(button) {
+  flex: 0 0 44px;
+}
