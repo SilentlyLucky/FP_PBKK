@@ -13,7 +13,6 @@ import {
   formatId,
   groupMatrix,
   oursOf,
-  reportCsv,
   reportRows,
   scatterLayout,
 } from "@/lib/pilot-results";
@@ -25,7 +24,15 @@ const TONES = {
   dim: "var(--control-boundary)",
   accent: "var(--accent-text)",
 } as const;
-const CSV_NAME = "senopati-pilot-0b.csv";
+function downloadResults(domain: PilotDomain) {
+  const link = document.createElement("a");
+  link.href =
+    domain.id === "math"
+      ? "/data/hasil-uji-matematika.xlsx"
+      : "/data/hasil-uji-coding.xlsx";
+  link.download = link.href.split("/").pop()!;
+  link.click();
+}
 
 const toneStyle = (mode: PilotMode, fade = 0.65) =>
   ({
@@ -297,17 +304,6 @@ function GroupHeatmap({ domain }: { domain: PilotDomain }) {
   );
 }
 
-function downloadCsv() {
-  const url = URL.createObjectURL(
-    new Blob([reportCsv()], { type: "text/csv;charset=utf-8" }),
-  );
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = CSV_NAME;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 const cellText = (v: ReportCell) =>
   typeof v === "number"
     ? formatId(
@@ -318,9 +314,15 @@ const cellText = (v: ReportCell) =>
       )
     : v;
 
-function TablePreview({ onClose }: { onClose: () => void }) {
+function TablePreview({
+  domain,
+  onClose,
+}: {
+  domain: PilotDomain;
+  onClose: () => void;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
-  const rows = reportRows();
+  const rows = reportRows([domain]);
   useEffect(() => {
     ref.current?.showModal();
   }, []);
@@ -335,7 +337,7 @@ function TablePreview({ onClose }: { onClose: () => void }) {
         <div>
           <h2>Pratinjau data</h2>
           <small>
-            {CSV_NAME} / {rows.length} baris
+            {domain.title} / {domain.attempts} percobaan per mode
           </small>
         </div>
         <button
@@ -383,9 +385,13 @@ function TablePreview({ onClose }: { onClose: () => void }) {
         </table>
       </div>
       <div className={s.dialogFoot}>
-        <button type="button" className={s.primary} onClick={downloadCsv}>
+        <button
+          type="button"
+          className={s.primary}
+          onClick={() => downloadResults(domain)}
+        >
           <Download size={16} />
-          Unduh CSV
+          Unduh hasil uji
         </button>
       </div>
     </dialog>
@@ -415,9 +421,13 @@ export function PilotComparison() {
             <Sheet size={16} />
             Pratinjau tabel
           </button>
-          <button type="button" className={s.outline} onClick={downloadCsv}>
+          <button
+            type="button"
+            className={s.outline}
+            onClick={() => downloadResults(domain)}
+          >
             <Download size={16} />
-            Unduh CSV
+            Unduh hasil uji
           </button>
         </div>
       </div>
@@ -546,7 +556,9 @@ export function PilotComparison() {
         <small>Hasil eksploratif. Semua soal terbit sebelum rilis model.</small>
       </article>
 
-      {preview && <TablePreview onClose={() => setPreview(false)} />}
+      {preview && (
+        <TablePreview domain={domain} onClose={() => setPreview(false)} />
+      )}
     </section>
   );
 }
